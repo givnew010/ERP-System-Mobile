@@ -13,8 +13,10 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -25,12 +27,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.AccountingViewModel
 import com.example.ui.AppSection
+import com.example.ui.LocalActiveSection
+import com.example.ui.LocalCurrentUser
+import com.example.ui.canView
 import com.example.ui.components.AccountStatementDialog
 import com.example.ui.components.CollapsibleSidebar
 import com.example.ui.screens.*
@@ -42,9 +48,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            val vm: AccountingViewModel = viewModel()
+            val generalSettings by vm.generalSettings.collectAsStateWithLifecycle()
+            val isDark = when (generalSettings.themeMode) {
+                "dark" -> true
+                "light" -> false
+                else -> isSystemInDarkTheme()
+            }
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                AlMizanTheme {
-                    AccountingApp()
+                AlMizanTheme(darkTheme = isDark) {
+                    AccountingApp(vm)
                 }
             }
         }
@@ -86,13 +99,26 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
         )
     }
 
+    val firstAllowedSection = remember(user.permissions) {
+        AppSection.entries.firstOrNull { user.canView(it) }
+    }
+    LaunchedEffect(user, state.activeSection, firstAllowedSection) {
+        if (!user.canView(state.activeSection) && firstAllowedSection != null) {
+            vm.selectSection(firstAllowedSection)
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalCurrentUser provides user,
+        LocalActiveSection provides state.activeSection
+    ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 700.dp
         var sidebarExpanded by remember(isWide) { mutableStateOf(isWide) }
 
         if (!isWide && sidebarExpanded) {
             BackHandler { sidebarExpanded = false }
-        } else if (state.activeSection != AppSection.DASHBOARD) {
+        } else if (state.activeSection != AppSection.DASHBOARD && user.canView(AppSection.DASHBOARD)) {
             BackHandler { vm.selectSection(AppSection.DASHBOARD) }
         }
 
@@ -179,34 +205,71 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.background)
                         ) {
-                            when (state.activeSection) {
-                                AppSection.DASHBOARD -> DashboardScreen(
-                                    state = state,
-                                    onNavigate = { vm.selectSection(it) },
-                                    onRefresh = { vm.refreshAll() }
-                                )
-                                AppSection.CUSTOMERS -> CustomersScreen(state, vm)
-                                AppSection.SALES_INVOICE -> SalesInvoiceScreen(state, vm)
-                                AppSection.SALES_RETURN -> SalesReturnScreen(state, vm)
-                                AppSection.SUPPLIERS -> SuppliersScreen(state, vm)
-                                AppSection.PURCHASE_INVOICE -> PurchaseInvoiceScreen(state, vm)
-                                AppSection.PURCHASE_RETURN -> PurchaseReturnScreen(state, vm)
-                                AppSection.CATEGORIES -> CategoriesScreen(state, vm)
-                                AppSection.UNITS -> UnitsScreen(state, vm)
-                                AppSection.PRODUCTS -> ProductsScreen(state, vm)
-                                AppSection.INVENTORY_COUNT -> InventoryCountScreen(state, vm)
-                                AppSection.CHART_OF_ACCOUNTS -> ChartOfAccountsScreen(state)
-                                AppSection.JOURNAL_ENTRIES -> JournalEntriesScreen(state)
-                                AppSection.REPORTS_SALES,
-                                AppSection.REPORTS_PRODUCTS,
-                                AppSection.REPORTS_SUPPLIERS,
-                                AppSection.REPORTS_CUSTOMERS,
-                                AppSection.REPORTS_FINANCIAL -> ReportsScreen(state, state.activeSection)
-                                AppSection.SETTINGS_USERS,
-                                AppSection.SETTINGS_CURRENCIES,
-                                AppSection.SETTINGS_BRANCHES,
-                                AppSection.SETTINGS_WAREHOUSES,
-                                AppSection.SETTINGS_SERVER -> SettingsScreen(state, vm, state.activeSection)
+                            if (!user.canView(state.activeSection)) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Lock,
+                                            contentDescription = "لا توجد صلاحية عرض",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(48.dp)
+                                        )
+                                        Text(
+                                            "لا توجد لديك صلاحية عرض للواجهات الحالية",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            "يرجى التواصل مع مسؤول النظام لتفعيل الصلاحيات المطلوبة لحسابك.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Button(
+                                            onClick = { vm.logout() },
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                        ) {
+                                            Text("تسجيل الخروج")
+                                        }
+                                    }
+                                }
+                            } else {
+                                when (state.activeSection) {
+                                    AppSection.DASHBOARD -> DashboardScreen(
+                                        state = state,
+                                        onNavigate = { vm.selectSection(it) },
+                                        onRefresh = { vm.refreshAll() }
+                                    )
+                                    AppSection.CUSTOMERS -> CustomersScreen(state, vm)
+                                    AppSection.SALES_INVOICE -> SalesInvoiceScreen(state, vm)
+                                    AppSection.SALES_RETURN -> SalesReturnScreen(state, vm)
+                                    AppSection.SUPPLIERS -> SuppliersScreen(state, vm)
+                                    AppSection.PURCHASE_INVOICE -> PurchaseInvoiceScreen(state, vm)
+                                    AppSection.PURCHASE_RETURN -> PurchaseReturnScreen(state, vm)
+                                    AppSection.CATEGORIES -> CategoriesScreen(state, vm)
+                                    AppSection.UNITS -> UnitsScreen(state, vm)
+                                    AppSection.PRODUCTS -> ProductsScreen(state, vm)
+                                    AppSection.INVENTORY_COUNT -> InventoryCountScreen(state, vm)
+                                    AppSection.CHART_OF_ACCOUNTS -> ChartOfAccountsScreen(state)
+                                    AppSection.JOURNAL_ENTRIES -> JournalEntriesScreen(state)
+                                    AppSection.REPORTS_SALES,
+                                    AppSection.REPORTS_PRODUCTS,
+                                    AppSection.REPORTS_SUPPLIERS,
+                                    AppSection.REPORTS_CUSTOMERS,
+                                    AppSection.REPORTS_FINANCIAL -> ReportsScreen(state, state.activeSection)
+                                    AppSection.SETTINGS_USERS,
+                                    AppSection.SETTINGS_CURRENCIES,
+                                    AppSection.SETTINGS_BRANCHES,
+                                    AppSection.SETTINGS_WAREHOUSES,
+                                    AppSection.SETTINGS_GENERAL -> SettingsScreen(state, vm, state.activeSection)
+                                }
                             }
                         }
                     }
@@ -247,5 +310,6 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                 }
             }
         }
+    }
     }
 }

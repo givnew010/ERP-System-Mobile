@@ -5,7 +5,20 @@ import androidx.compose.material.icons.automirrored.filled.AssignmentReturn
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.example.data.network.SectionPermissionDto
+import com.example.data.network.UserDto
+
+enum class PermissionAction(val labelAr: String) {
+    VIEW("عرض"),
+    ADD("إضافة"),
+    EDIT("تعديل"),
+    DELETE("حذف"),
+    POST("ترحيل"),
+    PRINT("طباعة")
+}
 
 enum class AppSection(
     val route: String,
@@ -35,5 +48,110 @@ enum class AppSection(
     SETTINGS_CURRENCIES("settings_currencies", "العملات", "الإعدادات", Icons.Filled.CurrencyExchange),
     SETTINGS_BRANCHES("settings_branches", "الفروع", "الإعدادات", Icons.Filled.Store),
     SETTINGS_WAREHOUSES("settings_warehouses", "المستودعات", "الإعدادات", Icons.Filled.Warehouse),
-    SETTINGS_SERVER("settings_server", "إعدادات الخادم والـ API", "الإعدادات", Icons.Filled.Dns)
+    SETTINGS_GENERAL("settings_general", "الإعدادات العامة", "الإعدادات", Icons.Filled.Settings)
 }
+
+fun AppSection.supportedActions(): List<PermissionAction> = when (this) {
+    AppSection.DASHBOARD,
+    AppSection.CHART_OF_ACCOUNTS,
+    AppSection.JOURNAL_ENTRIES -> listOf(PermissionAction.VIEW)
+    AppSection.CUSTOMERS,
+    AppSection.SUPPLIERS,
+    AppSection.PRODUCTS -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.PRINT)
+    AppSection.SALES_INVOICE,
+    AppSection.SALES_RETURN,
+    AppSection.PURCHASE_INVOICE,
+    AppSection.PURCHASE_RETURN -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.POST, PermissionAction.PRINT)
+    AppSection.CATEGORIES,
+    AppSection.UNITS,
+    AppSection.SETTINGS_USERS,
+    AppSection.SETTINGS_CURRENCIES,
+    AppSection.SETTINGS_BRANCHES,
+    AppSection.SETTINGS_WAREHOUSES -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE)
+    AppSection.INVENTORY_COUNT -> listOf(PermissionAction.VIEW, PermissionAction.ADD)
+    AppSection.REPORTS_SALES,
+    AppSection.REPORTS_PRODUCTS,
+    AppSection.REPORTS_SUPPLIERS,
+    AppSection.REPORTS_CUSTOMERS,
+    AppSection.REPORTS_FINANCIAL -> listOf(PermissionAction.VIEW, PermissionAction.PRINT)
+    AppSection.SETTINGS_GENERAL -> listOf(PermissionAction.VIEW, PermissionAction.EDIT)
+}
+
+fun defaultAllPermissions(): List<SectionPermissionDto> = AppSection.entries.map {
+    SectionPermissionDto(
+        sectionRoute = it.route,
+        canView = true,
+        canAdd = true,
+        canEdit = true,
+        canDelete = true,
+        canPost = true,
+        canPrint = true
+    )
+}
+
+fun defaultNonePermissions(): List<SectionPermissionDto> = AppSection.entries.map {
+    SectionPermissionDto(
+        sectionRoute = it.route,
+        canView = false,
+        canAdd = false,
+        canEdit = false,
+        canDelete = false,
+        canPost = false,
+        canPrint = false
+    )
+}
+
+fun defaultAccountantPermissions(): List<SectionPermissionDto> = AppSection.entries.map { sec ->
+    val restricted = sec == AppSection.SETTINGS_USERS || sec == AppSection.SETTINGS_GENERAL
+    SectionPermissionDto(
+        sectionRoute = sec.route,
+        canView = !restricted,
+        canAdd = !restricted,
+        canEdit = !restricted,
+        canDelete = !restricted,
+        canPost = !restricted,
+        canPrint = !restricted
+    )
+}
+
+fun UserDto.permissionFor(section: AppSection): SectionPermissionDto {
+    if (permissions.isEmpty()) {
+        return SectionPermissionDto(
+            sectionRoute = section.route,
+            canView = true,
+            canAdd = true,
+            canEdit = true,
+            canDelete = true,
+            canPost = true,
+            canPrint = true
+        )
+    }
+    return permissions.firstOrNull { it.sectionRoute == section.route }
+        ?: SectionPermissionDto(
+            sectionRoute = section.route,
+            canView = false,
+            canAdd = false,
+            canEdit = false,
+            canDelete = false,
+            canPost = false,
+            canPrint = false
+        )
+}
+
+fun UserDto.hasPermission(section: AppSection, action: PermissionAction): Boolean {
+    val perm = permissionFor(section)
+    if (!perm.canView) return false
+    return when (action) {
+        PermissionAction.VIEW -> perm.canView
+        PermissionAction.ADD -> perm.canAdd
+        PermissionAction.EDIT -> perm.canEdit
+        PermissionAction.DELETE -> perm.canDelete
+        PermissionAction.POST -> perm.canPost
+        PermissionAction.PRINT -> perm.canPrint
+    }
+}
+
+fun UserDto.canView(section: AppSection): Boolean = permissionFor(section).canView
+
+val LocalCurrentUser = compositionLocalOf<UserDto?> { null }
+val LocalActiveSection = staticCompositionLocalOf { AppSection.DASHBOARD }

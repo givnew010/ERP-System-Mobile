@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.network.*
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
+import com.example.ui.AppSection
 import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.PrintHelper
@@ -83,6 +84,18 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         if (filtered.isNotEmpty() && selectedIdx > filtered.lastIndex) selectedIdx = filtered.lastIndex
     }
 
+    HandleSelectionDirective(
+        section = AppSection.SALES_INVOICE,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank() || filter != "الكل",
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = ""; filter = "الكل" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     val activeItems = if (mode == ScreenMode.VIEW) (selected?.items ?: emptyList()) else items
     val totalAmount = activeItems.sumOf { it.quantity * it.price }
     val discountTotal = activeItems.sumOf { it.discount }
@@ -104,7 +117,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             mode = mode,
             hasSelection = selected != null,
             isPosted = selected?.status == "posted" && mode == ScreenMode.VIEW,
-            onNew = { prepareNew(); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); prepareNew(); mode = ScreenMode.NEW },
             onEdit = if (selected != null && selected.status != "posted") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty()) ({
@@ -162,7 +175,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader(if (mode == ScreenMode.NEW) "إنشاء فاتورة مبيعات" else "تعديل فاتورة المبيعات #$invoiceNo")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else state.nextNumbers.salesInvoice.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -251,6 +264,18 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
         state.salesInvoices.firstOrNull()?.let(::loadFromRef)
     }
 
+    HandleSelectionDirective(
+        section = AppSection.SALES_RETURN,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     val totalAmount = items.sumOf { it.quantity * it.price }
     val discountTotal = items.sumOf { it.discount }
     val taxable = (totalAmount - discountTotal).coerceAtLeast(0.0)
@@ -269,7 +294,7 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             mode = mode,
             hasSelection = selected != null,
             isPosted = selected?.status == "posted" && mode == ScreenMode.VIEW,
-            onNew = { prepareNew(); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); prepareNew(); mode = ScreenMode.NEW },
             onEdit = if (selected != null && selected.status != "posted") ({
                 editingId = selected.id; invoiceNo = selected.invoiceNo; date = selected.date
                 refSaleId = selected.saleId; customerId = selected.customerId; paymentType = selected.paymentType
@@ -322,7 +347,7 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader(if (mode == ScreenMode.NEW) "بيانات مردود المبيعات" else "تعديل مردود المبيعات #$invoiceNo")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else state.nextNumbers.salesReturn.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -431,6 +456,18 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         note = inv.note ?: ""; items = inv.items
     }
 
+    HandleSelectionDirective(
+        section = AppSection.PURCHASE_INVOICE,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank() || filter != "الكل",
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = ""; filter = "الكل" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     val totalAmount = items.sumOf { it.quantity * it.price }
     val discountTotal = items.sumOf { it.discount }
     val taxable = (totalAmount - discountTotal).coerceAtLeast(0.0)
@@ -451,7 +488,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             mode = mode,
             hasSelection = selected != null,
             isPosted = selected?.status == "posted" && mode == ScreenMode.VIEW,
-            onNew = { prepareNew(); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); prepareNew(); mode = ScreenMode.NEW },
             onEdit = if (selected != null && selected.status != "posted") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty()) ({
@@ -499,7 +536,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader(if (mode == ScreenMode.NEW) "إنشاء فاتورة مشتريات" else "تعديل فاتورة المشتريات #$invoiceNo")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else state.nextNumbers.purchaseInvoice.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -570,6 +607,18 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
         state.purchaseInvoices.firstOrNull()?.let(::loadFromRef)
     }
 
+    HandleSelectionDirective(
+        section = AppSection.PURCHASE_RETURN,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     val totalAmount = items.sumOf { it.quantity * it.price }
     val discountTotal = items.sumOf { it.discount }
     val taxable = (totalAmount - discountTotal).coerceAtLeast(0.0)
@@ -588,7 +637,7 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             mode = mode,
             hasSelection = selected != null,
             isPosted = selected?.status == "posted" && mode == ScreenMode.VIEW,
-            onNew = { prepareNew(); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); prepareNew(); mode = ScreenMode.NEW },
             onEdit = if (selected != null && selected.status != "posted") ({
                 editingId = selected.id; invoiceNo = selected.invoiceNo; date = selected.date
                 refPurchaseId = selected.purchaseId; supplierId = selected.supplierId; paymentType = selected.paymentType
@@ -641,7 +690,7 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader(if (mode == ScreenMode.NEW) "بيانات مردود المشتريات" else "تعديل مردود المشتريات #$invoiceNo")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else state.nextNumbers.purchaseReturn.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,

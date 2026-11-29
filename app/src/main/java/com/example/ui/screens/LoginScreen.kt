@@ -68,7 +68,7 @@ fun LoginScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.AccountBalance,
-                        contentDescription = "شعار الميزان المحاسبي",
+                        contentDescription = "شعار نظام البسيط المحاسبي والمخزني",
                         tint = WarmGoldBright,
                         modifier = Modifier.size(34.dp)
                     )
@@ -76,7 +76,7 @@ fun LoginScreen(
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "الميزان المحاسبي",
+                        text = "نظام البسيط المحاسبي والمخزني",
                         style = MaterialTheme.typography.headlineMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary

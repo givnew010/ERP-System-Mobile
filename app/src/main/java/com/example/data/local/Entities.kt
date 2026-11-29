@@ -61,9 +61,10 @@ data class UserEntity(
     val name: String,
     val email: String,
     val password: String,
-    val roleName: String = "مدير النظام",
+    val roleName: String = "",
     val isActive: Boolean = true,
-    val branchId: Int? = null
+    val branchId: Int? = null,
+    val permissionsJson: String = ""
 )
 
 @Entity(tableName = "products")

@@ -17,6 +17,7 @@ import com.example.data.network.CustomerDto
 import com.example.data.network.SupplierDto
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
+import com.example.ui.AppSection
 import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.CsvHelper
@@ -76,6 +77,18 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         }
     }
 
+    HandleSelectionDirective(
+        section = AppSection.CUSTOMERS,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank() || filter != "الكل",
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = ""; filter = "الكل" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val rows = CsvHelper.parseCustomers(CsvHelper.readLines(context, uri))
@@ -100,6 +113,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             mode = mode,
             hasSelection = selectedCustomer != null,
             onNew = {
+                vm.refreshNextNumbers()
                 populateForm(null)
                 mode = ScreenMode.NEW
             },
@@ -189,7 +203,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة عميل جديد" else "تعديل بيانات العميل")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    value = if (editingId > 0 && no.isNotBlank()) no else state.nextNumbers.customer.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -275,6 +289,18 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         }
     }
 
+    HandleSelectionDirective(
+        section = AppSection.SUPPLIERS,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank() || filter != "الكل",
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = ""; filter = "الكل" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val rows = CsvHelper.parseSuppliers(CsvHelper.readLines(context, uri))
@@ -298,7 +324,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selectedSupplier != null,
-            onNew = { populateForm(null); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); populateForm(null); mode = ScreenMode.NEW },
             onEdit = if (selectedSupplier != null) ({ populateForm(selectedSupplier); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
@@ -375,7 +401,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة مورد جديد" else "تعديل بيانات المورد")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    value = if (editingId > 0 && no.isNotBlank()) no else state.nextNumbers.supplier.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,

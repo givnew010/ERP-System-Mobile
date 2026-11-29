@@ -5,10 +5,17 @@ import android.print.PrintAttributes
 import android.print.PrintManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.data.local.AppGeneralSettings
 import com.example.data.network.*
 import java.util.Locale
 
 object PrintHelper {
+    @Volatile
+    private var companyProfile: AppGeneralSettings = AppGeneralSettings()
+
+    fun updateCompanyProfile(settings: AppGeneralSettings) {
+        companyProfile = settings
+    }
     fun printHtml(context: Context, jobName: String, htmlContent: String) {
         val webView = WebView(context)
         webView.webViewClient = object : WebViewClient() {
@@ -87,8 +94,10 @@ object PrintHelper {
         <body>
           <div class="header">
             <div>
-              <div class="brand">نظام الميزان المحاسبي</div>
+              <div class="brand">${companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" }}</div>
               <div>$title</div>
+              ${if (companyProfile.taxNumber.isNotBlank()) "<div class=\"meta\">الرقم الضريبي: <b>${companyProfile.taxNumber}</b></div>" else ""}
+              ${if (companyProfile.companyPhone.isNotBlank() || companyProfile.companyAddress.isNotBlank()) "<div class=\"meta\">${listOf(companyProfile.companyPhone, companyProfile.companyAddress).filter { it.isNotBlank() }.joinToString(" • ")}</div>" else ""}
             </div>
             <div class="meta">
               <div>رقم المستند: <b>#$invoiceNo</b></div>
@@ -137,7 +146,7 @@ object PrintHelper {
         </style>
         </head>
         <body>
-          <h2>نظام الميزان المحاسبي - $title</h2>
+          <h2>${companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" }} - $title</h2>
           <table><thead><tr>$th</tr></thead><tbody>$tr</tbody></table>
         </body>
         </html>

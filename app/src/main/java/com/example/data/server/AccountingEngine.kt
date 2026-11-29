@@ -2,6 +2,11 @@ package com.example.data.server
 
 import com.example.data.local.*
 import com.example.data.network.*
+import com.example.ui.defaultAccountantPermissions
+import com.example.ui.defaultAllPermissions
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -9,6 +14,19 @@ import kotlin.math.abs
 
 class AccountingEngine(private val db: AppDatabase) {
     private val dao = db.dao()
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val permListType = Types.newParameterizedType(List::class.java, SectionPermissionDto::class.java)
+    private val permAdapter = moshi.adapter<List<SectionPermissionDto>>(permListType)
+
+    fun encodePermissions(list: List<SectionPermissionDto>): String {
+        val normalized = if (list.isEmpty()) defaultAllPermissions() else list
+        return permAdapter.toJson(normalized)
+    }
+
+    fun decodePermissions(json: String): List<SectionPermissionDto> {
+        if (json.isBlank()) return defaultAllPermissions()
+        return runCatching { permAdapter.fromJson(json) }.getOrNull().orEmpty().ifEmpty { defaultAllPermissions() }
+    }
 
     private fun today(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -16,12 +34,57 @@ class AccountingEngine(private val db: AppDatabase) {
     private fun nowTimestamp(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
 
-    suspend fun nextSeq(name: String, startAt: Int = 1): Int {
-        val current = dao.getSequence(name)?.currentNo ?: (startAt - 1)
-        val next = current + 1
+    private suspend fun currentMaxNo(name: String): Int? = when (name) {
+        "branch" -> dao.getBranches().maxOfOrNull { it.no }
+        "warehouse" -> dao.getWarehouses().maxOfOrNull { it.no }
+        "category" -> dao.getCategories().maxOfOrNull { it.no }
+        "unit" -> dao.getUnits().maxOfOrNull { it.no }
+        "currency" -> dao.getCurrencies().maxOfOrNull { it.no }
+        "user" -> dao.getUsers().maxOfOrNull { it.no }
+        "customer" -> dao.getCustomers().maxOfOrNull { it.no }
+        "supplier" -> dao.getSuppliers().maxOfOrNull { it.no }
+        "product" -> dao.getProducts().maxOfOrNull { it.no }
+        "sales_invoice" -> dao.getSalesInvoices().maxOfOrNull { it.no }
+        "sales_return" -> dao.getSalesReturns().maxOfOrNull { it.invoiceNo }
+        "purchase_invoice" -> dao.getPurchaseInvoices().maxOfOrNull { it.invoiceNo }
+        "purchase_return" -> dao.getPurchaseReturns().maxOfOrNull { it.invoiceNo }
+        "adjustment" -> dao.getInventoryAdjustments().maxOfOrNull { it.no }
+        else -> dao.getSequence(name)?.currentNo
+    }
+
+    private fun defaultStartNo(name: String): Int = when (name) {
+        "product" -> 1001
+        "sales_invoice", "sales_return", "purchase_invoice", "purchase_return", "adjustment" -> 101
+        else -> 1
+    }
+
+    suspend fun peekNextNo(name: String, startAt: Int = defaultStartNo(name)): Int {
+        val lastSaved = currentMaxNo(name)
+        return if (lastSaved != null) lastSaved + 1 else startAt
+    }
+
+    suspend fun nextSeq(name: String, startAt: Int = defaultStartNo(name)): Int {
+        val next = peekNextNo(name, startAt)
         dao.saveSequence(SequenceEntity(name, next))
         return next
     }
+
+    suspend fun getNextNumbers(): NextNumbersDto = NextNumbersDto(
+        branch = peekNextNo("branch"),
+        warehouse = peekNextNo("warehouse"),
+        category = peekNextNo("category"),
+        unit = peekNextNo("unit"),
+        currency = peekNextNo("currency"),
+        user = peekNextNo("user"),
+        customer = peekNextNo("customer"),
+        supplier = peekNextNo("supplier"),
+        product = peekNextNo("product"),
+        salesInvoice = peekNextNo("sales_invoice"),
+        salesReturn = peekNextNo("sales_return"),
+        purchaseInvoice = peekNextNo("purchase_invoice"),
+        purchaseReturn = peekNextNo("purchase_return"),
+        adjustment = peekNextNo("adjustment")
+    )
 
     suspend fun audit(table: String, action: String, summary: String, userName: String = "خالد المنصور") {
         dao.insertAuditLog(
@@ -91,7 +154,8 @@ class AccountingEngine(private val db: AppDatabase) {
                 password = "admin123",
                 roleName = "مدير النظام",
                 isActive = true,
-                branchId = branchId
+                branchId = branchId,
+                permissionsJson = encodePermissions(defaultAllPermissions())
             )
         )
         dao.insertUser(
@@ -103,7 +167,8 @@ class AccountingEngine(private val db: AppDatabase) {
                 password = "123456",
                 roleName = "محاسب أول",
                 isActive = true,
-                branchId = branchId
+                branchId = branchId,
+                permissionsJson = encodePermissions(defaultAccountantPermissions())
             )
         )
 
@@ -285,16 +350,17 @@ class AccountingEngine(private val db: AppDatabase) {
         ).id
         postSalesInvoice(sInvId)
 
-        dao.saveSequence(SequenceEntity("branch", 3))
-        dao.saveSequence(SequenceEntity("warehouse", 3))
-        dao.saveSequence(SequenceEntity("category", 3))
-        dao.saveSequence(SequenceEntity("unit", 3))
-        dao.saveSequence(SequenceEntity("user", 3))
-        dao.saveSequence(SequenceEntity("product", 1004))
-        dao.saveSequence(SequenceEntity("customer", 3))
-        dao.saveSequence(SequenceEntity("supplier", 3))
-        dao.saveSequence(SequenceEntity("sales_invoice", 102))
-        dao.saveSequence(SequenceEntity("purchase_invoice", 102))
+        dao.saveSequence(SequenceEntity("branch", 2))
+        dao.saveSequence(SequenceEntity("warehouse", 2))
+        dao.saveSequence(SequenceEntity("category", 2))
+        dao.saveSequence(SequenceEntity("unit", 2))
+        dao.saveSequence(SequenceEntity("currency", 3))
+        dao.saveSequence(SequenceEntity("user", 2))
+        dao.saveSequence(SequenceEntity("product", 1003))
+        dao.saveSequence(SequenceEntity("customer", 2))
+        dao.saveSequence(SequenceEntity("supplier", 2))
+        dao.saveSequence(SequenceEntity("sales_invoice", 101))
+        dao.saveSequence(SequenceEntity("purchase_invoice", 101))
         dao.saveSequence(SequenceEntity("sales_return", 100))
         dao.saveSequence(SequenceEntity("purchase_return", 100))
         dao.saveSequence(SequenceEntity("adjustment", 100))

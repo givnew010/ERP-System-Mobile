@@ -16,7 +16,7 @@ interface AccountingDao {
     suspend fun saveSequence(seq: SequenceEntity)
 
     // Branches
-    @Query("SELECT * FROM branches ORDER BY no ASC")
+    @Query("SELECT * FROM branches ORDER BY id DESC")
     suspend fun getBranches(): List<BranchEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -29,7 +29,7 @@ interface AccountingDao {
     suspend fun deleteBranch(id: Int)
 
     // Warehouses
-    @Query("SELECT * FROM warehouses ORDER BY no ASC")
+    @Query("SELECT * FROM warehouses ORDER BY id DESC")
     suspend fun getWarehouses(): List<WarehouseEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -42,7 +42,7 @@ interface AccountingDao {
     suspend fun deleteWarehouse(id: Int)
 
     // Categories
-    @Query("SELECT * FROM categories ORDER BY no ASC")
+    @Query("SELECT * FROM categories ORDER BY id DESC")
     suspend fun getCategories(): List<CategoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -58,7 +58,7 @@ interface AccountingDao {
     suspend fun countProductsByCategory(categoryId: Int): Int
 
     // Units
-    @Query("SELECT * FROM units ORDER BY no ASC")
+    @Query("SELECT * FROM units ORDER BY id DESC")
     suspend fun getUnits(): List<UnitEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -74,7 +74,7 @@ interface AccountingDao {
     suspend fun countProductUnitsByUnit(unitId: Int): Int
 
     // Currencies
-    @Query("SELECT * FROM currencies ORDER BY id ASC")
+    @Query("SELECT * FROM currencies ORDER BY id DESC")
     suspend fun getCurrencies(): List<CurrencyEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -87,7 +87,7 @@ interface AccountingDao {
     suspend fun deleteCurrency(id: Int)
 
     // Users
-    @Query("SELECT * FROM users ORDER BY id ASC")
+    @Query("SELECT * FROM users ORDER BY id DESC")
     suspend fun getUsers(): List<UserEntity>
 
     @Query("SELECT * FROM users WHERE username = :username LIMIT 1")
@@ -103,7 +103,7 @@ interface AccountingDao {
     suspend fun deleteUser(id: Int)
 
     // Products & Stock & ProductUnits
-    @Query("SELECT * FROM products ORDER BY no ASC")
+    @Query("SELECT * FROM products ORDER BY id DESC")
     suspend fun getProducts(): List<ProductEntity>
 
     @Query("SELECT * FROM products WHERE id = :id")
@@ -356,4 +356,107 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(item: AuditLogEntity): Long
+
+    // Backup & Restore helpers
+    @Query("SELECT * FROM sequences")
+    suspend fun getAllSequences(): List<SequenceEntity>
+
+    @Query("SELECT * FROM invoice_sales_items")
+    suspend fun getAllSalesInvoiceItems(): List<InvoiceSalesItemEntity>
+
+    @Query("SELECT * FROM sales_return_items")
+    suspend fun getAllSalesReturnItems(): List<SalesReturnItemEntity>
+
+    @Query("SELECT * FROM invoice_purchase_items")
+    suspend fun getAllPurchaseInvoiceItems(): List<InvoicePurchaseItemEntity>
+
+    @Query("SELECT * FROM purchase_return_items")
+    suspend fun getAllPurchaseReturnItems(): List<PurchaseReturnItemEntity>
+
+    @Query("SELECT * FROM inventory_adjustment_items")
+    suspend fun getAllInventoryAdjustmentItems(): List<InventoryAdjustmentItemEntity>
+
+    @Query("SELECT * FROM audit_logs ORDER BY id DESC")
+    suspend fun getAllAuditLogs(): List<AuditLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllBranches(items: List<BranchEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllWarehouses(items: List<WarehouseEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllCategories(items: List<CategoryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllUnits(items: List<UnitEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllCurrencies(items: List<CurrencyEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllUsers(items: List<UserEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllProducts(items: List<ProductEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllProductStocks(items: List<ProductStockEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllProductUnits(items: List<ProductUnitEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllCustomers(items: List<CustomerEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSuppliers(items: List<SupplierEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSalesInvoices(items: List<InvoiceSalesEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSalesInvoiceItems(items: List<InvoiceSalesItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSalesReturns(items: List<SalesReturnEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSalesReturnItems(items: List<SalesReturnItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllPurchaseInvoices(items: List<InvoicePurchaseEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllPurchaseInvoiceItems(items: List<InvoicePurchaseItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllPurchaseReturns(items: List<PurchaseReturnEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllPurchaseReturnItems(items: List<PurchaseReturnItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllStockMovements(items: List<StockMovementEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllInventoryAdjustments(items: List<InventoryAdjustmentEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllInventoryAdjustmentItems(items: List<InventoryAdjustmentItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllAccounts(items: List<AccountEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllJournalEntries(items: List<JournalEntryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllJournalLines(items: List<JournalLineEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllAuditLogs(items: List<AuditLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSequences(items: List<SequenceEntity>)
 }

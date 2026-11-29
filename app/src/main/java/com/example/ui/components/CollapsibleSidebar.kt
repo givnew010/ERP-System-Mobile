@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.network.UserDto
 import com.example.ui.AppSection
+import com.example.ui.canView
 import com.example.ui.theme.WarmGoldBright
 
 @Composable
@@ -36,7 +37,9 @@ fun CollapsibleSidebar(
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val groups = remember { AppSection.entries.groupBy { it.groupAr } }
+    val groups = remember(user.permissions) {
+        AppSection.entries.filter { user.canView(it) }.groupBy { it.groupAr }
+    }
     var expandedGroups by remember {
         mutableStateOf(setOf("الرئيسية", "المبيعات", "المشتريات", "إدارة المنتجات", "المحاسبة", "التقارير", "الإعدادات"))
     }
@@ -64,7 +67,7 @@ fun CollapsibleSidebar(
                 horizontalArrangement = if (isExpanded) Arrangement.SpaceBetween else Arrangement.Center
             ) {
                 if (isExpanded) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
@@ -74,23 +77,27 @@ fun CollapsibleSidebar(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.AccountBalance,
-                                contentDescription = "شعار الميزان",
+                                contentDescription = "شعار نظام البسيط المحاسبي والمخزني",
                                 tint = Color(0xFF0F3D3E),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "الميزان المحاسبي",
+                                text = "نظام البسيط المحاسبي والمخزني",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "نظام المحاسبة والمخزون",
+                                text = "إدارة الحسابات والمخزون",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.72f)
+                                color = Color.White.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -211,10 +218,11 @@ fun CollapsibleSidebar(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = user.role,
+                                text = user.role.ifBlank { "بدون دور وظيفي" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

@@ -87,9 +87,64 @@ router.get('/dashboard/summary', async (_req, res) => {
   }
 });
 
+// Next Sequential Numbers (last saved + 1)
+router.get('/sequences/next', async (_req, res) => {
+  try {
+    const [
+      branch,
+      warehouse,
+      category,
+      unit,
+      currency,
+      user,
+      customer,
+      supplier,
+      product,
+      salesInvoice,
+      salesReturn,
+      purchaseInvoice,
+      purchaseReturn,
+      adjustment,
+    ] = await Promise.all([
+      prisma.branch.aggregate({ _max: { no: true } }),
+      prisma.warehouse.aggregate({ _max: { no: true } }),
+      prisma.category.aggregate({ _max: { no: true } }),
+      prisma.unit.aggregate({ _max: { no: true } }),
+      prisma.currency.aggregate({ _max: { id: true } }),
+      prisma.user.aggregate({ _max: { id: true } }),
+      prisma.customer.aggregate({ _max: { no: true } }),
+      prisma.supplier.aggregate({ _max: { no: true } }),
+      prisma.product.aggregate({ _max: { no: true } }),
+      prisma.invoiceSales.aggregate({ _max: { no: true } }),
+      prisma.salesReturn.aggregate({ _max: { invoiceNo: true } }),
+      prisma.invoicePurchase.aggregate({ _max: { invoiceNo: true } }),
+      prisma.purchaseReturn.aggregate({ _max: { invoiceNo: true } }),
+      prisma.inventoryAdjustment.aggregate({ _max: { id: true } }),
+    ]);
+    res.json({
+      branch: (branch._max.no ?? 0) + 1,
+      warehouse: (warehouse._max.no ?? 0) + 1,
+      category: (category._max.no ?? 0) + 1,
+      unit: (unit._max.no ?? 0) + 1,
+      currency: (currency._max.id ?? 0) + 1,
+      user: (user._max.id ?? 0) + 1,
+      customer: (customer._max.no ?? 0) + 1,
+      supplier: (supplier._max.no ?? 0) + 1,
+      product: (product._max.no ?? 1000) + 1,
+      salesInvoice: (salesInvoice._max.no ?? 100) + 1,
+      salesReturn: (salesReturn._max.invoiceNo ?? 100) + 1,
+      purchaseInvoice: (purchaseInvoice._max.invoiceNo ?? 100) + 1,
+      purchaseReturn: (purchaseReturn._max.invoiceNo ?? 100) + 1,
+      adjustment: (adjustment._max.id ?? 100) + 1,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Branches
 router.get('/branches', async (_req, res) => {
-  res.json(await prisma.branch.findMany({ orderBy: { no: 'asc' } }));
+  res.json(await prisma.branch.findMany({ orderBy: { id: 'desc' } }));
 });
 router.post('/branches', async (req, res) => {
   const no = req.body.no || (await nextSequence('branch'));
@@ -105,7 +160,7 @@ router.delete('/branches/:id', async (req, res) => {
 
 // Warehouses
 router.get('/warehouses', async (_req, res) => {
-  res.json(await prisma.warehouse.findMany({ include: { branch: true }, orderBy: { no: 'asc' } }));
+  res.json(await prisma.warehouse.findMany({ include: { branch: true }, orderBy: { id: 'desc' } }));
 });
 router.post('/warehouses', async (req, res) => {
   const no = req.body.no || (await nextSequence('warehouse'));
@@ -121,7 +176,7 @@ router.delete('/warehouses/:id', async (req, res) => {
 
 // Categories
 router.get('/categories', async (_req, res) => {
-  res.json(await prisma.category.findMany({ orderBy: { no: 'asc' } }));
+  res.json(await prisma.category.findMany({ orderBy: { id: 'desc' } }));
 });
 router.post('/categories', async (req, res) => {
   const no = req.body.no || (await nextSequence('category'));
@@ -140,7 +195,7 @@ router.delete('/categories/:id', async (req, res) => {
 
 // Units
 router.get('/units', async (_req, res) => {
-  res.json(await prisma.unit.findMany({ orderBy: { no: 'asc' } }));
+  res.json(await prisma.unit.findMany({ orderBy: { id: 'desc' } }));
 });
 router.post('/units', async (req, res) => {
   const no = req.body.no || (await nextSequence('unit'));
@@ -159,7 +214,7 @@ router.delete('/units/:id', async (req, res) => {
 
 // Currencies
 router.get('/currencies', async (_req, res) => {
-  res.json(await prisma.currency.findMany({ orderBy: { id: 'asc' } }));
+  res.json(await prisma.currency.findMany({ orderBy: { id: 'desc' } }));
 });
 router.post('/currencies', async (req, res) => {
   res.status(201).json(await prisma.currency.create({ data: req.body }));
@@ -252,7 +307,7 @@ router.get('/products', async (_req, res) => {
         },
       },
     },
-    orderBy: { no: 'asc' },
+    orderBy: { id: 'desc' },
   });
   res.json(products);
 });

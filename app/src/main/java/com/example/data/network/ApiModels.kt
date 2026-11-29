@@ -6,15 +6,27 @@ import com.squareup.moshi.JsonClass
 data class LoginRequest(val username: String, val password: String)
 
 @JsonClass(generateAdapter = true)
+data class SectionPermissionDto(
+    val sectionRoute: String,
+    val canView: Boolean = true,
+    val canAdd: Boolean = true,
+    val canEdit: Boolean = true,
+    val canDelete: Boolean = true,
+    val canPost: Boolean = true,
+    val canPrint: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
 data class UserDto(
     val id: Int,
     val no: Int,
     val username: String,
     val name: String,
     val email: String,
-    val role: String,
+    val role: String = "",
     val isActive: Boolean,
-    val branchId: Int? = null
+    val branchId: Int? = null,
+    val permissions: List<SectionPermissionDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -25,10 +37,11 @@ data class UserCreateRequest(
     val username: String,
     val name: String,
     val email: String,
-    val password: String,
-    val role: String,
+    val password: String = "",
+    val role: String = "",
     val isActive: Boolean = true,
-    val branchId: Int? = 1
+    val branchId: Int? = 1,
+    val permissions: List<SectionPermissionDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -368,3 +381,21 @@ data class ImportResponse(val importedCount: Int, val message: String)
 
 @JsonClass(generateAdapter = true)
 data class ApiStatusResponse(val ok: Boolean, val message: String = "")
+
+@JsonClass(generateAdapter = true)
+data class NextNumbersDto(
+    val branch: Int = 1,
+    val warehouse: Int = 1,
+    val category: Int = 1,
+    val unit: Int = 1,
+    val currency: Int = 1,
+    val user: Int = 1,
+    val customer: Int = 1,
+    val supplier: Int = 1,
+    val product: Int = 1001,
+    val salesInvoice: Int = 101,
+    val salesReturn: Int = 101,
+    val purchaseInvoice: Int = 101,
+    val purchaseReturn: Int = 101,
+    val adjustment: Int = 101
+)

@@ -24,8 +24,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.network.UserDto
 import com.example.ui.AccountingUiState
 import com.example.ui.AppSection
+import com.example.ui.canView
 import com.example.ui.components.fmtMoney
 import com.example.ui.theme.*
 import kotlin.math.max
@@ -126,7 +128,11 @@ fun DashboardScreen(
                         inventory = summary?.inventoryValue ?: 0.0,
                         modifier = Modifier.weight(1.3f)
                     )
-                    QuickActionsCard(onNavigate = onNavigate, modifier = Modifier.weight(1f))
+                    QuickActionsCard(
+                        currentUser = state.currentUser,
+                        onNavigate = onNavigate,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -137,7 +143,11 @@ fun DashboardScreen(
                         inventory = summary?.inventoryValue ?: 0.0,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    QuickActionsCard(onNavigate = onNavigate, modifier = Modifier.fillMaxWidth())
+                    QuickActionsCard(
+                        currentUser = state.currentUser,
+                        onNavigate = onNavigate,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -298,10 +308,11 @@ private fun FinancialOverviewChart(
 
 @Composable
 private fun QuickActionsCard(
+    currentUser: UserDto?,
     onNavigate: (AppSection) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val actions = listOf(
+    val allActions = listOf(
         Triple("فاتورة مبيعات", Icons.Filled.PointOfSale, AppSection.SALES_INVOICE),
         Triple("فاتورة مشتريات", Icons.Filled.ShoppingCart, AppSection.PURCHASE_INVOICE),
         Triple("إضافة منتج", Icons.Filled.Inventory2, AppSection.PRODUCTS),
@@ -309,6 +320,9 @@ private fun QuickActionsCard(
         Triple("الشجرة المحاسبية", Icons.Filled.AccountTree, AppSection.CHART_OF_ACCOUNTS),
         Triple("التقارير المالية", Icons.Filled.AccountBalance, AppSection.REPORTS_FINANCIAL)
     )
+    val actions = allActions.filter { (_, _, target) -> currentUser?.canView(target) ?: true }
+    if (actions.isEmpty()) return
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
@@ -338,6 +352,9 @@ private fun QuickActionsCard(
                                 Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                    }
+                    if (pair.size == 1) {
+                        Spacer(Modifier.weight(1f))
                     }
                 }
             }

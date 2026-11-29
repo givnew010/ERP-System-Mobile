@@ -1,12 +1,22 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppGeneralSettings
 import com.example.data.network.*
-import com.example.data.server.ApiRequestLog
+import com.example.util.PrintHelper
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+
+data class SelectionDirective(
+    val section: AppSection,
+    val targetId: Int? = null,
+    val selectFirst: Boolean = false,
+    val isDelete: Boolean = false,
+    val eventId: Long = System.nanoTime()
+)
 
 data class AccountingUiState(
     val currentUser: UserDto? = null,
@@ -16,6 +26,8 @@ data class AccountingUiState(
     val message: String? = null,
     val error: String? = null,
     val summary: DashboardSummaryDto? = null,
+    val nextNumbers: NextNumbersDto = NextNumbersDto(),
+    val selectionDirective: SelectionDirective? = null,
     val branches: List<BranchDto> = emptyList(),
     val warehouses: List<WarehouseDto> = emptyList(),
     val categories: List<CategoryDto> = emptyList(),
@@ -51,12 +63,26 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
     val customUrl: StateFlow<String> = repository.customUrlFlow.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), "http://10.0.2.2:3000/api/v1/"
     )
+    val generalSettings: StateFlow<AppGeneralSettings> = repository.generalSettingsFlow.stateIn(
+        viewModelScope, SharingStarted.Eagerly, AppGeneralSettings()
+    )
     val serverRunning: StateFlow<Boolean> = repository.serverRunningFlow
-    val apiLogs: StateFlow<List<ApiRequestLog>> = repository.apiLogsFlow
     val localServerUrl: String get() = repository.localServer.baseUrl
+
+    init {
+        viewModelScope.launch {
+            repository.generalSettingsFlow.collect { settings ->
+                PrintHelper.updateCompanyProfile(settings)
+            }
+        }
+    }
 
     fun clearBanner() {
         _uiState.update { it.copy(message = null, error = null) }
+    }
+
+    fun consumeSelectionDirective() {
+        _uiState.update { it.copy(selectionDirective = null) }
     }
 
     fun selectSection(section: AppSection) {
@@ -68,8 +94,20 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
                 val resp = repository.api().login(LoginRequest(username.trim(), password))
-                _uiState.update { it.copy(currentUser = resp.user, isLoading = false, message = "مرحباً ${resp.user.name}") }
-                refreshAll()
+                val initialSection = if (resp.user.canView(AppSection.DASHBOARD)) {
+                    AppSection.DASHBOARD
+                } else {
+                    AppSection.entries.firstOrNull { resp.user.canView(it) } ?: AppSection.DASHBOARD
+                }
+                _uiState.update {
+                    it.copy(
+                        currentUser = resp.user,
+                        activeSection = initialSection,
+                        isLoading = false,
+                        message = "مرحباً ${resp.user.name}"
+                    )
+                }
+                fetchAndPublishAll()
             }.onFailure { t ->
                 _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
             }
@@ -80,70 +118,94 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { AccountingUiState(currentUser = null) }
     }
 
+    fun refreshNextNumbers() {
+        viewModelScope.launch {
+            runCatching { repository.api().getNextNumbers() }
+                .onSuccess { next -> _uiState.update { it.copy(nextNumbers = next) } }
+        }
+    }
+
     fun refreshAll() {
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
             runCatching {
-                val api = repository.api()
-                val summary = api.getDashboardSummary()
-                val branches = api.getBranches()
-                val warehouses = api.getWarehouses()
-                val categories = api.getCategories()
-                val units = api.getUnits()
-                val currencies = api.getCurrencies()
-                val users = api.getUsers()
-                val products = api.getProducts()
-                val customers = api.getCustomers()
-                val suppliers = api.getSuppliers()
-                val sales = api.getSalesInvoices()
-                val salesRet = api.getSalesReturns()
-                val purchases = api.getPurchaseInvoices()
-                val purchaseRet = api.getPurchaseReturns()
-                val adjustments = api.getInventoryAdjustments()
-                val movements = api.getStockMovements()
-                val financial = api.getFinancialReport()
-                val journals = api.getJournalEntries()
-                val audits = api.getAuditLogs()
-
-                _uiState.update {
-                    it.copy(
-                        isRefreshing = false,
-                        summary = summary,
-                        branches = branches,
-                        warehouses = warehouses,
-                        categories = categories,
-                        units = units,
-                        currencies = currencies,
-                        users = users,
-                        products = products,
-                        customers = customers,
-                        suppliers = suppliers,
-                        salesInvoices = sales,
-                        salesReturns = salesRet,
-                        purchaseInvoices = purchases,
-                        purchaseReturns = purchaseRet,
-                        adjustments = adjustments,
-                        stockMovements = movements,
-                        accounts = financial.trialBalance,
-                        financialReport = financial,
-                        journalEntries = journals,
-                        auditLogs = audits
-                    )
-                }
+                fetchAndPublishAll()
             }.onFailure { t ->
                 _uiState.update { it.copy(isRefreshing = false, error = repository.parseError(t)) }
             }
         }
     }
 
-    private fun exec(successMsg: String, block: suspend (AccountingApiService) -> Unit) {
+    private suspend fun fetchAndPublishAll(
+        successMsg: String? = null,
+        directive: SelectionDirective? = null
+    ) {
+        val api = repository.api()
+        val summary = api.getDashboardSummary()
+        val nextNumbers = api.getNextNumbers()
+        val branches = api.getBranches()
+        val warehouses = api.getWarehouses()
+        val categories = api.getCategories()
+        val units = api.getUnits()
+        val currencies = api.getCurrencies()
+        val users = api.getUsers()
+        val products = api.getProducts()
+        val customers = api.getCustomers()
+        val suppliers = api.getSuppliers()
+        val sales = api.getSalesInvoices()
+        val salesRet = api.getSalesReturns()
+        val purchases = api.getPurchaseInvoices()
+        val purchaseRet = api.getPurchaseReturns()
+        val adjustments = api.getInventoryAdjustments()
+        val movements = api.getStockMovements()
+        val financial = api.getFinancialReport()
+        val journals = api.getJournalEntries()
+        val audits = api.getAuditLogs()
+
+        _uiState.update { cur ->
+            val refreshedUser = cur.currentUser?.let { active ->
+                users.firstOrNull { u -> u.id == active.id } ?: active
+            }
+            cur.copy(
+                currentUser = refreshedUser,
+                isLoading = false,
+                isRefreshing = false,
+                message = successMsg ?: cur.message,
+                selectionDirective = directive ?: cur.selectionDirective,
+                summary = summary,
+                nextNumbers = nextNumbers,
+                branches = branches,
+                warehouses = warehouses,
+                categories = categories,
+                units = units,
+                currencies = currencies,
+                users = users,
+                products = products,
+                customers = customers,
+                suppliers = suppliers,
+                salesInvoices = sales,
+                salesReturns = salesRet,
+                purchaseInvoices = purchases,
+                purchaseReturns = purchaseRet,
+                adjustments = adjustments,
+                stockMovements = movements,
+                accounts = financial.trialBalance,
+                financialReport = financial,
+                journalEntries = journals,
+                auditLogs = audits
+            )
+        }
+    }
+
+    private fun execWithSelection(
+        successMsg: String,
+        block: suspend (AccountingApiService) -> SelectionDirective
+    ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null, message = null) }
             runCatching {
-                block(repository.api())
-            }.onSuccess {
-                _uiState.update { it.copy(isLoading = false, message = successMsg) }
-                refreshAll()
+                val directive = block(repository.api())
+                fetchAndPublishAll(successMsg = successMsg, directive = directive)
             }.onFailure { t ->
                 _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
             }
@@ -151,12 +213,17 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     // Customers
-    fun saveCustomer(dto: CustomerDto) = exec("تم حفظ بيانات العميل بنجاح") { api ->
-        if (dto.id > 0) api.updateCustomer(dto.id, dto) else api.createCustomer(dto)
+    fun saveCustomer(dto: CustomerDto) = execWithSelection("تم حفظ بيانات العميل بنجاح") { api ->
+        val saved = if (dto.id > 0) api.updateCustomer(dto.id, dto) else api.createCustomer(dto)
+        SelectionDirective(AppSection.CUSTOMERS, targetId = saved.id)
     }
-    fun deleteCustomer(id: Int) = exec("تم حذف العميل") { it.deleteCustomer(id) }
-    fun importCustomers(rows: List<CustomerDto>) = exec("تم استيراد ${rows.size} عميل") {
-        it.importCustomers(ImportCustomersRequest(rows))
+    fun deleteCustomer(id: Int) = execWithSelection("تم حذف العميل") { api ->
+        api.deleteCustomer(id)
+        SelectionDirective(AppSection.CUSTOMERS, isDelete = true)
+    }
+    fun importCustomers(rows: List<CustomerDto>) = execWithSelection("تم استيراد ${rows.size} عميل") { api ->
+        api.importCustomers(ImportCustomersRequest(rows))
+        SelectionDirective(AppSection.CUSTOMERS, selectFirst = true)
     }
     fun loadCustomerStatement(customer: CustomerDto) {
         viewModelScope.launch {
@@ -170,12 +237,17 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     // Suppliers
-    fun saveSupplier(dto: SupplierDto) = exec("تم حفظ بيانات المورد بنجاح") { api ->
-        if (dto.id > 0) api.updateSupplier(dto.id, dto) else api.createSupplier(dto)
+    fun saveSupplier(dto: SupplierDto) = execWithSelection("تم حفظ بيانات المورد بنجاح") { api ->
+        val saved = if (dto.id > 0) api.updateSupplier(dto.id, dto) else api.createSupplier(dto)
+        SelectionDirective(AppSection.SUPPLIERS, targetId = saved.id)
     }
-    fun deleteSupplier(id: Int) = exec("تم حذف المورد") { it.deleteSupplier(id) }
-    fun importSuppliers(rows: List<SupplierDto>) = exec("تم استيراد ${rows.size} مورد") {
-        it.importSuppliers(ImportSuppliersRequest(rows))
+    fun deleteSupplier(id: Int) = execWithSelection("تم حذف المورد") { api ->
+        api.deleteSupplier(id)
+        SelectionDirective(AppSection.SUPPLIERS, isDelete = true)
+    }
+    fun importSuppliers(rows: List<SupplierDto>) = execWithSelection("تم استيراد ${rows.size} مورد") { api ->
+        api.importSuppliers(ImportSuppliersRequest(rows))
+        SelectionDirective(AppSection.SUPPLIERS, selectFirst = true)
     }
     fun loadSupplierStatement(supplier: SupplierDto) {
         viewModelScope.launch {
@@ -190,80 +262,184 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
     fun dismissStatement() = _uiState.update { it.copy(statementTitle = null, statementLines = emptyList()) }
 
     // Categories & Units
-    fun saveCategory(dto: CategoryDto) = exec("تم حفظ التصنيف") { api ->
-        if (dto.id > 0) api.updateCategory(dto.id, dto) else api.createCategory(dto)
+    fun saveCategory(dto: CategoryDto) = execWithSelection("تم حفظ التصنيف") { api ->
+        val saved = if (dto.id > 0) api.updateCategory(dto.id, dto) else api.createCategory(dto)
+        SelectionDirective(AppSection.CATEGORIES, targetId = saved.id)
     }
-    fun deleteCategory(id: Int) = exec("تم حذف التصنيف") { it.deleteCategory(id) }
+    fun deleteCategory(id: Int) = execWithSelection("تم حذف التصنيف") { api ->
+        api.deleteCategory(id)
+        SelectionDirective(AppSection.CATEGORIES, isDelete = true)
+    }
 
-    fun saveUnit(dto: UnitDto) = exec("تم حفظ الوحدة") { api ->
-        if (dto.id > 0) api.updateUnit(dto.id, dto) else api.createUnit(dto)
+    fun saveUnit(dto: UnitDto) = execWithSelection("تم حفظ الوحدة") { api ->
+        val saved = if (dto.id > 0) api.updateUnit(dto.id, dto) else api.createUnit(dto)
+        SelectionDirective(AppSection.UNITS, targetId = saved.id)
     }
-    fun deleteUnit(id: Int) = exec("تم حذف الوحدة") { it.deleteUnit(id) }
+    fun deleteUnit(id: Int) = execWithSelection("تم حذف الوحدة") { api ->
+        api.deleteUnit(id)
+        SelectionDirective(AppSection.UNITS, isDelete = true)
+    }
 
     // Products
-    fun saveProduct(dto: ProductDto) = exec("تم حفظ المنتج ووحداته بنجاح") { api ->
-        if (dto.id > 0) api.updateProduct(dto.id, dto) else api.createProduct(dto)
+    fun saveProduct(dto: ProductDto) = execWithSelection("تم حفظ المنتج ووحداته بنجاح") { api ->
+        val saved = if (dto.id > 0) api.updateProduct(dto.id, dto) else api.createProduct(dto)
+        SelectionDirective(AppSection.PRODUCTS, targetId = saved.id)
     }
-    fun deleteProduct(id: Int) = exec("تم حذف المنتج") { it.deleteProduct(id) }
-    fun importProducts(rows: List<ProductDto>) = exec("تم استيراد ${rows.size} منتج") {
-        it.importProducts(ImportProductsRequest(rows))
+    fun deleteProduct(id: Int) = execWithSelection("تم حذف المنتج") { api ->
+        api.deleteProduct(id)
+        SelectionDirective(AppSection.PRODUCTS, isDelete = true)
+    }
+    fun importProducts(rows: List<ProductDto>) = execWithSelection("تم استيراد ${rows.size} منتج") { api ->
+        api.importProducts(ImportProductsRequest(rows))
+        SelectionDirective(AppSection.PRODUCTS, selectFirst = true)
     }
 
     // Sales Invoices & Returns
-    fun saveSalesInvoice(dto: SalesInvoiceDto) = exec("تم حفظ فاتورة المبيعات كمسودة") { api ->
-        if (dto.id > 0) api.updateSalesInvoice(dto.id, dto) else api.createSalesInvoice(dto)
+    fun saveSalesInvoice(dto: SalesInvoiceDto) = execWithSelection("تم حفظ فاتورة المبيعات كمسودة") { api ->
+        val saved = if (dto.id > 0) api.updateSalesInvoice(dto.id, dto) else api.createSalesInvoice(dto)
+        SelectionDirective(AppSection.SALES_INVOICE, targetId = saved.id)
     }
-    fun postSalesInvoice(id: Int) = exec("تم ترحيل فاتورة المبيعات وتحديث المخزون والقيود") {
-        it.postSalesInvoice(id)
+    fun postSalesInvoice(id: Int) = execWithSelection("تم ترحيل فاتورة المبيعات وتحديث المخزون والقيود") { api ->
+        val posted = api.postSalesInvoice(id)
+        SelectionDirective(AppSection.SALES_INVOICE, targetId = posted.id)
     }
-    fun deleteSalesInvoice(id: Int) = exec("تم حذف فاتورة المبيعات") { it.deleteSalesInvoice(id) }
+    fun deleteSalesInvoice(id: Int) = execWithSelection("تم حذف فاتورة المبيعات") { api ->
+        api.deleteSalesInvoice(id)
+        SelectionDirective(AppSection.SALES_INVOICE, isDelete = true)
+    }
 
-    fun saveSalesReturn(dto: SalesReturnDto) = exec("تم حفظ مردود المبيعات") { it.createSalesReturn(dto) }
-    fun postSalesReturn(id: Int) = exec("تم ترحيل مردود المبيعات") { it.postSalesReturn(id) }
-    fun deleteSalesReturn(id: Int) = exec("تم حذف مردود المبيعات") { it.deleteSalesReturn(id) }
+    fun saveSalesReturn(dto: SalesReturnDto) = execWithSelection("تم حفظ مردود المبيعات") { api ->
+        val saved = api.createSalesReturn(dto)
+        SelectionDirective(AppSection.SALES_RETURN, targetId = saved.id)
+    }
+    fun postSalesReturn(id: Int) = execWithSelection("تم ترحيل مردود المبيعات") { api ->
+        val posted = api.postSalesReturn(id)
+        SelectionDirective(AppSection.SALES_RETURN, targetId = posted.id)
+    }
+    fun deleteSalesReturn(id: Int) = execWithSelection("تم حذف مردود المبيعات") { api ->
+        api.deleteSalesReturn(id)
+        SelectionDirective(AppSection.SALES_RETURN, isDelete = true)
+    }
 
     // Purchase Invoices & Returns
-    fun savePurchaseInvoice(dto: PurchaseInvoiceDto) = exec("تم حفظ فاتورة المشتريات كمسودة") { api ->
-        if (dto.id > 0) api.updatePurchaseInvoice(dto.id, dto) else api.createPurchaseInvoice(dto)
+    fun savePurchaseInvoice(dto: PurchaseInvoiceDto) = execWithSelection("تم حفظ فاتورة المشتريات كمسودة") { api ->
+        val saved = if (dto.id > 0) api.updatePurchaseInvoice(dto.id, dto) else api.createPurchaseInvoice(dto)
+        SelectionDirective(AppSection.PURCHASE_INVOICE, targetId = saved.id)
     }
-    fun postPurchaseInvoice(id: Int) = exec("تم ترحيل فاتورة المشتريات وتحديث المخزون والقيود") {
-        it.postPurchaseInvoice(id)
+    fun postPurchaseInvoice(id: Int) = execWithSelection("تم ترحيل فاتورة المشتريات وتحديث المخزون والقيود") { api ->
+        val posted = api.postPurchaseInvoice(id)
+        SelectionDirective(AppSection.PURCHASE_INVOICE, targetId = posted.id)
     }
-    fun deletePurchaseInvoice(id: Int) = exec("تم حذف فاتورة المشتريات") { it.deletePurchaseInvoice(id) }
+    fun deletePurchaseInvoice(id: Int) = execWithSelection("تم حذف فاتورة المشتريات") { api ->
+        api.deletePurchaseInvoice(id)
+        SelectionDirective(AppSection.PURCHASE_INVOICE, isDelete = true)
+    }
 
-    fun savePurchaseReturn(dto: PurchaseReturnDto) = exec("تم حفظ مردود المشتريات") { it.createPurchaseReturn(dto) }
-    fun postPurchaseReturn(id: Int) = exec("تم ترحيل مردود المشتريات") { it.postPurchaseReturn(id) }
-    fun deletePurchaseReturn(id: Int) = exec("تم حذف مردود المشتريات") { it.deletePurchaseReturn(id) }
+    fun savePurchaseReturn(dto: PurchaseReturnDto) = execWithSelection("تم حفظ مردود المشتريات") { api ->
+        val saved = api.createPurchaseReturn(dto)
+        SelectionDirective(AppSection.PURCHASE_RETURN, targetId = saved.id)
+    }
+    fun postPurchaseReturn(id: Int) = execWithSelection("تم ترحيل مردود المشتريات") { api ->
+        val posted = api.postPurchaseReturn(id)
+        SelectionDirective(AppSection.PURCHASE_RETURN, targetId = posted.id)
+    }
+    fun deletePurchaseReturn(id: Int) = execWithSelection("تم حذف مردود المشتريات") { api ->
+        api.deletePurchaseReturn(id)
+        SelectionDirective(AppSection.PURCHASE_RETURN, isDelete = true)
+    }
 
     // Inventory Count
-    fun postInventoryAdjustment(dto: InventoryAdjustmentDto) = exec("تم اعتماد الجرد المخزني وإصدار قيد التسوية") {
-        it.createInventoryAdjustment(dto)
+    fun postInventoryAdjustment(dto: InventoryAdjustmentDto) = execWithSelection("تم اعتماد الجرد المخزني وإصدار قيد التسوية") { api ->
+        val saved = api.createInventoryAdjustment(dto)
+        SelectionDirective(AppSection.INVENTORY_COUNT, targetId = saved.id)
     }
 
     // Settings
-    fun saveBranch(dto: BranchDto) = exec("تم حفظ الفرع") { api ->
-        if (dto.id > 0) api.updateBranch(dto.id, dto) else api.createBranch(dto)
+    fun saveBranch(dto: BranchDto) = execWithSelection("تم حفظ الفرع") { api ->
+        val saved = if (dto.id > 0) api.updateBranch(dto.id, dto) else api.createBranch(dto)
+        SelectionDirective(AppSection.SETTINGS_BRANCHES, targetId = saved.id)
     }
-    fun deleteBranch(id: Int) = exec("تم حذف الفرع") { it.deleteBranch(id) }
-
-    fun saveWarehouse(dto: WarehouseDto) = exec("تم حفظ المستودع") { api ->
-        if (dto.id > 0) api.updateWarehouse(dto.id, dto) else api.createWarehouse(dto)
+    fun deleteBranch(id: Int) = execWithSelection("تم حذف الفرع") { api ->
+        api.deleteBranch(id)
+        SelectionDirective(AppSection.SETTINGS_BRANCHES, isDelete = true)
     }
-    fun deleteWarehouse(id: Int) = exec("تم حذف المستودع") { it.deleteWarehouse(id) }
 
-    fun saveCurrency(dto: CurrencyDto) = exec("تم حفظ العملة") { api ->
-        if (dto.id > 0) api.updateCurrency(dto.id, dto) else api.createCurrency(dto)
+    fun saveWarehouse(dto: WarehouseDto) = execWithSelection("تم حفظ المستودع") { api ->
+        val saved = if (dto.id > 0) api.updateWarehouse(dto.id, dto) else api.createWarehouse(dto)
+        SelectionDirective(AppSection.SETTINGS_WAREHOUSES, targetId = saved.id)
     }
-    fun deleteCurrency(id: Int) = exec("تم حذف العملة") { it.deleteCurrency(id) }
+    fun deleteWarehouse(id: Int) = execWithSelection("تم حذف المستودع") { api ->
+        api.deleteWarehouse(id)
+        SelectionDirective(AppSection.SETTINGS_WAREHOUSES, isDelete = true)
+    }
 
-    fun createUser(req: UserCreateRequest) = exec("تم إضافة المستخدم بنجاح") { it.createUser(req) }
-    fun deleteUser(id: Int) = exec("تم حذف المستخدم") { it.deleteUser(id) }
+    fun saveCurrency(dto: CurrencyDto) = execWithSelection("تم حفظ العملة") { api ->
+        val saved = if (dto.id > 0) api.updateCurrency(dto.id, dto) else api.createCurrency(dto)
+        SelectionDirective(AppSection.SETTINGS_CURRENCIES, targetId = saved.id)
+    }
+    fun deleteCurrency(id: Int) = execWithSelection("تم حذف العملة") { api ->
+        api.deleteCurrency(id)
+        SelectionDirective(AppSection.SETTINGS_CURRENCIES, isDelete = true)
+    }
+
+    fun saveUser(editingId: Int, req: UserCreateRequest) = execWithSelection(
+        if (editingId > 0) "تم تحديث بيانات وصلاحيات المستخدم بنجاح" else "تم إضافة المستخدم بنجاح"
+    ) { api ->
+        val saved = if (editingId > 0) api.updateUser(editingId, req) else api.createUser(req)
+        if (_uiState.value.currentUser?.id == saved.id) {
+            _uiState.update { it.copy(currentUser = saved) }
+        }
+        SelectionDirective(AppSection.SETTINGS_USERS, targetId = saved.id)
+    }
+    fun deleteUser(id: Int) = execWithSelection("تم حذف المستخدم") { api ->
+        api.deleteUser(id)
+        SelectionDirective(AppSection.SETTINGS_USERS, isDelete = true)
+    }
 
     fun updateApiConfig(mode: String, url: String) {
         viewModelScope.launch {
             repository.setApiConfig(mode, url)
             _uiState.update { it.copy(message = "تم تحديث إعدادات الاتصال بالخادم") }
             refreshAll()
+        }
+    }
+
+    fun saveGeneralSettings(settings: AppGeneralSettings) {
+        viewModelScope.launch {
+            runCatching {
+                repository.saveGeneralSettings(settings)
+                PrintHelper.updateCompanyProfile(settings)
+            }.onSuccess {
+                _uiState.update { it.copy(message = "تم حفظ الإعدادات العامة بنجاح") }
+            }.onFailure { t ->
+                _uiState.update { it.copy(error = repository.parseError(t)) }
+            }
+        }
+    }
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null, message = null) }
+            runCatching {
+                repository.exportBackup(uri)
+            }.onSuccess { ts ->
+                _uiState.update { it.copy(isLoading = false, message = "تم إنشاء النسخة الاحتياطية بنجاح ($ts)") }
+            }.onFailure { t ->
+                _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
+            }
+        }
+    }
+
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null, message = null) }
+            runCatching {
+                val payload = repository.restoreBackup(uri)
+                PrintHelper.updateCompanyProfile(payload.settings)
+                fetchAndPublishAll(successMsg = "تمت استعادة النسخة الاحتياطية بنجاح")
+            }.onFailure { t ->
+                _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
+            }
         }
     }
 

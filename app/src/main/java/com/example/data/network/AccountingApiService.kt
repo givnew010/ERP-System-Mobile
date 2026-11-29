@@ -58,6 +58,8 @@ interface AccountingApiService {
     suspend fun getUsers(): List<UserDto>
     @POST("users")
     suspend fun createUser(@Body req: UserCreateRequest): UserDto
+    @PUT("users/{id}")
+    suspend fun updateUser(@Path("id") id: Int, @Body req: UserCreateRequest): UserDto
     @DELETE("users/{id}")
     suspend fun deleteUser(@Path("id") id: Int): ApiStatusResponse
 
@@ -154,4 +156,7 @@ interface AccountingApiService {
     suspend fun getFinancialReport(): FinancialReportDto
     @GET("audit-logs")
     suspend fun getAuditLogs(): List<AuditLogDto>
+
+    @GET("sequences/next")
+    suspend fun getNextNumbers(): NextNumbersDto
 }

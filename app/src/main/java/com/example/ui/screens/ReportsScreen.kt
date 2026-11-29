@@ -16,6 +16,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.AccountingUiState
 import com.example.ui.AppSection
+import com.example.ui.PermissionAction
+import com.example.ui.hasPermission
 import com.example.ui.components.AppDropdown
 import com.example.ui.components.CompactTextField
 import com.example.ui.components.SearchableDropdown
@@ -29,6 +31,7 @@ import com.example.util.PrintHelper
 @Composable
 fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
     val context = LocalContext.current
+    val canPrint = state.currentUser?.hasPermission(activeSection, PermissionAction.PRINT) ?: true
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("الكل") }
     var selectedCustomerId by remember { mutableStateOf<Int?>(null) }
@@ -42,14 +45,16 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                 }
                 ReportHeaderBar(
                     title = "تقرير المبيعات (${filtered.size} فاتورة • الإجمالي ${fmtMoney(filtered.sumOf { it.netAmount })} ر.س)",
-                    onPrint = {
-                        val html = PrintHelper.buildReportHtml(
-                            "تقرير المبيعات التفصيلي",
-                            listOf("رقم الفاتورة", "التاريخ", "العميل", "الدفع", "الحالة", "الصافي"),
-                            filtered.map { listOf("#${it.no}", it.date, it.customerName, it.paymentType, it.status, fmtMoney(it.netAmount)) }
-                        )
-                        PrintHelper.printHtml(context, "تقرير_المبيعات", html)
-                    }
+                    onPrint = if (canPrint) {
+                        {
+                            val html = PrintHelper.buildReportHtml(
+                                "تقرير المبيعات التفصيلي",
+                                listOf("رقم الفاتورة", "التاريخ", "العميل", "الدفع", "الحالة", "الصافي"),
+                                filtered.map { listOf("#${it.no}", it.date, it.customerName, it.paymentType, it.status, fmtMoney(it.netAmount)) }
+                            )
+                            PrintHelper.printHtml(context, "تقرير_المبيعات", html)
+                        }
+                    } else null
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -93,17 +98,19 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                 }
                 ReportHeaderBar(
                     title = "تقرير المنتجات والمخزون (${filtered.size} صنف)",
-                    onPrint = {
-                        val html = PrintHelper.buildReportHtml(
-                            "تقرير المنتجات والكميات والأسعار",
-                            listOf("الرقم", "المنتج", "التصنيف", "المستودع", "الكمية", "سعر البيع"),
-                            filtered.map { p ->
-                                val base = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
-                                listOf(p.no.toString(), p.name, p.categoryName, p.warehouseName, fmtMoney(p.currentQuantity), fmtMoney(base?.salePrice ?: 0.0))
-                            }
-                        )
-                        PrintHelper.printHtml(context, "تقرير_المنتجات", html)
-                    }
+                    onPrint = if (canPrint) {
+                        {
+                            val html = PrintHelper.buildReportHtml(
+                                "تقرير المنتجات والكميات والأسعار",
+                                listOf("الرقم", "المنتج", "التصنيف", "المستودع", "الكمية", "سعر البيع"),
+                                filtered.map { p ->
+                                    val base = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
+                                    listOf(p.no.toString(), p.name, p.categoryName, p.warehouseName, fmtMoney(p.currentQuantity), fmtMoney(base?.salePrice ?: 0.0))
+                                }
+                            )
+                            PrintHelper.printHtml(context, "تقرير_المنتجات", html)
+                        }
+                    } else null
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -142,14 +149,16 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
             AppSection.REPORTS_SUPPLIERS -> {
                 ReportHeaderBar(
                     title = "تقرير الموردين (${state.suppliers.size})",
-                    onPrint = {
-                        val html = PrintHelper.buildReportHtml(
-                            "تقرير أرصدة الموردين",
-                            listOf("الرقم", "المورد", "الهاتف", "الرصيد الافتتاحي", "الرصيد الحالي"),
-                            state.suppliers.map { listOf(it.no.toString(), it.name, it.phone ?: "-", fmtMoney(it.openingBalance), fmtMoney(it.currentBalance)) }
-                        )
-                        PrintHelper.printHtml(context, "تقرير_الموردين", html)
-                    }
+                    onPrint = if (canPrint) {
+                        {
+                            val html = PrintHelper.buildReportHtml(
+                                "تقرير أرصدة الموردين",
+                                listOf("الرقم", "المورد", "الهاتف", "الرصيد الافتتاحي", "الرصيد الحالي"),
+                                state.suppliers.map { listOf(it.no.toString(), it.name, it.phone ?: "-", fmtMoney(it.openingBalance), fmtMoney(it.currentBalance)) }
+                            )
+                            PrintHelper.printHtml(context, "تقرير_الموردين", html)
+                        }
+                    } else null
                 )
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.suppliers) { s ->
@@ -167,14 +176,16 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
             AppSection.REPORTS_CUSTOMERS -> {
                 ReportHeaderBar(
                     title = "تقرير العملاء (${state.customers.size})",
-                    onPrint = {
-                        val html = PrintHelper.buildReportHtml(
-                            "تقرير أرصدة العملاء",
-                            listOf("الرقم", "العميل", "الهاتف", "الرصيد الافتتاحي", "الرصيد الحالي"),
-                            state.customers.map { listOf(it.no.toString(), it.name, it.phone ?: "-", fmtMoney(it.openingBalance), fmtMoney(it.currentBalance)) }
-                        )
-                        PrintHelper.printHtml(context, "تقرير_العملاء", html)
-                    }
+                    onPrint = if (canPrint) {
+                        {
+                            val html = PrintHelper.buildReportHtml(
+                                "تقرير أرصدة العملاء",
+                                listOf("الرقم", "العميل", "الهاتف", "الرصيد الافتتاحي", "الرصيد الحالي"),
+                                state.customers.map { listOf(it.no.toString(), it.name, it.phone ?: "-", fmtMoney(it.openingBalance), fmtMoney(it.currentBalance)) }
+                            )
+                            PrintHelper.printHtml(context, "تقرير_العملاء", html)
+                        }
+                    } else null
                 )
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(state.customers) { c ->
@@ -194,17 +205,19 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                 val fin = state.financialReport
                 ReportHeaderBar(
                     title = "التقارير المالية (ميزان المراجعة وقائمة الدخل)",
-                    onPrint = {
-                        val rows = (fin?.trialBalance ?: emptyList()).filter { it.isLeaf }.map {
-                            listOf(it.code, it.name, fmtMoney(it.debitTotal), fmtMoney(it.creditTotal), fmtMoney(it.balance))
+                    onPrint = if (canPrint) {
+                        {
+                            val rows = (fin?.trialBalance ?: emptyList()).filter { it.isLeaf }.map {
+                                listOf(it.code, it.name, fmtMoney(it.debitTotal), fmtMoney(it.creditTotal), fmtMoney(it.balance))
+                            }
+                            val html = PrintHelper.buildReportHtml(
+                                "ميزان المراجعة وقائمة الدخل",
+                                listOf("الرمز", "اسم الحساب", "مدين", "دائن", "الرصيد"),
+                                rows
+                            )
+                            PrintHelper.printHtml(context, "التقرير_المالي", html)
                         }
-                        val html = PrintHelper.buildReportHtml(
-                            "ميزان المراجعة وقائمة الدخل",
-                            listOf("الرمز", "اسم الحساب", "مدين", "دائن", "الرصيد"),
-                            rows
-                        )
-                        PrintHelper.printHtml(context, "التقرير_المالي", html)
-                    }
+                    } else null
                 )
                 if (fin != null) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -250,13 +263,15 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
 }
 
 @Composable
-private fun ReportHeaderBar(title: String, onPrint: () -> Unit) {
+private fun ReportHeaderBar(title: String, onPrint: (() -> Unit)?) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Button(onClick = onPrint, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-            Icon(Icons.Filled.Print, contentDescription = "طباعة", modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("طباعة PDF")
+        if (onPrint != null) {
+            Button(onClick = onPrint, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                Icon(Icons.Filled.Print, contentDescription = "طباعة", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("طباعة PDF")
+            }
         }
     }
 }

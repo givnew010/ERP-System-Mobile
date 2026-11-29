@@ -182,7 +182,17 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                         200 to toJson(
                             LoginResponse(
                                 token = "almizan-jwt-${user.id}-${System.currentTimeMillis()}",
-                                user = UserDto(user.id, user.no, user.username, user.name, user.email, user.roleName, user.isActive, user.branchId)
+                                user = UserDto(
+                                    id = user.id,
+                                    no = user.no,
+                                    username = user.username,
+                                    name = user.name,
+                                    email = user.email,
+                                    role = user.roleName,
+                                    isActive = user.isActive,
+                                    branchId = user.branchId,
+                                    permissions = engine.decodePermissions(user.permissionsJson)
+                                )
                             )
                         )
                     }
@@ -190,6 +200,10 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
 
                 method == "GET" && path == "/dashboard/summary" -> {
                     200 to toJson(engine.getDashboardSummary())
+                }
+
+                method == "GET" && path == "/sequences/next" -> {
+                    200 to toJson(engine.getNextNumbers())
                 }
 
                 // Branches
@@ -301,7 +315,7 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 }
                 method == "POST" && path == "/currencies" -> {
                     val dto = fromJson<CurrencyDto>(body)
-                    val no = if (dto.no > 0) dto.no else engine.nextSeq("currency", 4)
+                    val no = if (dto.no > 0) dto.no else engine.nextSeq("currency")
                     val id = dao.insertCurrency(CurrencyEntity(no = no, code = dto.code, name = dto.name, symbol = dto.symbol, decimalPlaces = dto.decimalPlaces, exchangeRate = dto.exchangeRate, isDefault = dto.isDefault)).toInt()
                     201 to toJson(dto.copy(id = id, no = no))
                 }
@@ -319,13 +333,61 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
 
                 // Users
                 method == "GET" && path == "/users" -> {
-                    200 to listToJson(dao.getUsers().map { UserDto(it.id, it.no, it.username, it.name, it.email, it.roleName, it.isActive, it.branchId) })
+                    200 to listToJson(dao.getUsers().map {
+                        UserDto(
+                            id = it.id,
+                            no = it.no,
+                            username = it.username,
+                            name = it.name,
+                            email = it.email,
+                            role = it.roleName,
+                            isActive = it.isActive,
+                            branchId = it.branchId,
+                            permissions = engine.decodePermissions(it.permissionsJson)
+                        )
+                    })
                 }
                 method == "POST" && path == "/users" -> {
                     val req = fromJson<UserCreateRequest>(body)
                     val no = engine.nextSeq("user")
-                    val id = dao.insertUser(UserEntity(no = no, username = req.username, name = req.name, email = req.email, password = req.password, roleName = req.role, isActive = req.isActive, branchId = req.branchId)).toInt()
-                    201 to toJson(UserDto(id, no, req.username, req.name, req.email, req.role, req.isActive, req.branchId))
+                    val permJson = engine.encodePermissions(req.permissions)
+                    val decoded = engine.decodePermissions(permJson)
+                    val id = dao.insertUser(
+                        UserEntity(
+                            no = no,
+                            username = req.username,
+                            name = req.name,
+                            email = req.email,
+                            password = req.password,
+                            roleName = req.role,
+                            isActive = req.isActive,
+                            branchId = req.branchId,
+                            permissionsJson = permJson
+                        )
+                    ).toInt()
+                    engine.audit("User", "CREATE", "إضافة المستخدم ${req.name}")
+                    201 to toJson(UserDto(id, no, req.username, req.name, req.email, req.role, req.isActive, req.branchId, decoded))
+                }
+                method == "PUT" && path.startsWith("/users/") -> {
+                    val id = path.substringAfterLast("/").toInt()
+                    val req = fromJson<UserCreateRequest>(body)
+                    val existing = dao.getUsers().firstOrNull { it.id == id }
+                        ?: throw IllegalStateException("المستخدم غير موجود")
+                    val permJson = if (req.permissions.isEmpty()) existing.permissionsJson else engine.encodePermissions(req.permissions)
+                    val decoded = engine.decodePermissions(permJson)
+                    val updated = existing.copy(
+                        username = req.username,
+                        name = req.name,
+                        email = req.email,
+                        password = if (req.password.isNotBlank()) req.password else existing.password,
+                        roleName = req.role,
+                        isActive = if (id == 1) true else req.isActive,
+                        branchId = req.branchId ?: existing.branchId,
+                        permissionsJson = permJson
+                    )
+                    dao.updateUser(updated)
+                    engine.audit("User", "UPDATE", "تحديث بيانات وصلاحيات المستخدم ${req.name}")
+                    200 to toJson(UserDto(updated.id, updated.no, updated.username, updated.name, updated.email, updated.roleName, updated.isActive, updated.branchId, decoded))
                 }
                 method == "DELETE" && path.startsWith("/users/") -> {
                     val id = path.substringAfterLast("/").toInt()

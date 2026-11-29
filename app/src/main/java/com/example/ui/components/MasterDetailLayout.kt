@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,10 +26,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.AppSection
+import com.example.ui.LocalActiveSection
+import com.example.ui.LocalCurrentUser
+import com.example.ui.PermissionAction
+import com.example.ui.SelectionDirective
+import com.example.ui.hasPermission
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.CreditGreenBg
 import com.example.ui.theme.DraftAmber
 import com.example.ui.theme.DraftAmberBg
+import kotlinx.coroutines.launch
 
 enum class ScreenMode {
     VIEW,
@@ -51,6 +59,52 @@ data class ActionToolbarConfig(
 )
 
 @Composable
+fun <T> HandleSelectionDirective(
+    section: AppSection,
+    directive: SelectionDirective?,
+    filteredItems: List<T>,
+    itemId: (T) -> Int,
+    selectedIdx: Int,
+    hasActiveFilter: Boolean,
+    onUpdateSelectedIdx: (Int) -> Unit,
+    onResetFilters: () -> Unit,
+    onConsume: () -> Unit
+) {
+    LaunchedEffect(directive, filteredItems) {
+        if (directive == null || directive.section != section) return@LaunchedEffect
+        when {
+            directive.isDelete -> {
+                onUpdateSelectedIdx(
+                    if (filteredItems.isEmpty()) 0
+                    else selectedIdx.coerceIn(0, filteredItems.lastIndex)
+                )
+                onConsume()
+            }
+            directive.selectFirst -> {
+                if (hasActiveFilter) {
+                    onResetFilters()
+                } else {
+                    onUpdateSelectedIdx(0)
+                    onConsume()
+                }
+            }
+            directive.targetId != null -> {
+                val idx = filteredItems.indexOfFirst { itemId(it) == directive.targetId }
+                if (idx >= 0) {
+                    onUpdateSelectedIdx(idx)
+                    onConsume()
+                } else if (hasActiveFilter) {
+                    onResetFilters()
+                } else {
+                    onConsume()
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun <T> MasterDetailScreen(
     title: String,
     items: List<T>,
@@ -65,28 +119,33 @@ fun <T> MasterDetailScreen(
     itemCard: @Composable (item: T, isSelected: Boolean) -> Unit,
     contentBody: @Composable ColumnScope.() -> Unit
 ) {
-    var showDetailOnCompact by remember { mutableStateOf(false) }
+    var showViewSheet by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+    val currentUser = LocalCurrentUser.current
+    val currentSection = LocalActiveSection.current
+    val canAdd = currentUser?.hasPermission(currentSection, PermissionAction.ADD) ?: true
+    val canEdit = currentUser?.hasPermission(currentSection, PermissionAction.EDIT) ?: true
+    val canDelete = currentUser?.hasPermission(currentSection, PermissionAction.DELETE) ?: true
+    val canPost = currentUser?.hasPermission(currentSection, PermissionAction.POST) ?: true
+    val canPrint = currentUser?.hasPermission(currentSection, PermissionAction.PRINT) ?: true
 
     LaunchedEffect(toolbar.mode) {
-        if (toolbar.mode == ScreenMode.NEW || toolbar.mode == ScreenMode.EDIT) {
-            showDetailOnCompact = true
+        if (toolbar.mode != ScreenMode.VIEW) {
+            showViewSheet = false
         }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 680.dp
+        val maxSheetHeight = maxHeight * 0.86f
 
-        if (!isWide && showDetailOnCompact) {
+        if (!isWide && toolbar.mode != ScreenMode.VIEW) {
             BackHandler {
-                if (toolbar.mode != ScreenMode.VIEW && toolbar.onCancel != null) {
-                    toolbar.onCancel.invoke()
-                } else {
-                    showDetailOnCompact = false
-                }
+                toolbar.onCancel?.invoke()
             }
         }
 
-        if (isWide) {
+        if (isWide && toolbar.mode != ScreenMode.VIEW) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -97,7 +156,8 @@ fun <T> MasterDetailScreen(
                     title = title,
                     items = items,
                     selectedIndex = selectedIndex,
-                    onSelectIndex = { onSelectIndex(it) },
+                    onSelectIndex = onSelectIndex,
+                    onItemClick = { onSelectIndex(it) },
                     searchQuery = searchQuery,
                     onSearchChange = onSearchChange,
                     filterOptions = filterOptions,
@@ -119,26 +179,47 @@ fun <T> MasterDetailScreen(
                         .fillMaxHeight()
                 )
             }
-        } else {
+        } else if (!isWide && toolbar.mode != ScreenMode.VIEW) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(8.dp)
             ) {
-                if (!showDetailOnCompact) {
-                    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Top Quick Actions Bar on Mobile List View (New + Import + Print)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ContentSectionPane(
+                    title = title,
+                    toolbar = toolbar,
+                    showBackButton = true,
+                    onBack = { toolbar.onCancel?.invoke() },
+                    contentBody = contentBody,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else {
+            // VIEW mode (both mobile and wide): Always show List; tapping a record opens ModalBottomSheet
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(if (isWide) 10.dp else 8.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (isWide) Modifier.widthIn(max = 900.dp) else Modifier),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (canAdd) {
                                 toolbar.onImport?.let {
                                     FilledTonalIconButton(
                                         onClick = it,
@@ -147,11 +228,23 @@ fun <T> MasterDetailScreen(
                                         Icon(Icons.Filled.UploadFile, contentDescription = "استيراد CSV")
                                     }
                                 }
+                            }
+                            if (toolbar.hasSelection && canPrint) {
+                                toolbar.onPrint?.let {
+                                    FilledTonalIconButton(
+                                        onClick = it,
+                                        modifier = Modifier.size(48.dp).testTag("compact_print_button")
+                                    ) {
+                                        Icon(Icons.Filled.Print, contentDescription = "طباعة")
+                                    }
+                                }
+                            }
+                            if (canAdd) {
                                 toolbar.onNew?.let {
                                     Button(
                                         onClick = {
+                                            showViewSheet = false
                                             it.invoke()
-                                            showDetailOnCompact = true
                                         },
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                         modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("compact_new_button")
@@ -163,38 +256,140 @@ fun <T> MasterDetailScreen(
                                 }
                             }
                         }
-                        ListSectionPane(
-                            title = title,
-                            items = items,
-                            selectedIndex = selectedIndex,
-                            onSelectIndex = {
-                                onSelectIndex(it)
-                                showDetailOnCompact = true
-                            },
-                            searchQuery = searchQuery,
-                            onSearchChange = onSearchChange,
-                            filterOptions = filterOptions,
-                            selectedFilter = selectedFilter,
-                            onFilterChange = onFilterChange,
-                            itemCard = itemCard,
-                            modifier = Modifier.fillMaxSize()
-                        )
                     }
-                } else {
-                    ContentSectionPane(
+
+                    ListSectionPane(
                         title = title,
-                        toolbar = toolbar,
-                        showBackButton = true,
-                        onBack = {
-                            if (toolbar.mode != ScreenMode.VIEW && toolbar.onCancel != null) {
-                                toolbar.onCancel.invoke()
-                                if (toolbar.mode == ScreenMode.NEW) showDetailOnCompact = false
-                            } else {
-                                showDetailOnCompact = false
-                            }
+                        items = items,
+                        selectedIndex = selectedIndex,
+                        onSelectIndex = { onSelectIndex(it) },
+                        onItemClick = { idx ->
+                            onSelectIndex(idx)
+                            showViewSheet = true
                         },
-                        contentBody = contentBody,
+                        searchQuery = searchQuery,
+                        onSearchChange = onSearchChange,
+                        filterOptions = filterOptions,
+                        selectedFilter = selectedFilter,
+                        onFilterChange = onFilterChange,
+                        itemCard = itemCard,
                         modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+
+        if (showViewSheet && toolbar.mode == ScreenMode.VIEW && toolbar.hasSelection) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val closeSheet: () -> Unit = {
+                coroutineScope.launch {
+                    runCatching { sheetState.hide() }
+                    showViewSheet = false
+                }
+            }
+            ModalBottomSheet(
+                onDismissRequest = { showViewSheet = false },
+                sheetState = sheetState,
+                containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                dragHandle = { BottomSheetDefaults.DragHandle() }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxSheetHeight)
+                        .navigationBarsPadding()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (toolbar.isPosted) {
+                                StatusBadge(text = "مرحّل", isPositive = true)
+                            } else if (toolbar.onPost != null) {
+                                StatusBadge(text = "مسودة", isPositive = false)
+                            }
+                        }
+                        IconButton(
+                            onClick = closeSheet,
+                            modifier = Modifier.size(48.dp).testTag("bottom_sheet_close_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+                        }
+                    }
+
+                    val showEdit = canEdit && !toolbar.isPosted && toolbar.onEdit != null
+                    val showPost = canPost && !toolbar.isPosted && toolbar.onPost != null
+                    val showPrint = canPrint && toolbar.onPrint != null
+                    val showDelete = canDelete && !toolbar.isPosted && toolbar.onDelete != null
+                    if (showEdit || showPost || showPrint || showDelete) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (showEdit) {
+                                toolbar.onEdit?.let { onEdit ->
+                                    ActionChipButton("تعديل", Icons.Filled.Edit, Color(0xFF0369A1), {
+                                        showViewSheet = false
+                                        onEdit()
+                                    }, "action_edit")
+                                }
+                            }
+                            if (showPost) {
+                                toolbar.onPost?.let { onPost ->
+                                    ActionChipButton("ترحيل", Icons.Filled.CheckCircle, CreditGreen, {
+                                        showViewSheet = false
+                                        onPost()
+                                    }, "action_post")
+                                }
+                            }
+                            if (showPrint) {
+                                toolbar.onPrint?.let { onPrint ->
+                                    ActionChipButton("طباعة", Icons.Filled.Print, Color(0xFF7C3AED), onPrint, "action_print")
+                                }
+                            }
+                            if (showDelete) {
+                                toolbar.onDelete?.let { onDelete ->
+                                    ActionChipButton("حذف", Icons.Filled.Delete, MaterialTheme.colorScheme.error, {
+                                        showViewSheet = false
+                                        onDelete()
+                                    }, "action_delete")
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 4.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = contentBody
                     )
                 }
             }
@@ -209,6 +404,7 @@ private fun <T> ListSectionPane(
     items: List<T>,
     selectedIndex: Int,
     onSelectIndex: (Int) -> Unit,
+    onItemClick: (Int) -> Unit,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     filterOptions: List<String>,
@@ -218,6 +414,16 @@ private fun <T> ListSectionPane(
     modifier: Modifier = Modifier
 ) {
     var filterExpanded by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(selectedIndex, items.size) {
+        if (items.isNotEmpty() && selectedIndex in items.indices) {
+            val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == selectedIndex }
+            if (!isVisible) {
+                listState.animateScrollToItem(selectedIndex)
+            }
+        }
+    }
 
     Surface(
         modifier = modifier,
@@ -336,6 +542,7 @@ private fun <T> ListSectionPane(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -345,7 +552,7 @@ private fun <T> ListSectionPane(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectIndex(index) },
+                                .clickable { onItemClick(index) },
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -416,11 +623,6 @@ private fun ContentSectionPane(
                                 )
                             }
                         }
-                        if (toolbar.isPosted) {
-                            StatusBadge(text = "مرحّل", isPositive = true)
-                        } else if (toolbar.onPost != null && toolbar.hasSelection && toolbar.mode == ScreenMode.VIEW) {
-                            StatusBadge(text = "مسودة", isPositive = false)
-                        }
                     }
 
                     Spacer(Modifier.height(6.dp))
@@ -432,32 +634,7 @@ private fun ContentSectionPane(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         when (toolbar.mode) {
-                            ScreenMode.VIEW -> {
-                                toolbar.onNew?.let {
-                                    ActionChipButton("جديد", Icons.Filled.Add, MaterialTheme.colorScheme.primary, it, "action_new")
-                                }
-                                if (toolbar.hasSelection && !toolbar.isPosted) {
-                                    toolbar.onEdit?.let {
-                                        ActionChipButton("تعديل", Icons.Filled.Edit, Color(0xFF0369A1), it, "action_edit")
-                                    }
-                                    toolbar.onPost?.let {
-                                        ActionChipButton("ترحيل", Icons.Filled.CheckCircle, CreditGreen, it, "action_post")
-                                    }
-                                }
-                                if (toolbar.hasSelection) {
-                                    toolbar.onPrint?.let {
-                                        ActionChipButton("طباعة", Icons.Filled.Print, Color(0xFF7C3AED), it, "action_print")
-                                    }
-                                }
-                                toolbar.onImport?.let {
-                                    ActionChipButton("استيراد CSV", Icons.Filled.UploadFile, Color(0xFF0D9488), it, "action_import")
-                                }
-                                if (toolbar.hasSelection && !toolbar.isPosted) {
-                                    toolbar.onDelete?.let {
-                                        ActionChipButton("حذف", Icons.Filled.Delete, MaterialTheme.colorScheme.error, it, "action_delete")
-                                    }
-                                }
-                            }
+                            ScreenMode.VIEW -> Unit
                             ScreenMode.EDIT, ScreenMode.NEW -> {
                                 toolbar.onSave?.let {
                                     ActionChipButton("حفظ", Icons.Filled.Save, CreditGreen, it, "action_save")

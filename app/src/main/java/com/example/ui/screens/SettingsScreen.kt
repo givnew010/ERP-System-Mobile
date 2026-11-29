@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -9,6 +10,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -16,7 +19,13 @@ import com.example.data.network.*
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
 import com.example.ui.AppSection
+import com.example.ui.PermissionAction
 import com.example.ui.components.*
+import com.example.ui.defaultAllPermissions
+import com.example.ui.defaultNonePermissions
+import com.example.ui.hasPermission
+import com.example.ui.permissionFor
+import com.example.ui.supportedActions
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
@@ -27,23 +36,86 @@ fun SettingsScreen(state: AccountingUiState, vm: AccountingViewModel, activeSect
         AppSection.SETTINGS_CURRENCIES -> CurrenciesSettingsPane(state, vm)
         AppSection.SETTINGS_BRANCHES -> BranchesSettingsPane(state, vm)
         AppSection.SETTINGS_WAREHOUSES -> WarehousesSettingsPane(state, vm)
-        else -> ServerSettingsPane(vm)
+        else -> GeneralSettingsPane(state, vm)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UsersSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
     var mode by remember { mutableStateOf(ScreenMode.VIEW) }
-    val filtered = state.users.filter { search.isBlank() || it.name.contains(search, true) || it.username.contains(search, true) }
+    val filtered = state.users.filter {
+        search.isBlank() ||
+            it.name.contains(search, true) ||
+            it.username.contains(search, true) ||
+            it.role.contains(search, true)
+    }
     val selected = filtered.getOrNull(selectedIdx)
 
+    var editingId by remember { mutableIntStateOf(0) }
     var username by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var role by remember { mutableStateOf("محاسب") }
+    var role by remember { mutableStateOf("") }
+    var isActive by remember { mutableStateOf(true) }
+    var permissionsMap by remember {
+        mutableStateOf(defaultNonePermissions().associateBy { it.sectionRoute })
+    }
+
+    fun applyPermissionPreset(list: List<SectionPermissionDto>) {
+        val base = list.associateBy { it.sectionRoute }.toMutableMap()
+        if (editingId == 1) {
+            base[AppSection.SETTINGS_USERS.route] = SectionPermissionDto(
+                sectionRoute = AppSection.SETTINGS_USERS.route,
+                canView = true,
+                canAdd = true,
+                canEdit = true,
+                canDelete = true,
+                canPost = true,
+                canPrint = true
+            )
+        }
+        permissionsMap = base
+    }
+
+    fun populateUserForm(u: UserDto?) {
+        if (u == null) {
+            editingId = 0
+            username = ""
+            name = ""
+            email = ""
+            password = ""
+            role = ""
+            isActive = true
+            permissionsMap = defaultNonePermissions().associateBy { it.sectionRoute }
+        } else {
+            editingId = u.id
+            username = u.username
+            name = u.name
+            email = u.email
+            password = ""
+            role = u.role
+            isActive = u.isActive
+            permissionsMap = AppSection.entries.associate { sec ->
+                sec.route to u.permissionFor(sec)
+            }
+        }
+    }
+
+    HandleSelectionDirective(
+        section = AppSection.SETTINGS_USERS,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
 
     MasterDetailScreen(
         title = "المستخدمين",
@@ -56,25 +128,51 @@ private fun UsersSettingsPane(state: AccountingUiState, vm: AccountingViewModel)
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selected != null,
-            onNew = { username = ""; name = ""; email = ""; password = ""; role = "محاسب"; mode = ScreenMode.NEW },
+            onNew = {
+                vm.refreshNextNumbers()
+                populateUserForm(null)
+                mode = ScreenMode.NEW
+            },
             onEdit = if (selected != null) ({
-                username = selected.username; name = selected.name; email = selected.email; role = selected.role; password = ""
+                populateUserForm(selected)
                 mode = ScreenMode.EDIT
             }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
-                if (username.isNotBlank() && name.isNotBlank() && password.isNotBlank()) {
-                    vm.createUser(UserCreateRequest(username.trim(), name.trim(), email.ifBlank { "${username.trim()}@almizan.sa" }, password, role))
+                val canSave = username.isNotBlank() && name.isNotBlank() && (editingId > 0 || password.isNotBlank())
+                if (canSave) {
+                    val orderedPerms = AppSection.entries.map { sec ->
+                        val p = permissionsMap[sec.route] ?: SectionPermissionDto(sectionRoute = sec.route)
+                        if (editingId == 1 && sec == AppSection.SETTINGS_USERS) {
+                            p.copy(canView = true, canEdit = true)
+                        } else {
+                            p
+                        }
+                    }
+                    vm.saveUser(
+                        editingId = editingId,
+                        req = UserCreateRequest(
+                            username = username.trim(),
+                            name = name.trim(),
+                            email = email.trim().ifBlank { "${username.trim()}@albasit.sa" },
+                            password = password,
+                            role = role.trim(),
+                            isActive = if (editingId == 1) true else isActive,
+                            permissions = orderedPerms
+                        )
+                    )
                     mode = ScreenMode.VIEW
                 }
             },
             onDelete = if (selected != null && selected.id > 1) ({ vm.deleteUser(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { u, _ ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
+            val viewCount = AppSection.entries.count { u.permissionFor(it).canView }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(u.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                    Text("@${u.username} • ${u.role}", style = MaterialTheme.typography.bodySmall)
+                    val roleText = if (u.role.isNotBlank()) " • ${u.role}" else ""
+                    Text("@${u.username}$roleText • $viewCount واجهة", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 StatusBadge(if (u.isActive) "نشط" else "موقوف", u.isActive)
             }
@@ -90,31 +188,250 @@ private fun UsersSettingsPane(state: AccountingUiState, vm: AccountingViewModel)
                         "الاسم الكامل" to selected.name,
                         "اسم المستخدم" to selected.username,
                         "البريد الإلكتروني" to selected.email,
-                        "الدور الوظيفي" to selected.role,
+                        "الدور الوظيفي" to selected.role.ifBlank { "غير محدد" },
                         "الحالة" to if (selected.isActive) "نشط" else "موقوف"
                     )
                 )
+                SectionHeader("الصلاحيات الممنوحة")
+                val grantedSections = AppSection.entries.filter { selected.permissionFor(it).canView }
+                if (grantedSections.isEmpty()) {
+                    EmptySelectionHint("لا توجد صلاحيات عرض ممنوحة لهذا المستخدم.")
+                } else {
+                    val permPairs = grantedSections.map { sec ->
+                        val p = selected.permissionFor(sec)
+                        val ops = sec.supportedActions().filter { act ->
+                            when (act) {
+                                PermissionAction.VIEW -> p.canView
+                                PermissionAction.ADD -> p.canAdd
+                                PermissionAction.EDIT -> p.canEdit
+                                PermissionAction.DELETE -> p.canDelete
+                                PermissionAction.POST -> p.canPost
+                                PermissionAction.PRINT -> p.canPrint
+                            }
+                        }.joinToString("، ") { it.labelAr }
+                        sec.titleAr to ops
+                    }
+                    DetailInfoCard(permPairs)
+                }
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة مستخدم جديد" else "تعديل بيانات المستخدم")
             CompactTextField(
-                value = if (mode == ScreenMode.NEW) "تلقائي" else (selected?.no?.toString() ?: "تلقائي"),
+                value = if (mode == ScreenMode.NEW) state.nextNumbers.user.toString() else (selected?.no?.toString() ?: state.nextNumbers.user.toString()),
                 onValueChange = {},
                 readOnly = true,
                 enabled = false,
                 label = "رقم المستخدم"
             )
-            CompactTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل *")
-            CompactTextField(value = username, onValueChange = { username = it }, label = "اسم المستخدم *")
-            CompactTextField(value = email, onValueChange = { email = it }, label = "البريد الإلكتروني", keyboardType = KeyboardType.Email)
-            CompactTextField(value = password, onValueChange = { password = it }, label = "كلمة المرور *", keyboardType = KeyboardType.Password)
-            AppDropdown(
-                label = "الدور الوظيفي",
-                selectedText = role,
-                options = listOf("مدير النظام", "محاسب أول", "محاسب", "أمين مستودع", "بائع"),
-                optionLabel = { it },
-                onSelect = { role = it }
+            CompactTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = "الاسم الكامل *",
+                modifier = Modifier.testTag("user_name_input")
             )
+            CompactTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = "اسم المستخدم *",
+                modifier = Modifier.testTag("user_username_input")
+            )
+            CompactTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = "البريد الإلكتروني",
+                keyboardType = KeyboardType.Email
+            )
+            CompactTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = if (mode == ScreenMode.NEW) "كلمة المرور *" else "كلمة المرور (اتركه فارغاً للإبقاء على الحالية)",
+                keyboardType = KeyboardType.Password,
+                modifier = Modifier.testTag("user_password_input")
+            )
+            CompactTextField(
+                value = role,
+                onValueChange = { role = it },
+                label = "الدور الوظيفي (اختياري)",
+                modifier = Modifier.testTag("user_role_input")
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (editingId == 1) "حالة الحساب (المدير الرئيسي نشط دائماً)" else "تفعيل الحساب",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Switch(
+                    checked = if (editingId == 1) true else isActive,
+                    onCheckedChange = { if (editingId != 1) isActive = it },
+                    enabled = editingId != 1
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+            SectionHeader("صلاحيات الواجهات والعمليات")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { applyPermissionPreset(defaultAllPermissions()) },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("perm_select_all"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("تحديد الكل", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = {
+                        applyPermissionPreset(
+                            AppSection.entries.map {
+                                SectionPermissionDto(sectionRoute = it.route, canView = true)
+                            }
+                        )
+                    },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("perm_view_only"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("عرض فقط", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = { applyPermissionPreset(defaultNonePermissions()) },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).testTag("perm_clear_all"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text("إلغاء الكل", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            val groupedSections = remember { AppSection.entries.groupBy { it.groupAr } }
+            groupedSections.forEach { (groupTitle, sections) ->
+                Text(
+                    text = groupTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                sections.forEach { sec ->
+                    val perm = permissionsMap[sec.route] ?: SectionPermissionDto(sectionRoute = sec.route)
+                    val isAdminUsersLocked = editingId == 1 && sec == AppSection.SETTINGS_USERS
+                    val supported = sec.supportedActions()
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (perm.canView) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isAdminUsersLocked) {
+                                        val nextView = !perm.canView
+                                        val updated = if (nextView) {
+                                            perm.copy(canView = true)
+                                        } else {
+                                            SectionPermissionDto(sectionRoute = sec.route)
+                                        }
+                                        permissionsMap = permissionsMap + (sec.route to updated)
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Checkbox(
+                                        checked = perm.canView,
+                                        onCheckedChange = if (isAdminUsersLocked) null else { checked ->
+                                            val updated = if (checked) {
+                                                perm.copy(canView = true)
+                                            } else {
+                                                SectionPermissionDto(sectionRoute = sec.route)
+                                            }
+                                            permissionsMap = permissionsMap + (sec.route to updated)
+                                        },
+                                        enabled = !isAdminUsersLocked
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = sec.titleAr,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    text = if (perm.canView) "عرض مفعّل" else "مخفي",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (perm.canView) CreditGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            val extraActions = supported.filter { it != PermissionAction.VIEW }
+                            if (extraActions.isNotEmpty()) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    extraActions.forEach { action ->
+                                        val isChecked = when (action) {
+                                            PermissionAction.ADD -> perm.canAdd
+                                            PermissionAction.EDIT -> perm.canEdit
+                                            PermissionAction.DELETE -> perm.canDelete
+                                            PermissionAction.POST -> perm.canPost
+                                            PermissionAction.PRINT -> perm.canPrint
+                                            PermissionAction.VIEW -> perm.canView
+                                        }
+                                        val lockedEdit = isAdminUsersLocked && action == PermissionAction.EDIT
+                                        val toggleAction: (Boolean) -> Unit = { checked ->
+                                            val updated = when (action) {
+                                                PermissionAction.ADD -> perm.copy(canAdd = checked, canView = perm.canView || checked)
+                                                PermissionAction.EDIT -> perm.copy(canEdit = checked, canView = perm.canView || checked)
+                                                PermissionAction.DELETE -> perm.copy(canDelete = checked, canView = perm.canView || checked)
+                                                PermissionAction.POST -> perm.copy(canPost = checked, canView = perm.canView || checked)
+                                                PermissionAction.PRINT -> perm.copy(canPrint = checked, canView = perm.canView || checked)
+                                                PermissionAction.VIEW -> perm.copy(canView = checked)
+                                            }
+                                            permissionsMap = permissionsMap + (sec.route to updated)
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = !lockedEdit) { toggleAction(!isChecked) }
+                                                .padding(end = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                onCheckedChange = if (lockedEdit) null else toggleAction,
+                                                enabled = !lockedEdit
+                                            )
+                                            Text(
+                                                text = action.labelAr,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -138,6 +455,18 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
         editingId = c?.id ?: 0; no = c?.no ?: 0; code = c?.code ?: ""; name = c?.name ?: ""; symbol = c?.symbol ?: ""; rate = c?.exchangeRate?.toString() ?: "1.0"
     }
 
+    HandleSelectionDirective(
+        section = AppSection.SETTINGS_CURRENCIES,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     MasterDetailScreen(
         title = "العملات",
         items = filtered,
@@ -149,7 +478,7 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selected != null,
-            onNew = { populate(null); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); populate(null); mode = ScreenMode.NEW },
             onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
@@ -176,6 +505,7 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
                 SectionHeader("تفاصيل العملة")
                 DetailInfoCard(
                     listOf(
+                        "رقم العملة" to selected.no.toString(),
                         "اسم العملة" to selected.name,
                         "الكود" to selected.code,
                         "الرمز" to selected.symbol,
@@ -188,7 +518,7 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة عملة جديدة" else "تعديل بيانات العملة")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && no > 0) no.toString() else "تلقائي",
+                    value = if (editingId > 0 && no > 0) no.toString() else state.nextNumbers.currency.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -225,6 +555,18 @@ private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewMod
         editingId = b?.id ?: 0; no = b?.no?.toString() ?: ""; name = b?.name ?: ""; address = b?.address ?: ""; phone = b?.phone ?: ""; manager = b?.managerName ?: ""
     }
 
+    HandleSelectionDirective(
+        section = AppSection.SETTINGS_BRANCHES,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     MasterDetailScreen(
         title = "الفروع",
         items = filtered,
@@ -236,7 +578,7 @@ private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewMod
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selected != null,
-            onNew = { populate(null); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); populate(null); mode = ScreenMode.NEW },
             onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
@@ -272,7 +614,7 @@ private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewMod
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة فرع جديد" else "تعديل بيانات الفرع")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    value = if (editingId > 0 && no.isNotBlank()) no else state.nextNumbers.branch.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -308,6 +650,18 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
         editingId = w?.id ?: 0; no = w?.no?.toString() ?: ""; name = w?.name ?: ""; address = w?.address ?: ""; branchId = w?.branchId ?: (state.branches.firstOrNull()?.id ?: 1)
     }
 
+    HandleSelectionDirective(
+        section = AppSection.SETTINGS_WAREHOUSES,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     MasterDetailScreen(
         title = "المستودعات",
         items = filtered,
@@ -319,7 +673,7 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selected != null,
-            onNew = { populate(null); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); populate(null); mode = ScreenMode.NEW },
             onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
@@ -354,7 +708,7 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة مستودع جديد" else "تعديل بيانات المستودع")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    value = if (editingId > 0 && no.isNotBlank()) no else state.nextNumbers.warehouse.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -371,81 +725,6 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
                 onSelect = { branchId = it.id }
             )
             CompactTextField(value = address, onValueChange = { address = it }, label = "الموقع / العنوان")
-        }
-    }
-}
-
-@Composable
-private fun ServerSettingsPane(vm: AccountingViewModel) {
-    val apiMode by vm.apiMode.collectAsState()
-    val customUrl by vm.customUrl.collectAsState()
-    val serverRunning by vm.serverRunning.collectAsState()
-    val logs by vm.apiLogs.collectAsState()
-
-    var selectedMode by remember(apiMode) { mutableStateOf(apiMode) }
-    var urlInput by remember(customUrl) { mutableStateOf(customUrl) }
-
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionHeader("إعدادات خادم الـ Backend API")
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("خادم الـ REST API المدمج", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                    StatusBadge(if (serverRunning) "متصل" else "متوقف", serverRunning)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = selectedMode == "local",
-                        onClick = { selectedMode = "local" },
-                        label = { Text("الخادم المحلي", style = MaterialTheme.typography.labelMedium) }
-                    )
-                    FilterChip(
-                        selected = selectedMode == "external",
-                        onClick = { selectedMode = "external" },
-                        label = { Text("خادم خارجي", style = MaterialTheme.typography.labelMedium) }
-                    )
-                }
-                if (selectedMode == "external") {
-                    CompactTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = "رابط الـ Backend API"
-                    )
-                }
-                Button(onClick = { vm.updateApiConfig(selectedMode, urlInput) }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                    Text("حفظ وتطبيق الاتصال")
-                }
-            }
-        }
-
-        SectionHeader("سجل طلبات الـ API الحية (${logs.size})")
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-            items(logs) { log ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${log.method} ${log.path}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                            Text("${log.timestamp} • ${log.durationMs}ms", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Text(
-                            log.statusCode.toString(),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = if (log.statusCode < 400) CreditGreen else MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            }
         }
     }
 }

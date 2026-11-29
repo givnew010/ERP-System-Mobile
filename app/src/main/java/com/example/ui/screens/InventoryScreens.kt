@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.network.*
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
+import com.example.ui.AppSection
 import com.example.ui.components.*
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitCrimson
@@ -80,6 +81,18 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         if (filtered.isNotEmpty() && selectedIdx > filtered.lastIndex) selectedIdx = filtered.lastIndex
     }
 
+    HandleSelectionDirective(
+        section = AppSection.PRODUCTS,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank() || filter != "الكل",
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = ""; filter = "الكل" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val defaultCat = state.categories.firstOrNull()?.id ?: 1
@@ -102,7 +115,7 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selectedProduct != null,
-            onNew = { populateForm(null); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); populateForm(null); mode = ScreenMode.NEW },
             onEdit = if (selectedProduct != null) ({ populateForm(selectedProduct); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
@@ -187,7 +200,7 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة منتج جديد" else "تعديل بيانات المنتج")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    value = if (editingId > 0 && no.isNotBlank()) no else state.nextNumbers.product.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
@@ -336,6 +349,18 @@ fun CategoriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         editingId = c?.id ?: 0; no = c?.no?.toString() ?: ""; name = c?.name ?: ""; description = c?.description ?: ""
     }
 
+    HandleSelectionDirective(
+        section = AppSection.CATEGORIES,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     MasterDetailScreen(
         title = "التصنيفات",
         items = filtered,
@@ -347,7 +372,7 @@ fun CategoriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selected != null,
-            onNew = { populate(null); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); populate(null); mode = ScreenMode.NEW },
             onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
@@ -374,7 +399,7 @@ fun CategoriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة تصنيف" else "تعديل التصنيف")
             CompactTextField(
-                value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                value = if (editingId > 0 && no.isNotBlank()) no else state.nextNumbers.category.toString(),
                 onValueChange = {},
                 readOnly = true,
                 enabled = false,
@@ -403,6 +428,18 @@ fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         editingId = u?.id ?: 0; no = u?.no?.toString() ?: ""; name = u?.name ?: ""; description = u?.description ?: ""
     }
 
+    HandleSelectionDirective(
+        section = AppSection.UNITS,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     MasterDetailScreen(
         title = "الوحدات",
         items = filtered,
@@ -414,7 +451,7 @@ fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         toolbar = ActionToolbarConfig(
             mode = mode,
             hasSelection = selected != null,
-            onNew = { populate(null); mode = ScreenMode.NEW },
+            onNew = { vm.refreshNextNumbers(); populate(null); mode = ScreenMode.NEW },
             onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
@@ -441,7 +478,7 @@ fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة وحدة" else "تعديل الوحدة")
             CompactTextField(
-                value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                value = if (editingId > 0 && no.isNotBlank()) no else state.nextNumbers.unit.toString(),
                 onValueChange = {},
                 readOnly = true,
                 enabled = false,
@@ -472,6 +509,18 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
         }
     }
 
+    HandleSelectionDirective(
+        section = AppSection.INVENTORY_COUNT,
+        directive = state.selectionDirective,
+        filteredItems = filtered,
+        itemId = { it.id },
+        selectedIdx = selectedIdx,
+        hasActiveFilter = search.isNotBlank(),
+        onUpdateSelectedIdx = { selectedIdx = it },
+        onResetFilters = { search = "" },
+        onConsume = { vm.consumeSelectionDirective() }
+    )
+
     MasterDetailScreen(
         title = "الجرد المخزني",
         items = filtered,
@@ -485,6 +534,7 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
             hasSelection = selected != null,
             isPosted = mode == ScreenMode.VIEW && selected != null,
             onNew = {
+                vm.refreshNextNumbers()
                 date = currentDateTimeString(includeTime = true)
                 actualCounts = state.products.associate { it.id to it.currentQuantity.toString() }
                 mode = ScreenMode.NEW
@@ -539,7 +589,7 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
             SectionHeader("جلسة جرد مخزني جديدة")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(
-                    value = "تلقائي",
+                    value = state.nextNumbers.adjustment.toString(),
                     onValueChange = {},
                     readOnly = true,
                     enabled = false,
