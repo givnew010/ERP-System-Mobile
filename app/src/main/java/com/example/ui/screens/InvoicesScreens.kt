@@ -6,11 +6,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -230,7 +232,13 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(1f)
                 )
             }
-            InvoiceItemsEditor(items = items, products = state.products, isPurchase = false, onChange = { items = it })
+            InvoiceItemsEditor(
+                items = items,
+                products = state.products,
+                isPurchase = false,
+                onChange = { items = it },
+                onNotifyMessage = { vm.notifyMessage(it) }
+            )
             CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات الفاتورة", minLines = 2)
             InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount)
         }
@@ -395,7 +403,13 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(1f)
                 )
             }
-            InvoiceItemsEditor(items = items, products = state.products, isPurchase = false, onChange = { items = it })
+            InvoiceItemsEditor(
+                items = items,
+                products = state.products,
+                isPurchase = false,
+                onChange = { items = it },
+                onNotifyMessage = { vm.notifyMessage(it) }
+            )
             CompactTextField(value = note, onValueChange = { note = it }, label = "سبب الإرجاع / ملاحظات", minLines = 2)
             InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount)
         }
@@ -573,7 +587,13 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(1f)
                 )
             }
-            InvoiceItemsEditor(items = items, products = state.products, isPurchase = true, onChange = { items = it })
+            InvoiceItemsEditor(
+                items = items,
+                products = state.products,
+                isPurchase = true,
+                onChange = { items = it },
+                onNotifyMessage = { vm.notifyMessage(it) }
+            )
             CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات", minLines = 2)
             InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount)
         }
@@ -738,7 +758,13 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(1f)
                 )
             }
-            InvoiceItemsEditor(items = items, products = state.products, isPurchase = true, onChange = { items = it })
+            InvoiceItemsEditor(
+                items = items,
+                products = state.products,
+                isPurchase = true,
+                onChange = { items = it },
+                onNotifyMessage = { vm.notifyMessage(it) }
+            )
             CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات", minLines = 2)
             InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount)
         }
@@ -767,27 +793,104 @@ private fun InvoiceItemsEditor(
     items: List<InvoiceItemDto>,
     products: List<ProductDto>,
     isPurchase: Boolean,
-    onChange: (List<InvoiceItemDto>) -> Unit
+    onChange: (List<InvoiceItemDto>) -> Unit,
+    onNotifyMessage: ((String) -> Unit)? = null
 ) {
-    SectionHeader("تفاصيل الأصناف (${items.size})") {
-        OutlinedButton(
-            onClick = {
-                val p = products.firstOrNull() ?: return@OutlinedButton
-                val u = p.units.firstOrNull()
-                onChange(
-                    items + InvoiceItemDto(
-                        productStockId = p.productStockId, productId = p.id, productUnitId = u?.id,
-                        productName = p.name, unitName = u?.unitName ?: "حبة", factor = u?.factor ?: 1.0,
-                        quantity = 1.0, price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
+    var showBarcodeScanner by remember { mutableStateOf(false) }
+    val latestItems by rememberUpdatedState(items)
+    val latestProducts by rememberUpdatedState(products)
+
+    if (showBarcodeScanner) {
+        BarcodeScannerDialog(
+            title = "مسح باركود المنتج",
+            subtitle = "امسح الباركود لإضافة المنتج للفاتورة أو زيادة كميته",
+            allowContinuousMode = true,
+            onDismiss = { showBarcodeScanner = false },
+            onBarcodeScanned = { scannedCode ->
+                val code = scannedCode.trim()
+                val matched = latestProducts.firstOrNull {
+                    it.barcode?.trim()?.equals(code, ignoreCase = true) == true
+                } ?: latestProducts.firstOrNull { it.no.toString() == code }
+
+                if (matched == null) {
+                    BarcodeScanFeedback(
+                        success = false,
+                        message = "لا يوجد منتج مسجل بالباركود: $code"
                     )
-                )
-            },
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                } else if (matched.isStopped) {
+                    BarcodeScanFeedback(
+                        success = false,
+                        message = "المنتج «${matched.name}» موقوف حالياً"
+                    )
+                } else {
+                    val currentList = latestItems.toMutableList()
+                    val existingIdx = currentList.indexOfFirst { it.productId == matched.id }
+                    val feedbackMsg = if (existingIdx >= 0) {
+                        val existing = currentList[existingIdx]
+                        val newQty = existing.quantity + 1.0
+                        currentList[existingIdx] = existing.copy(quantity = newQty)
+                        "تم زيادة كمية «${matched.name}» إلى ${fmtMoney(newQty)}"
+                    } else {
+                        val u = matched.units.firstOrNull { it.isBaseUnit } ?: matched.units.firstOrNull()
+                        currentList.add(
+                            InvoiceItemDto(
+                                productStockId = matched.productStockId,
+                                productId = matched.id,
+                                productUnitId = u?.id,
+                                productName = matched.name,
+                                unitName = u?.unitName ?: "حبة",
+                                factor = u?.factor ?: 1.0,
+                                quantity = 1.0,
+                                price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
+                            )
+                        )
+                        "تمت إضافة «${matched.name}» إلى الفاتورة"
+                    }
+                    onChange(currentList)
+                    onNotifyMessage?.invoke(feedbackMsg)
+                    BarcodeScanFeedback(success = true, message = feedbackMsg)
+                }
+            }
+        )
+    }
+
+    SectionHeader("تفاصيل الأصناف (${items.size})") {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("إضافة صف", style = MaterialTheme.typography.labelMedium)
+            FilledTonalButton(
+                onClick = { showBarcodeScanner = true },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("scan_barcode_invoice_button")
+            ) {
+                Icon(Icons.Filled.QrCodeScanner, contentDescription = "مسح باركود المنتج", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("مسح باركود", style = MaterialTheme.typography.labelMedium)
+            }
+            OutlinedButton(
+                onClick = {
+                    val p = products.firstOrNull() ?: return@OutlinedButton
+                    val u = p.units.firstOrNull()
+                    onChange(
+                        items + InvoiceItemDto(
+                            productStockId = p.productStockId, productId = p.id, productUnitId = u?.id,
+                            productName = p.name, unitName = u?.unitName ?: "حبة", factor = u?.factor ?: 1.0,
+                            quantity = 1.0, price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
+                        )
+                    )
+                },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("add_invoice_item_button")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("إضافة صف", style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 

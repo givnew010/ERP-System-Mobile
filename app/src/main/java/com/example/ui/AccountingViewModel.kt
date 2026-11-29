@@ -81,6 +81,14 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(message = null, error = null) }
     }
 
+    fun notifyMessage(msg: String) {
+        _uiState.update { it.copy(message = msg, error = null) }
+    }
+
+    fun notifyError(err: String) {
+        _uiState.update { it.copy(error = err, message = null) }
+    }
+
     fun consumeSelectionDirective() {
         _uiState.update { it.copy(selectionDirective = null) }
     }

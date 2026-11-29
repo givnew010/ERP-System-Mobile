@@ -8,11 +8,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -60,6 +62,20 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var expiryDate by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var productUnits by remember { mutableStateOf<List<ProductUnitDto>>(emptyList()) }
+    var showProductBarcodeScanner by remember { mutableStateOf(false) }
+
+    if (showProductBarcodeScanner) {
+        BarcodeScannerDialog(
+            title = "مسح باركود المنتج",
+            subtitle = "وجّه الكاميرا لقراءة باركود الصنف وتعبئة الحقل تلقائياً",
+            allowContinuousMode = false,
+            onDismiss = { showProductBarcodeScanner = false },
+            onBarcodeScanned = { scannedCode ->
+                barcode = scannedCode.trim()
+                BarcodeScanFeedback(success = true, message = "تم التقاط الباركود: ${scannedCode.trim()}")
+            }
+        )
+    }
 
     fun populateForm(p: ProductDto?) {
         editingId = p?.id ?: 0
@@ -209,8 +225,25 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 )
                 CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المنتج *", modifier = Modifier.weight(2f))
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(value = barcode, onValueChange = { barcode = it }, label = "الباركود", modifier = Modifier.weight(1f))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                CompactTextField(
+                    value = barcode,
+                    onValueChange = { barcode = it },
+                    label = "الباركود",
+                    modifier = Modifier.weight(0.85f)
+                )
+                FilledTonalIconButton(
+                    onClick = { showProductBarcodeScanner = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("scan_barcode_product_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCodeScanner,
+                        contentDescription = "مسح الباركود بالكاميرا",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
                 AppDropdown(
                     label = "التصنيف",
                     selectedText = state.categories.firstOrNull { it.id == categoryId }?.name ?: "اختر التصنيف",
