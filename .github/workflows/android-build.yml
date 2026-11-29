@@ -40,7 +40,9 @@ jobs:
 
       # 4. Setup Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
 
       # 5. Install Android SDK platform
       - name: Install Android SDK
