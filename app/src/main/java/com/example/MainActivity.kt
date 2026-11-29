@@ -5,6 +5,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -109,15 +115,6 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                             onSelectSection = { vm.selectSection(it) },
                             onLogout = { vm.logout() }
                         )
-                    } else if (!sidebarExpanded) {
-                        CollapsibleSidebar(
-                            user = user,
-                            activeSection = state.activeSection,
-                            isExpanded = false,
-                            onToggleExpand = { sidebarExpanded = true },
-                            onSelectSection = { vm.selectSection(it) },
-                            onLogout = { vm.logout() }
-                        )
                     }
 
                     Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -138,7 +135,7 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                     if (!isWide) {
                                         IconButton(
                                             onClick = { sidebarExpanded = !sidebarExpanded },
-                                            modifier = Modifier.size(48.dp)
+                                            modifier = Modifier.size(48.dp).testTag("navbar_menu_button")
                                         ) {
                                             Icon(Icons.Filled.Menu, contentDescription = "القائمة الجانبية")
                                         }
@@ -215,8 +212,12 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                     }
                 }
 
-                // Overlay Expanded Sidebar on Compact Phones
-                if (!isWide && sidebarExpanded) {
+                // Overlay Expanded Sidebar on Compact Phones (completely hidden when closed)
+                AnimatedVisibility(
+                    visible = !isWide && sidebarExpanded,
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -226,6 +227,12 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                 indication = null
                             ) { sidebarExpanded = false }
                     )
+                }
+                AnimatedVisibility(
+                    visible = !isWide && sidebarExpanded,
+                    enter = slideInHorizontally(initialOffsetX = { it }),
+                    exit = slideOutHorizontally(targetOffsetX = { it })
+                ) {
                     CollapsibleSidebar(
                         user = user,
                         activeSection = state.activeSection,

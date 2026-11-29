@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.AccountingUiState
 import com.example.ui.AppSection
@@ -224,9 +225,11 @@ private fun KpiCard(data: KpiData, modifier: Modifier = Modifier) {
             }
             Text(
                 text = data.value,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                fontFamily = JetBrainsMonoFontFamily
+                fontFamily = JetBrainsMonoFontFamily,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = data.subtitle,

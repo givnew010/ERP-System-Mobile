@@ -53,7 +53,6 @@ fun CollapsibleSidebar(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(vertical = 8.dp, horizontal = 8.dp)
         ) {
             // Header + Collapse/Expand Toggle
