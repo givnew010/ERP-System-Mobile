@@ -1,0 +1,39 @@
+package com.example.ui
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AssignmentReturn
+import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
+
+enum class AppSection(
+    val route: String,
+    val titleAr: String,
+    val groupAr: String,
+    val icon: ImageVector
+) {
+    DASHBOARD("dashboard", "الرئيسية", "الرئيسية", Icons.Filled.Dashboard),
+    CUSTOMERS("customers", "العملاء", "المبيعات", Icons.Filled.People),
+    SALES_INVOICE("sales_invoice", "فاتورة المبيعات", "المبيعات", Icons.Filled.PointOfSale),
+    SALES_RETURN("sales_return", "مردود المبيعات", "المبيعات", Icons.AutoMirrored.Filled.AssignmentReturn),
+    SUPPLIERS("suppliers", "الموردين", "المشتريات", Icons.Filled.LocalShipping),
+    PURCHASE_INVOICE("purchase_invoice", "فاتورة المشتريات", "المشتريات", Icons.Filled.ShoppingCart),
+    PURCHASE_RETURN("purchase_return", "مردود المشتريات", "المشتريات", Icons.Filled.Replay),
+    CATEGORIES("categories", "التصنيفات", "إدارة المنتجات", Icons.Filled.Category),
+    UNITS("units", "الوحدات", "إدارة المنتجات", Icons.Filled.Straighten),
+    PRODUCTS("products", "المنتجات", "إدارة المنتجات", Icons.Filled.Inventory2),
+    INVENTORY_COUNT("inventory_count", "الجرد المخزني", "إدارة المنتجات", Icons.Filled.FactCheck),
+    CHART_OF_ACCOUNTS("chart_of_accounts", "الشجرة المحاسبية", "المحاسبة", Icons.Filled.AccountTree),
+    JOURNAL_ENTRIES("journal_entries", "دفتر اليومية", "المحاسبة", Icons.AutoMirrored.Filled.ReceiptLong),
+    REPORTS_SALES("reports_sales", "تقارير المبيعات", "التقارير", Icons.Filled.BarChart),
+    REPORTS_PRODUCTS("reports_products", "تقارير المنتجات", "التقارير", Icons.Filled.Inventory),
+    REPORTS_SUPPLIERS("reports_suppliers", "تقارير الموردين", "التقارير", Icons.Filled.Assessment),
+    REPORTS_CUSTOMERS("reports_customers", "تقارير العملاء", "التقارير", Icons.AutoMirrored.Filled.ListAlt),
+    REPORTS_FINANCIAL("reports_financial", "التقارير المالية", "التقارير", Icons.Filled.AccountBalance),
+    SETTINGS_USERS("settings_users", "المستخدمين", "الإعدادات", Icons.Filled.ManageAccounts),
+    SETTINGS_CURRENCIES("settings_currencies", "العملات", "الإعدادات", Icons.Filled.CurrencyExchange),
+    SETTINGS_BRANCHES("settings_branches", "الفروع", "الإعدادات", Icons.Filled.Store),
+    SETTINGS_WAREHOUSES("settings_warehouses", "المستودعات", "الإعدادات", Icons.Filled.Warehouse),
+    SETTINGS_SERVER("settings_server", "إعدادات الخادم والـ API", "الإعدادات", Icons.Filled.Dns)
+}

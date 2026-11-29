@@ -1,0 +1,359 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+
+@Dao
+interface AccountingDao {
+    // Sequences
+    @Query("SELECT * FROM sequences WHERE name = :name")
+    suspend fun getSequence(name: String): SequenceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSequence(seq: SequenceEntity)
+
+    // Branches
+    @Query("SELECT * FROM branches ORDER BY no ASC")
+    suspend fun getBranches(): List<BranchEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBranch(item: BranchEntity): Long
+
+    @Update
+    suspend fun updateBranch(item: BranchEntity)
+
+    @Query("DELETE FROM branches WHERE id = :id")
+    suspend fun deleteBranch(id: Int)
+
+    // Warehouses
+    @Query("SELECT * FROM warehouses ORDER BY no ASC")
+    suspend fun getWarehouses(): List<WarehouseEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWarehouse(item: WarehouseEntity): Long
+
+    @Update
+    suspend fun updateWarehouse(item: WarehouseEntity)
+
+    @Query("DELETE FROM warehouses WHERE id = :id")
+    suspend fun deleteWarehouse(id: Int)
+
+    // Categories
+    @Query("SELECT * FROM categories ORDER BY no ASC")
+    suspend fun getCategories(): List<CategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategory(item: CategoryEntity): Long
+
+    @Update
+    suspend fun updateCategory(item: CategoryEntity)
+
+    @Query("DELETE FROM categories WHERE id = :id")
+    suspend fun deleteCategory(id: Int)
+
+    @Query("SELECT COUNT(*) FROM products WHERE categoryId = :categoryId")
+    suspend fun countProductsByCategory(categoryId: Int): Int
+
+    // Units
+    @Query("SELECT * FROM units ORDER BY no ASC")
+    suspend fun getUnits(): List<UnitEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertUnit(item: UnitEntity): Long
+
+    @Update
+    suspend fun updateUnit(item: UnitEntity)
+
+    @Query("DELETE FROM units WHERE id = :id")
+    suspend fun deleteUnit(id: Int)
+
+    @Query("SELECT COUNT(*) FROM product_units WHERE unitId = :unitId")
+    suspend fun countProductUnitsByUnit(unitId: Int): Int
+
+    // Currencies
+    @Query("SELECT * FROM currencies ORDER BY id ASC")
+    suspend fun getCurrencies(): List<CurrencyEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCurrency(item: CurrencyEntity): Long
+
+    @Update
+    suspend fun updateCurrency(item: CurrencyEntity)
+
+    @Query("DELETE FROM currencies WHERE id = :id")
+    suspend fun deleteCurrency(id: Int)
+
+    // Users
+    @Query("SELECT * FROM users ORDER BY id ASC")
+    suspend fun getUsers(): List<UserEntity>
+
+    @Query("SELECT * FROM users WHERE username = :username LIMIT 1")
+    suspend fun getUserByUsername(username: String): UserEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertUser(item: UserEntity): Long
+
+    @Update
+    suspend fun updateUser(item: UserEntity)
+
+    @Query("DELETE FROM users WHERE id = :id")
+    suspend fun deleteUser(id: Int)
+
+    // Products & Stock & ProductUnits
+    @Query("SELECT * FROM products ORDER BY no ASC")
+    suspend fun getProducts(): List<ProductEntity>
+
+    @Query("SELECT * FROM products WHERE id = :id")
+    suspend fun getProductById(id: Int): ProductEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProduct(item: ProductEntity): Long
+
+    @Update
+    suspend fun updateProduct(item: ProductEntity)
+
+    @Query("DELETE FROM products WHERE id = :id")
+    suspend fun deleteProduct(id: Int)
+
+    @Query("SELECT * FROM product_stock")
+    suspend fun getAllProductStocks(): List<ProductStockEntity>
+
+    @Query("SELECT * FROM product_stock WHERE productId = :productId")
+    suspend fun getStocksByProduct(productId: Int): List<ProductStockEntity>
+
+    @Query("SELECT * FROM product_stock WHERE id = :id")
+    suspend fun getProductStockById(id: Int): ProductStockEntity?
+
+    @Query("SELECT * FROM product_stock WHERE productId = :productId AND warehouseId = :warehouseId LIMIT 1")
+    suspend fun getStock(productId: Int, warehouseId: Int): ProductStockEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProductStock(item: ProductStockEntity): Long
+
+    @Update
+    suspend fun updateProductStock(item: ProductStockEntity)
+
+    @Query("DELETE FROM product_stock WHERE productId = :productId")
+    suspend fun deleteProductStockByProduct(productId: Int)
+
+    @Query("SELECT * FROM product_units")
+    suspend fun getAllProductUnits(): List<ProductUnitEntity>
+
+    @Query("SELECT * FROM product_units WHERE productStockId = :stockId")
+    suspend fun getProductUnitsByStock(stockId: Int): List<ProductUnitEntity>
+
+    @Query("SELECT * FROM product_units WHERE id = :id")
+    suspend fun getProductUnitById(id: Int): ProductUnitEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProductUnit(item: ProductUnitEntity): Long
+
+    @Query("DELETE FROM product_units WHERE productStockId = :stockId")
+    suspend fun deleteProductUnitsByStock(stockId: Int)
+
+    @Query("SELECT COUNT(*) FROM stock_movements WHERE productId = :productId")
+    suspend fun countMovementsByProduct(productId: Int): Int
+
+    // Customers
+    @Query("SELECT * FROM customers ORDER BY id DESC")
+    suspend fun getCustomers(): List<CustomerEntity>
+
+    @Query("SELECT * FROM customers WHERE id = :id")
+    suspend fun getCustomerById(id: Int): CustomerEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCustomer(item: CustomerEntity): Long
+
+    @Update
+    suspend fun updateCustomer(item: CustomerEntity)
+
+    @Query("DELETE FROM customers WHERE id = :id")
+    suspend fun deleteCustomer(id: Int)
+
+    @Query("SELECT COUNT(*) FROM invoice_sales WHERE customerId = :customerId")
+    suspend fun countSalesByCustomer(customerId: Int): Int
+
+    // Suppliers
+    @Query("SELECT * FROM suppliers ORDER BY id DESC")
+    suspend fun getSuppliers(): List<SupplierEntity>
+
+    @Query("SELECT * FROM suppliers WHERE id = :id")
+    suspend fun getSupplierById(id: Int): SupplierEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplier(item: SupplierEntity): Long
+
+    @Update
+    suspend fun updateSupplier(item: SupplierEntity)
+
+    @Query("DELETE FROM suppliers WHERE id = :id")
+    suspend fun deleteSupplier(id: Int)
+
+    @Query("SELECT COUNT(*) FROM invoice_purchases WHERE supplierId = :supplierId")
+    suspend fun countPurchasesBySupplier(supplierId: Int): Int
+
+    // Sales Invoices
+    @Query("SELECT * FROM invoice_sales ORDER BY id DESC")
+    suspend fun getSalesInvoices(): List<InvoiceSalesEntity>
+
+    @Query("SELECT * FROM invoice_sales WHERE id = :id")
+    suspend fun getSalesInvoiceById(id: Int): InvoiceSalesEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSalesInvoice(item: InvoiceSalesEntity): Long
+
+    @Update
+    suspend fun updateSalesInvoice(item: InvoiceSalesEntity)
+
+    @Query("DELETE FROM invoice_sales WHERE id = :id")
+    suspend fun deleteSalesInvoice(id: Int)
+
+    @Query("SELECT * FROM invoice_sales_items WHERE invoiceId = :invoiceId")
+    suspend fun getSalesInvoiceItems(invoiceId: Int): List<InvoiceSalesItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSalesInvoiceItem(item: InvoiceSalesItemEntity): Long
+
+    @Query("DELETE FROM invoice_sales_items WHERE invoiceId = :invoiceId")
+    suspend fun deleteSalesInvoiceItems(invoiceId: Int)
+
+    // Sales Returns
+    @Query("SELECT * FROM sales_returns ORDER BY id DESC")
+    suspend fun getSalesReturns(): List<SalesReturnEntity>
+
+    @Query("SELECT * FROM sales_returns WHERE id = :id")
+    suspend fun getSalesReturnById(id: Int): SalesReturnEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSalesReturn(item: SalesReturnEntity): Long
+
+    @Update
+    suspend fun updateSalesReturn(item: SalesReturnEntity)
+
+    @Query("DELETE FROM sales_returns WHERE id = :id")
+    suspend fun deleteSalesReturn(id: Int)
+
+    @Query("SELECT * FROM sales_return_items WHERE salesReturnId = :returnId")
+    suspend fun getSalesReturnItems(returnId: Int): List<SalesReturnItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSalesReturnItem(item: SalesReturnItemEntity): Long
+
+    @Query("DELETE FROM sales_return_items WHERE salesReturnId = :returnId")
+    suspend fun deleteSalesReturnItems(returnId: Int)
+
+    // Purchase Invoices
+    @Query("SELECT * FROM invoice_purchases ORDER BY id DESC")
+    suspend fun getPurchaseInvoices(): List<InvoicePurchaseEntity>
+
+    @Query("SELECT * FROM invoice_purchases WHERE id = :id")
+    suspend fun getPurchaseInvoiceById(id: Int): InvoicePurchaseEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseInvoice(item: InvoicePurchaseEntity): Long
+
+    @Update
+    suspend fun updatePurchaseInvoice(item: InvoicePurchaseEntity)
+
+    @Query("DELETE FROM invoice_purchases WHERE id = :id")
+    suspend fun deletePurchaseInvoice(id: Int)
+
+    @Query("SELECT * FROM invoice_purchase_items WHERE invoiceId = :invoiceId")
+    suspend fun getPurchaseInvoiceItems(invoiceId: Int): List<InvoicePurchaseItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseInvoiceItem(item: InvoicePurchaseItemEntity): Long
+
+    @Query("DELETE FROM invoice_purchase_items WHERE invoiceId = :invoiceId")
+    suspend fun deletePurchaseInvoiceItems(invoiceId: Int)
+
+    // Purchase Returns
+    @Query("SELECT * FROM purchase_returns ORDER BY id DESC")
+    suspend fun getPurchaseReturns(): List<PurchaseReturnEntity>
+
+    @Query("SELECT * FROM purchase_returns WHERE id = :id")
+    suspend fun getPurchaseReturnById(id: Int): PurchaseReturnEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseReturn(item: PurchaseReturnEntity): Long
+
+    @Update
+    suspend fun updatePurchaseReturn(item: PurchaseReturnEntity)
+
+    @Query("DELETE FROM purchase_returns WHERE id = :id")
+    suspend fun deletePurchaseReturn(id: Int)
+
+    @Query("SELECT * FROM purchase_return_items WHERE purchaseReturnId = :returnId")
+    suspend fun getPurchaseReturnItems(returnId: Int): List<PurchaseReturnItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPurchaseReturnItem(item: PurchaseReturnItemEntity): Long
+
+    @Query("DELETE FROM purchase_return_items WHERE purchaseReturnId = :returnId")
+    suspend fun deletePurchaseReturnItems(returnId: Int)
+
+    // Stock Movements & Inventory Adjustments
+    @Query("SELECT * FROM stock_movements ORDER BY id DESC")
+    suspend fun getStockMovements(): List<StockMovementEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStockMovement(item: StockMovementEntity): Long
+
+    @Query("SELECT * FROM inventory_adjustments ORDER BY id DESC")
+    suspend fun getInventoryAdjustments(): List<InventoryAdjustmentEntity>
+
+    @Query("SELECT * FROM inventory_adjustments WHERE id = :id")
+    suspend fun getInventoryAdjustmentById(id: Int): InventoryAdjustmentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInventoryAdjustment(item: InventoryAdjustmentEntity): Long
+
+    @Update
+    suspend fun updateInventoryAdjustment(item: InventoryAdjustmentEntity)
+
+    @Query("SELECT * FROM inventory_adjustment_items WHERE adjustmentId = :adjId")
+    suspend fun getInventoryAdjustmentItems(adjId: Int): List<InventoryAdjustmentItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInventoryAdjustmentItem(item: InventoryAdjustmentItemEntity): Long
+
+    // Accounts, Journal Entries, Audit Logs
+    @Query("SELECT * FROM accounts ORDER BY code ASC")
+    suspend fun getAccounts(): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE systemKey = :key LIMIT 1")
+    suspend fun getAccountBySystemKey(key: String): AccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAccount(item: AccountEntity): Long
+
+    @Query("SELECT * FROM journal_entries ORDER BY id DESC")
+    suspend fun getJournalEntries(): List<JournalEntryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertJournalEntry(item: JournalEntryEntity): Long
+
+    @Query("SELECT * FROM journal_lines")
+    suspend fun getAllJournalLines(): List<JournalLineEntity>
+
+    @Query("SELECT * FROM journal_lines WHERE journalEntryId = :entryId")
+    suspend fun getJournalLinesByEntry(entryId: Int): List<JournalLineEntity>
+
+    @Query("SELECT * FROM journal_lines WHERE customerId = :customerId ORDER BY id DESC")
+    suspend fun getJournalLinesByCustomer(customerId: Int): List<JournalLineEntity>
+
+    @Query("SELECT * FROM journal_lines WHERE supplierId = :supplierId ORDER BY id DESC")
+    suspend fun getJournalLinesBySupplier(supplierId: Int): List<JournalLineEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertJournalLine(item: JournalLineEntity): Long
+
+    @Query("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100")
+    suspend fun getAuditLogs(): List<AuditLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAuditLog(item: AuditLogEntity): Long
+}

@@ -1,0 +1,608 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// #region الجداول الاساسية
+model Branch {
+  id                   Int                   @id @default(autoincrement())
+  no                   Int                   @unique
+  name                 String
+  address              String?
+  phone                String?
+  managerName          String?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  users                User[]
+  warehouses           Warehouse[]
+  salesReturns         SalesReturn[]
+  purchaseReturns      PurchaseReturn[]
+  inventoryAdjustments InventoryAdjustment[]
+}
+
+model Warehouse {
+  id                   Int                   @id @default(autoincrement())
+  no                   Int                   @unique
+  name                 String
+  address              String?
+  phone                String?
+  branch               Branch?               @relation(fields: [branchId], references: [id])
+  branchId             Int?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  stock                ProductStock[]
+  movements            StockMovement[]
+  salesReturns         SalesReturn[]
+  purchaseReturns      PurchaseReturn[]
+  inventoryAdjustments InventoryAdjustment[]
+}
+
+model Category {
+  id          Int        @id @default(autoincrement())
+  no          Int        @unique
+  name        String
+  description String?
+  parentId    Int?
+  parent      Category?  @relation("CategoryToParent", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryToParent")
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  products    Product[]
+}
+
+model Unit {
+  id            Int                   @id @default(autoincrement())
+  no            Int                   @unique
+  name          String
+  description   String?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  productUnits  ProductUnit[]
+  purchaseItems InvoicePurchaseItem[]
+}
+
+model Currency {
+  id        Int      @id @default(autoincrement())
+  no        Int?     @unique
+  code      String   @unique // مثل USD, EUR, SAR
+  name      String
+  symbol    String? // مثل $, €, ﷼
+  decimal   Int      @default(2) // عدد المنازل العشرية
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  invoiceSales     InvoiceSales[]
+  invoicePurchases InvoicePurchase[]
+  salesReturns     SalesReturn[]
+  purchaseReturns  PurchaseReturn[]
+}
+
+model User {
+  id       Int     @id @default(autoincrement())
+  no       Int?    @unique
+  username String  @unique
+  name     String
+  email    String  @unique
+  password String
+  isActive Boolean @default(true)
+  userRoles UserRole[]
+  branch               Branch?               @relation(fields: [branchId], references: [id])
+  branchId             Int?
+  stockMovements       StockMovement[]
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  salesReturns         SalesReturn[]
+  purchaseReturns      PurchaseReturn[]
+  inventoryAdjustments InventoryAdjustment[]
+  auditLogs            AuditLog[]
+}
+
+model Role {
+  id              Int              @id @default(autoincrement())
+  name            String           @unique
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model UserRole {
+  userId Int
+  roleId Int
+
+  user User @relation(fields: [userId], references: [id])
+  role Role @relation(fields: [roleId], references: [id])
+
+  @@id([userId, roleId])
+}
+
+model Permission {
+  id              Int              @id @default(autoincrement())
+  code            String           @unique
+  name            String
+  rolePermissions RolePermission[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model RolePermission {
+  roleId       Int
+  permissionId Int
+
+  role       Role       @relation(fields: [roleId], references: [id])
+  permission Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+}
+
+model Product {
+  id                       Int                       @id @default(autoincrement())
+  no                       Int                       @unique
+  name                     String
+  barcode                  String?
+  category                 Category                  @relation(fields: [categoryId], references: [id])
+  categoryId               Int
+  isStopped                 Boolean                   @default(true)
+  expiryDate               DateTime?                 @db.Date
+  notes                    String?
+  productStock             ProductStock[]
+  stockMovements           StockMovement[]
+  invoicePurchaseItems     InvoicePurchaseItem[]
+  salesReturnItems         SalesReturnItem[]
+  purchaseReturnItems      PurchaseReturnItem[]
+  inventoryAdjustmentItems InventoryAdjustmentItem[]
+}
+
+model ProductUnit {
+  id                       Int                       @id @default(autoincrement())
+  productStock             ProductStock              @relation(fields: [productStockId], references: [id], onDelete: Cascade)
+  productStockId           Int
+  unit                     Unit                      @relation(fields: [unitId], references: [id])
+  unitId                   Int
+  isBaseUnit               Boolean                   @default(false)
+  factor                   Float                     @default(1)
+  // factor                   Decimal                   @db.Decimal(18, 6)
+  salePrice                Float                     @default(0)
+  purchasePrice            Float                     @default(0)
+  costPrice                Float                     @default(0)
+  stockMovements           StockMovement[]
+  invoicePurchaseItems     InvoicePurchaseItem[]     @relation("ProductUnitInvoicePurchaseItems")
+  salesReturnItems         SalesReturnItem[]
+  purchaseReturnItems      PurchaseReturnItem[]
+  inventoryAdjustmentItems InventoryAdjustmentItem[]
+
+  @@unique([productStockId, unitId])
+}
+
+model Customer {
+  id            Int      @id @default(autoincrement())
+  no            Int?     @unique
+  name          String
+  email         String?  
+  phone         String?
+  address       String?
+  taxNumber     String?
+  commercialReg String?
+  customerType  String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // العلاقات السابقة (إن وجدت)
+  openingBalance Float          @default(0)
+  balanceType    String         @default("debit")
+  currentBalance Float          @default(0)
+  salesInvoices  InvoiceSales[]
+  salesReturns   SalesReturn[]
+}
+
+model Supplier {
+  id               Int               @id @default(autoincrement())
+  no               Int?              @unique
+  name             String
+  email            String?
+  phone            String?
+  address          String?
+  commercialReg    String?
+  supplierType     String?
+  openingBalance   Float             @default(0)
+  balanceType      String            @default("credit")
+  currentBalance   Float             @default(0)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  purchaseInvoices InvoicePurchase[]
+  purchaseReturns  PurchaseReturn[]
+}
+
+model Discount {
+  id        Int      @id @default(autoincrement())
+  name      String
+  type      String // e.g., 'percentage' | 'fixed'
+  value     Decimal  @db.Decimal(18, 6)
+  appliesTo String? // e.g., 'product' | 'invoice' | 'customer'
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// #endregion
+
+// #region الجداول المخزنية
+model ProductStock {
+  id            Int           @id @default(autoincrement())
+  product       Product       @relation(fields: [productId], references: [id])
+  productId     Int
+  warehouse     Warehouse     @relation(fields: [warehouseId], references: [id])
+  warehouseId   Int
+  quantity      Float         @default(0)
+  productUnits  ProductUnit[]
+  salesItems               InvoiceSalesItem[]
+}
+
+model StockMovement {
+  id              Int      @id @default(autoincrement())
+  productId       Int
+  warehouseId     Int
+  productUnitId   Int?
+  date            DateTime @default(now())
+  movementType    String
+  referenceType   String?
+  referenceId     Int?
+  userId          Int?
+  branchId        Int?
+  quantity        Decimal? @db.Decimal(18, 6)
+  quantityBaseIn  Decimal  @default(0) @db.Decimal(18, 6)
+  quantityBaseOut Decimal  @default(0) @db.Decimal(18, 6)
+  beforeQtyBase   Decimal? @db.Decimal(18, 6)
+  afterQtyBase    Decimal? @db.Decimal(18, 6)
+  unitCostBase    Decimal? @db.Decimal(18, 6)
+  totalCost       Decimal? @db.Decimal(18, 6)
+  note            String?
+
+  product     Product      @relation(fields: [productId], references: [id])
+  warehouse   Warehouse    @relation(fields: [warehouseId], references: [id])
+  productUnit ProductUnit? @relation(fields: [productUnitId], references: [id])
+  user        User?        @relation(fields: [userId], references: [id])
+  // branch       Branch?    @relation(fields: [branchId], references: [id])
+
+  @@index([productId, warehouseId, date], name: "idx_stock_prod_wh_date")
+  @@index([referenceType, referenceId], name: "idx_stock_ref")
+}
+
+model InventoryAdjustment {
+  id          Int      @id @default(autoincrement())
+  date        DateTime @default(now())
+  userId      Int?
+  warehouseId Int
+  branchId    Int?
+  note        String?
+
+  user      User?     @relation(fields: [userId], references: [id])
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id])
+  branch    Branch?   @relation(fields: [branchId], references: [id])
+
+  items InventoryAdjustmentItem[]
+}
+
+model InventoryAdjustmentItem {
+  id                 Int     @id @default(autoincrement())
+  adjustmentId       Int
+  productId          Int
+  productUnitId      Int?
+  quantityDifference Decimal @db.Decimal(18, 6)
+  reason             String?
+
+  adjustment  InventoryAdjustment @relation(fields: [adjustmentId], references: [id])
+  product     Product             @relation(fields: [productId], references: [id])
+  productUnit ProductUnit?        @relation(fields: [productUnitId], references: [id])
+}
+
+// #endregion
+
+// #region الجداول الفواتير
+model InvoiceSales {
+  id            Int                @id @default(autoincrement())
+  no            Int?               @unique 
+  date          DateTime?          @db.Date
+  isCash        Boolean            @default(false)
+  customer      Customer?          @relation(fields: [customerId], references: [id])
+  customerId    Int?
+  currencyId    Int?
+  currency      Currency?          @relation(fields: [currencyId], references: [id])
+  userId        Int?
+  branchId      Int?
+  note          String?
+  items         InvoiceSalesItem[]
+  salesReturns  SalesReturn[]
+}
+
+model InvoiceSalesItem {
+  id              Int          @id @default(autoincrement())
+  invoice         InvoiceSales @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceId       Int
+  productStock    ProductStock @relation(fields: [productStockId], references: [id])
+  productStockId  Int
+  // quantity        Decimal      @db.Decimal(18, 6)
+  // price           Decimal      @db.Decimal(18, 2)
+  quantity        Float        @default(0)
+  price           Float        @default(0)
+  discount        Float        @default(0)
+}
+
+model InvoicePurchase {
+  id              Int                   @id @default(autoincrement())
+  date            DateTime              @default(now())
+  supplier        Supplier              @relation(fields: [supplierId], references: [id])
+  supplierId      Int
+  currencyId      Int?
+  currency        Currency?             @relation(fields: [currencyId], references: [id])
+  userId          Int?
+  warehouseId     Int
+  branchId        Int?
+  total           Decimal               @db.Decimal(18, 2)
+  invoiceNo       Int?                  @unique
+  note            String?
+  paymentType     String?
+  totalAmount     Float                 @default(0)
+  discountTotal   Float                 @default(0)
+  netAmount       Float                 @default(0)
+  taxAmount       Float                 @default(0)
+  status          String                @default("draft")
+  items           InvoicePurchaseItem[]
+  purchaseReturns PurchaseReturn[]
+}
+
+model InvoicePurchaseItem {
+  id              Int             @id @default(autoincrement())
+  invoice         InvoicePurchase @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceId       Int
+  product         Product         @relation(fields: [productId], references: [id])
+  productId       Int
+  unit            Unit?           @relation(fields: [unitId], references: [id])
+  unitId          Int?
+  productUnitId   Int?
+  productUnit     ProductUnit?    @relation("ProductUnitInvoicePurchaseItems", fields: [productUnitId], references: [id])
+  quantity        Decimal         @db.Decimal(18, 6)
+  price           Decimal         @db.Decimal(18, 2)
+  total           Decimal         @db.Decimal(18, 2)
+  discount        Float           @default(0)
+  totalLineAmount Float
+}
+
+model PurchaseReturn {
+  id              Int             @id @default(autoincrement())
+  date            DateTime        @default(now())
+  purchaseId      Int
+  supplierId      Int
+  userId          Int?
+  warehouseId     Int
+  branchId        Int?
+  total           Decimal         @db.Decimal(18, 2)
+  note            String?
+  currencyId      Int?
+  invoicePurchase InvoicePurchase @relation(fields: [purchaseId], references: [id])
+  currency        Currency?       @relation(fields: [currencyId], references: [id])
+  supplier        Supplier        @relation(fields: [supplierId], references: [id])
+  user            User?           @relation(fields: [userId], references: [id])
+  warehouse       Warehouse       @relation(fields: [warehouseId], references: [id])
+  branch          Branch?         @relation(fields: [branchId], references: [id])
+
+  items PurchaseReturnItem[]
+}
+
+model PurchaseReturnItem {
+  id               Int     @id @default(autoincrement())
+  purchaseReturnId Int
+  productId        Int
+  productUnitId    Int?
+  quantity         Decimal @db.Decimal(18, 6)
+  price            Decimal @db.Decimal(18, 2)
+  total            Decimal @db.Decimal(18, 2)
+
+  purchaseReturn PurchaseReturn @relation(fields: [purchaseReturnId], references: [id])
+  product        Product        @relation(fields: [productId], references: [id])
+  productUnit    ProductUnit?   @relation(fields: [productUnitId], references: [id])
+}
+
+model SalesReturn {
+  id           Int          @id @default(autoincrement())
+  date         DateTime     @default(now())
+  saleId       Int
+  customerId   Int
+  userId       Int?
+  warehouseId  Int
+  branchId     Int?
+  total        Decimal      @db.Decimal(18, 2)
+  invoiceNo    Int?         @unique
+  note         String?
+  currencyId   Int?
+  invoiceSales InvoiceSales @relation(fields: [saleId], references: [id])
+  currency     Currency?    @relation(fields: [currencyId], references: [id])
+  customer     Customer     @relation(fields: [customerId], references: [id])
+  user         User?        @relation(fields: [userId], references: [id])
+  warehouse    Warehouse    @relation(fields: [warehouseId], references: [id])
+  branch       Branch?      @relation(fields: [branchId], references: [id])
+
+  items SalesReturnItem[]
+}
+
+model SalesReturnItem {
+  id            Int     @id @default(autoincrement())
+  salesReturnId Int
+  productId     Int
+  productUnitId Int?
+  quantity      Decimal @db.Decimal(18, 6)
+  price         Decimal @db.Decimal(18, 2)
+  total         Decimal @db.Decimal(18, 2)
+
+  salesReturn SalesReturn  @relation(fields: [salesReturnId], references: [id])
+  product     Product      @relation(fields: [productId], references: [id])
+  productUnit ProductUnit? @relation(fields: [productUnitId], references: [id])
+}
+
+// #endregion
+
+// #region الجداول المحاسبية
+model AccountChart {
+  id          Int     @id @default(autoincrement())
+  accountName String
+  accountType String
+  parentId    Int?
+  level       Int?
+  isLeaf      Boolean @default(true)
+  code        String? @unique
+}
+
+model JournalEntry {
+  id          Int           @id @default(autoincrement())
+  date        DateTime      @default(now())
+  description String?
+  sourceType  String?
+  sourceId    Int?
+  branchId    Int?
+  userId      Int?
+  status      String        @default("posted")
+  postedAt    DateTime?     @default(now())
+  lines       JournalLine[]
+
+  @@index([date])
+  @@index([sourceType, sourceId])
+}
+
+model JournalLine {
+  id             Int          @id @default(autoincrement())
+  journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  journalEntryId Int
+  accountId      Int
+  debit          Decimal      @default(0) @db.Decimal(18, 4)
+  credit         Decimal      @default(0) @db.Decimal(18, 4)
+  customerId     Int?
+  supplierId     Int?
+  invoiceNo      Int?         @unique
+  productId      Int?
+  warehouseId    Int?
+  branchId       Int?
+  note           String?
+  account        Account      @relation(fields: [accountId], references: [id])
+}
+
+model GlBalance {
+  id        Int     @id @default(autoincrement())
+  accountId Int
+  year      Int
+  month     Int
+  branchId  Int?
+  debit     Decimal @default(0) @db.Decimal(18, 4)
+  credit    Decimal @default(0) @db.Decimal(18, 4)
+  opening   Decimal @default(0) @db.Decimal(18, 4)
+  account   Account @relation(fields: [accountId], references: [id])
+
+  @@unique([accountId, year, month, branchId])
+}
+
+model OpeningBalance {
+  id            Int      @id @default(autoincrement())
+  referenceType String // e.g., 'customer' | 'supplier' | 'account'
+  referenceId   Int
+  balance       Decimal  @db.Decimal(18, 2)
+  balanceType   String   @default("debit")
+  branchId      Int?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([referenceType, referenceId])
+}
+
+model Account {
+  id            Int           @id @default(autoincrement())
+  code          String        @unique
+  name          String
+  type          AccountType
+  isSystem      Boolean       @default(false)
+  systemTag     String?
+  normalBalance NormalBalance
+  currency      String?
+  isActive      Boolean       @default(true)
+  isLeaf        Boolean       @default(true)
+
+  // شجرة الحسابات
+  parentId Int?
+  parent   Account?  @relation("AccountParent", fields: [parentId], references: [id])
+  children Account[] @relation("AccountParent")
+
+  // علاقات
+  journalLines     JournalLine[]
+  systemAccountMap SystemAccountMap?
+
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  glBalances GlBalance[]
+
+  @@index([type])
+}
+
+model SystemAccountMap {
+  key       SystemAccountKey @id
+  accountId Int              @unique
+  account   Account          @relation(fields: [accountId], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+
+// #endregion
+
+// #region الجداول المساعدة مع enums
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  tableName String
+  action    String // e.g., CREATE, UPDATE, DELETE
+  userId    Int?
+  oldData   Json?
+  newData   Json?
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([tableName, createdAt])
+}
+
+// Sequences for invoice numbering
+model Sequence {
+  id        Int    @id @default(autoincrement())
+  name      String @unique
+  currentNo Int    @default(0)
+}
+
+// --- Enums ---
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  EXPENSE
+  OTHER
+}
+
+enum NormalBalance {
+  DEBIT
+  CREDIT
+}
+
+enum SystemAccountKey {
+  INVENTORY
+  COGS
+  REVENUE
+  AR
+  AP
+  ADJUSTMENT
+}
+
+// #endregion
+
+
+

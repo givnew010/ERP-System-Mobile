@@ -1,0 +1,6 @@
+{
+  "name": "الميزان المحاسبي",
+  "description": "نظام محاسبي ومخزني متكامل مع واجهة برمجية خلفية وإدارة الفواتير والعملاء والموردين والتقارير المالية",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

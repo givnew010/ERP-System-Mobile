@@ -1,0 +1,361 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "branches")
+data class BranchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val name: String,
+    val address: String? = null,
+    val phone: String? = null,
+    val managerName: String? = null
+)
+
+@Entity(tableName = "warehouses")
+data class WarehouseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val name: String,
+    val address: String? = null,
+    val phone: String? = null,
+    val branchId: Int? = null
+)
+
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val name: String,
+    val description: String? = null,
+    val parentId: Int? = null
+)
+
+@Entity(tableName = "units")
+data class UnitEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val name: String,
+    val description: String? = null
+)
+
+@Entity(tableName = "currencies")
+data class CurrencyEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val code: String,
+    val name: String,
+    val symbol: String,
+    val decimalPlaces: Int = 2,
+    val exchangeRate: Double = 1.0,
+    val isDefault: Boolean = false
+)
+
+@Entity(tableName = "users")
+data class UserEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val username: String,
+    val name: String,
+    val email: String,
+    val password: String,
+    val roleName: String = "مدير النظام",
+    val isActive: Boolean = true,
+    val branchId: Int? = null
+)
+
+@Entity(tableName = "products")
+data class ProductEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val name: String,
+    val barcode: String? = null,
+    val categoryId: Int,
+    val isStopped: Boolean = false,
+    val expiryDate: String? = null,
+    val notes: String? = null
+)
+
+@Entity(
+    tableName = "product_stock",
+    indices = [Index(value = ["productId", "warehouseId"], unique = true)]
+)
+data class ProductStockEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val productId: Int,
+    val warehouseId: Int,
+    val quantity: Double = 0.0
+)
+
+@Entity(
+    tableName = "product_units",
+    indices = [Index(value = ["productStockId", "unitId"], unique = true)]
+)
+data class ProductUnitEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val productStockId: Int,
+    val unitId: Int,
+    val isBaseUnit: Boolean = false,
+    val factor: Double = 1.0,
+    val salePrice: Double = 0.0,
+    val purchasePrice: Double = 0.0,
+    val costPrice: Double = 0.0
+)
+
+@Entity(tableName = "customers")
+data class CustomerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val name: String,
+    val email: String? = null,
+    val phone: String? = null,
+    val address: String? = null,
+    val taxNumber: String? = null,
+    val commercialReg: String? = null,
+    val customerType: String? = null,
+    val isActive: Boolean = true,
+    val openingBalance: Double = 0.0,
+    val balanceType: String = "debit",
+    val currentBalance: Double = 0.0
+)
+
+@Entity(tableName = "suppliers")
+data class SupplierEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val name: String,
+    val email: String? = null,
+    val phone: String? = null,
+    val address: String? = null,
+    val commercialReg: String? = null,
+    val supplierType: String? = null,
+    val isActive: Boolean = true,
+    val openingBalance: Double = 0.0,
+    val balanceType: String = "credit",
+    val currentBalance: Double = 0.0
+)
+
+@Entity(tableName = "invoice_sales")
+data class InvoiceSalesEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val date: String,
+    val paymentType: String = "cash", // cash | credit | transfer
+    val status: String = "draft", // draft | posted
+    val customerId: Int? = null,
+    val warehouseId: Int = 1,
+    val currencyId: Int = 1,
+    val branchId: Int? = 1,
+    val totalAmount: Double = 0.0,
+    val discountTotal: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val note: String? = null
+)
+
+@Entity(tableName = "invoice_sales_items")
+data class InvoiceSalesItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val invoiceId: Int,
+    val productStockId: Int,
+    val productId: Int,
+    val productName: String,
+    val unitName: String,
+    val factor: Double = 1.0,
+    val quantity: Double = 0.0,
+    val price: Double = 0.0,
+    val discount: Double = 0.0
+)
+
+@Entity(tableName = "sales_returns")
+data class SalesReturnEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val invoiceNo: Int,
+    val date: String,
+    val saleId: Int,
+    val customerId: Int,
+    val warehouseId: Int = 1,
+    val currencyId: Int = 1,
+    val paymentType: String = "cash",
+    val status: String = "draft",
+    val totalAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val note: String? = null
+)
+
+@Entity(tableName = "sales_return_items")
+data class SalesReturnItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val salesReturnId: Int,
+    val productId: Int,
+    val productStockId: Int,
+    val productName: String,
+    val unitName: String,
+    val factor: Double = 1.0,
+    val quantity: Double = 0.0,
+    val price: Double = 0.0,
+    val total: Double = 0.0
+)
+
+@Entity(tableName = "invoice_purchases")
+data class InvoicePurchaseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val invoiceNo: Int,
+    val date: String,
+    val supplierId: Int,
+    val warehouseId: Int = 1,
+    val currencyId: Int = 1,
+    val branchId: Int? = 1,
+    val paymentType: String = "cash",
+    val status: String = "draft",
+    val totalAmount: Double = 0.0,
+    val discountTotal: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val note: String? = null
+)
+
+@Entity(tableName = "invoice_purchase_items")
+data class InvoicePurchaseItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val invoiceId: Int,
+    val productId: Int,
+    val productUnitId: Int? = null,
+    val productName: String,
+    val unitName: String,
+    val factor: Double = 1.0,
+    val quantity: Double = 0.0,
+    val price: Double = 0.0,
+    val discount: Double = 0.0,
+    val total: Double = 0.0
+)
+
+@Entity(tableName = "purchase_returns")
+data class PurchaseReturnEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val invoiceNo: Int,
+    val date: String,
+    val purchaseId: Int,
+    val supplierId: Int,
+    val warehouseId: Int = 1,
+    val currencyId: Int = 1,
+    val paymentType: String = "cash",
+    val status: String = "draft",
+    val totalAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val note: String? = null
+)
+
+@Entity(tableName = "purchase_return_items")
+data class PurchaseReturnItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val purchaseReturnId: Int,
+    val productId: Int,
+    val productUnitId: Int? = null,
+    val productName: String,
+    val unitName: String,
+    val factor: Double = 1.0,
+    val quantity: Double = 0.0,
+    val price: Double = 0.0,
+    val total: Double = 0.0
+)
+
+@Entity(tableName = "stock_movements")
+data class StockMovementEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val productId: Int,
+    val warehouseId: Int,
+    val date: String,
+    val movementType: String,
+    val referenceType: String,
+    val referenceId: Int,
+    val quantityBaseIn: Double = 0.0,
+    val quantityBaseOut: Double = 0.0,
+    val beforeQtyBase: Double = 0.0,
+    val afterQtyBase: Double = 0.0,
+    val unitCostBase: Double = 0.0,
+    val totalCost: Double = 0.0,
+    val note: String? = null
+)
+
+@Entity(tableName = "inventory_adjustments")
+data class InventoryAdjustmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val date: String,
+    val warehouseId: Int,
+    val status: String = "draft",
+    val note: String? = null
+)
+
+@Entity(tableName = "inventory_adjustment_items")
+data class InventoryAdjustmentItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val adjustmentId: Int,
+    val productId: Int,
+    val productName: String,
+    val systemQty: Double,
+    val actualQty: Double,
+    val quantityDifference: Double,
+    val unitCost: Double,
+    val reason: String? = null
+)
+
+@Entity(tableName = "accounts")
+data class AccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val code: String,
+    val name: String,
+    val type: String, // ASSET, LIABILITY, EQUITY, REVENUE, EXPENSE
+    val normalBalance: String, // DEBIT, CREDIT
+    val systemKey: String? = null,
+    val parentId: Int? = null,
+    val isSystem: Boolean = true,
+    val isLeaf: Boolean = true,
+    val isActive: Boolean = true
+)
+
+@Entity(tableName = "journal_entries")
+data class JournalEntryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val date: String,
+    val description: String,
+    val sourceType: String,
+    val sourceId: Int,
+    val status: String = "posted"
+)
+
+@Entity(tableName = "journal_lines")
+data class JournalLineEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val journalEntryId: Int,
+    val accountId: Int,
+    val accountCode: String,
+    val accountName: String,
+    val debit: Double = 0.0,
+    val credit: Double = 0.0,
+    val customerId: Int? = null,
+    val supplierId: Int? = null,
+    val invoiceNo: Int? = null,
+    val note: String? = null
+)
+
+@Entity(tableName = "audit_logs")
+data class AuditLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val tableName: String,
+    val action: String,
+    val userName: String,
+    val summary: String,
+    val createdAt: String
+)
+
+@Entity(tableName = "sequences")
+data class SequenceEntity(
+    @PrimaryKey val name: String,
+    val currentNo: Int
+)
