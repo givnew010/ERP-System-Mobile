@@ -18,6 +18,7 @@ import com.example.ui.AccountingUiState
 import com.example.ui.AppSection
 import com.example.ui.components.AppDropdown
 import com.example.ui.components.CompactTextField
+import com.example.ui.components.SearchableDropdown
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.fmtMoney
 import com.example.ui.theme.CreditGreen
@@ -61,12 +62,14 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                         label = "بحث برقم الفاتورة أو العميل",
                         modifier = Modifier.weight(1f)
                     )
-                    AppDropdown(
+                    SearchableDropdown(
                         label = "تصفية بالعميل",
                         selectedText = state.customers.firstOrNull { it.id == selectedCustomerId }?.name ?: "جميع العملاء",
                         options = listOf<Int?>(null) + state.customers.map { it.id },
                         optionLabel = { id -> if (id == null) "جميع العملاء" else state.customers.firstOrNull { it.id == id }?.name ?: "" },
                         onSelect = { selectedCustomerId = it },
+                        dialogTitle = "تصفية بالعميل",
+                        searchPlaceholder = "ابحث باسم العميل...",
                         modifier = Modifier.weight(1f)
                     )
                 }

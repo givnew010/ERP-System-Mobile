@@ -113,7 +113,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     vm.saveCustomer(
                         CustomerDto(
                             id = editingId,
-                            no = no.toIntOrNull() ?: 0,
+                            no = if (editingId > 0) (no.toIntOrNull() ?: 0) else 0,
                             name = name.trim(),
                             phone = phone.ifBlank { null },
                             email = email.ifBlank { null },
@@ -188,7 +188,14 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة عميل جديد" else "تعديل بيانات العميل")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(value = no, onValueChange = { no = it }, label = "رقم العميل (تلقائي)", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                CompactTextField(
+                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم العميل",
+                    modifier = Modifier.weight(1f)
+                )
                 CompactTextField(value = name, onValueChange = { name = it }, label = "اسم العميل *", modifier = Modifier.weight(2f))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -299,7 +306,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     vm.saveSupplier(
                         SupplierDto(
                             id = editingId,
-                            no = no.toIntOrNull() ?: 0,
+                            no = if (editingId > 0) (no.toIntOrNull() ?: 0) else 0,
                             name = name.trim(),
                             phone = phone.ifBlank { null },
                             address = address.ifBlank { null },
@@ -367,7 +374,14 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة مورد جديد" else "تعديل بيانات المورد")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(value = no, onValueChange = { no = it }, label = "رقم المورد", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                CompactTextField(
+                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم المورد",
+                    modifier = Modifier.weight(1f)
+                )
                 CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المورد *", modifier = Modifier.weight(2f))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

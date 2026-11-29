@@ -265,8 +265,8 @@ private fun <T> ListSectionPane(
                     value = searchQuery,
                     onValueChange = onSearchChange,
                     label = "بحث بالاسم أو الرقم...",
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث", modifier = Modifier.size(18.dp)) },
-                    modifier = Modifier.weight(1.4f).testTag("list_search_input")
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "بحث", modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.weight(1.35f).testTag("list_search_input")
                 )
 
                 if (filterOptions.size > 1) {
@@ -279,8 +279,23 @@ private fun <T> ListSectionPane(
                             value = selectedFilter,
                             onValueChange = {},
                             readOnly = true,
-                            label = "تصفية",
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = filterExpanded) },
+                            label = "",
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.FilterList,
+                                    contentDescription = "تصفية",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.ArrowDropDown,
+                                    contentDescription = "تصفية",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
                             modifier = Modifier.menuAnchor().fillMaxWidth()
                         )
                         ExposedDropdownMenu(

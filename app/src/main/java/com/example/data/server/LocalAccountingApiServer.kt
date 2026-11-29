@@ -207,8 +207,9 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 method == "PUT" && path.startsWith("/branches/") -> {
                     val id = path.substringAfterLast("/").toInt()
                     val dto = fromJson<BranchDto>(body)
-                    dao.updateBranch(BranchEntity(id = id, no = dto.no, name = dto.name, address = dto.address, phone = dto.phone, managerName = dto.managerName))
-                    200 to toJson(dto.copy(id = id))
+                    val fixedNo = dao.getBranches().firstOrNull { it.id == id }?.no ?: dto.no
+                    dao.updateBranch(BranchEntity(id = id, no = fixedNo, name = dto.name, address = dto.address, phone = dto.phone, managerName = dto.managerName))
+                    200 to toJson(dto.copy(id = id, no = fixedNo))
                 }
                 method == "DELETE" && path.startsWith("/branches/") -> {
                     val id = path.substringAfterLast("/").toInt()
@@ -231,8 +232,9 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 method == "PUT" && path.startsWith("/warehouses/") -> {
                     val id = path.substringAfterLast("/").toInt()
                     val dto = fromJson<WarehouseDto>(body)
-                    dao.updateWarehouse(WarehouseEntity(id = id, no = dto.no, name = dto.name, address = dto.address, phone = dto.phone, branchId = dto.branchId))
-                    200 to toJson(dto.copy(id = id))
+                    val fixedNo = dao.getWarehouses().firstOrNull { it.id == id }?.no ?: dto.no
+                    dao.updateWarehouse(WarehouseEntity(id = id, no = fixedNo, name = dto.name, address = dto.address, phone = dto.phone, branchId = dto.branchId))
+                    200 to toJson(dto.copy(id = id, no = fixedNo))
                 }
                 method == "DELETE" && path.startsWith("/warehouses/") -> {
                     dao.deleteWarehouse(path.substringAfterLast("/").toInt())
@@ -252,8 +254,9 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 method == "PUT" && path.startsWith("/categories/") -> {
                     val id = path.substringAfterLast("/").toInt()
                     val dto = fromJson<CategoryDto>(body)
-                    dao.updateCategory(CategoryEntity(id = id, no = dto.no, name = dto.name, description = dto.description, parentId = dto.parentId))
-                    200 to toJson(dto.copy(id = id))
+                    val fixedNo = dao.getCategories().firstOrNull { it.id == id }?.no ?: dto.no
+                    dao.updateCategory(CategoryEntity(id = id, no = fixedNo, name = dto.name, description = dto.description, parentId = dto.parentId))
+                    200 to toJson(dto.copy(id = id, no = fixedNo))
                 }
                 method == "DELETE" && path.startsWith("/categories/") -> {
                     val id = path.substringAfterLast("/").toInt()
@@ -278,8 +281,9 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 method == "PUT" && path.startsWith("/units/") -> {
                     val id = path.substringAfterLast("/").toInt()
                     val dto = fromJson<UnitDto>(body)
-                    dao.updateUnit(UnitEntity(id = id, no = dto.no, name = dto.name, description = dto.description))
-                    200 to toJson(dto.copy(id = id))
+                    val fixedNo = dao.getUnits().firstOrNull { it.id == id }?.no ?: dto.no
+                    dao.updateUnit(UnitEntity(id = id, no = fixedNo, name = dto.name, description = dto.description))
+                    200 to toJson(dto.copy(id = id, no = fixedNo))
                 }
                 method == "DELETE" && path.startsWith("/units/") -> {
                     val id = path.substringAfterLast("/").toInt()
@@ -304,8 +308,9 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 method == "PUT" && path.startsWith("/currencies/") -> {
                     val id = path.substringAfterLast("/").toInt()
                     val dto = fromJson<CurrencyDto>(body)
-                    dao.updateCurrency(CurrencyEntity(id = id, no = dto.no, code = dto.code, name = dto.name, symbol = dto.symbol, decimalPlaces = dto.decimalPlaces, exchangeRate = dto.exchangeRate, isDefault = dto.isDefault))
-                    200 to toJson(dto.copy(id = id))
+                    val fixedNo = dao.getCurrencies().firstOrNull { it.id == id }?.no ?: dto.no
+                    dao.updateCurrency(CurrencyEntity(id = id, no = fixedNo, code = dto.code, name = dto.name, symbol = dto.symbol, decimalPlaces = dto.decimalPlaces, exchangeRate = dto.exchangeRate, isDefault = dto.isDefault))
+                    200 to toJson(dto.copy(id = id, no = fixedNo))
                 }
                 method == "DELETE" && path.startsWith("/currencies/") -> {
                     dao.deleteCurrency(path.substringAfterLast("/").toInt())
@@ -358,8 +363,9 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 method == "PUT" && path.startsWith("/customers/") -> {
                     val id = path.substringAfterLast("/").toInt()
                     val dto = fromJson<CustomerDto>(body)
-                    dao.updateCustomer(CustomerEntity(id = id, no = dto.no, name = dto.name, email = dto.email, phone = dto.phone, address = dto.address, taxNumber = dto.taxNumber, commercialReg = dto.commercialReg, customerType = dto.customerType, isActive = dto.isActive, openingBalance = dto.openingBalance, balanceType = dto.balanceType, currentBalance = dto.currentBalance))
-                    200 to toJson(dto.copy(id = id))
+                    val fixedNo = dao.getCustomerById(id)?.no ?: dto.no
+                    dao.updateCustomer(CustomerEntity(id = id, no = fixedNo, name = dto.name, email = dto.email, phone = dto.phone, address = dto.address, taxNumber = dto.taxNumber, commercialReg = dto.commercialReg, customerType = dto.customerType, isActive = dto.isActive, openingBalance = dto.openingBalance, balanceType = dto.balanceType, currentBalance = dto.currentBalance))
+                    200 to toJson(dto.copy(id = id, no = fixedNo))
                 }
                 method == "DELETE" && path.startsWith("/customers/") -> {
                     val id = path.substringAfterLast("/").toInt()
@@ -405,8 +411,9 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 method == "PUT" && path.startsWith("/suppliers/") -> {
                     val id = path.substringAfterLast("/").toInt()
                     val dto = fromJson<SupplierDto>(body)
-                    dao.updateSupplier(SupplierEntity(id = id, no = dto.no, name = dto.name, email = dto.email, phone = dto.phone, address = dto.address, commercialReg = dto.commercialReg, supplierType = dto.supplierType, isActive = dto.isActive, openingBalance = dto.openingBalance, balanceType = dto.balanceType, currentBalance = dto.currentBalance))
-                    200 to toJson(dto.copy(id = id))
+                    val fixedNo = dao.getSupplierById(id)?.no ?: dto.no
+                    dao.updateSupplier(SupplierEntity(id = id, no = fixedNo, name = dto.name, email = dto.email, phone = dto.phone, address = dto.address, commercialReg = dto.commercialReg, supplierType = dto.supplierType, isActive = dto.isActive, openingBalance = dto.openingBalance, balanceType = dto.balanceType, currentBalance = dto.currentBalance))
+                    200 to toJson(dto.copy(id = id, no = fixedNo))
                 }
                 method == "DELETE" && path.startsWith("/suppliers/") -> {
                     val id = path.substringAfterLast("/").toInt()

@@ -110,7 +110,7 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     vm.saveProduct(
                         ProductDto(
                             id = editingId,
-                            no = no.toIntOrNull() ?: 0,
+                            no = if (editingId > 0) (no.toIntOrNull() ?: 0) else 0,
                             name = name.trim(),
                             barcode = barcode.ifBlank { null },
                             categoryId = categoryId,
@@ -186,7 +186,14 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة منتج جديد" else "تعديل بيانات المنتج")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(value = no, onValueChange = { no = it }, label = "الرقم", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                CompactTextField(
+                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم المنتج",
+                    modifier = Modifier.weight(1f)
+                )
                 CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المنتج *", modifier = Modifier.weight(2f))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -219,8 +226,16 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CompactTextField(value = expiryDate, onValueChange = { expiryDate = it }, label = "تاريخ الانتهاء", modifier = Modifier.weight(1f))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(top = 14.dp)) {
+                CompactDateTimeField(
+                    value = expiryDate,
+                    onValueChange = { expiryDate = it },
+                    label = "تاريخ الانتهاء",
+                    includeTime = false,
+                    allowClear = true,
+                    placeholder = "بدون تاريخ انتهاء",
+                    modifier = Modifier.weight(1.3f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(0.9f).padding(top = 14.dp)) {
                     Switch(checked = !isStopped, onCheckedChange = { isStopped = !it })
                     Spacer(Modifier.width(6.dp))
                     Text(if (!isStopped) "نشط" else "موقوف", style = MaterialTheme.typography.bodyMedium)
@@ -337,7 +352,7 @@ fun CategoriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
-                    vm.saveCategory(CategoryDto(editingId, no.toIntOrNull() ?: 0, name.trim(), description.ifBlank { null }))
+                    vm.saveCategory(CategoryDto(editingId, if (editingId > 0) (no.toIntOrNull() ?: 0) else 0, name.trim(), description.ifBlank { null }))
                     mode = ScreenMode.VIEW
                 }
             },
@@ -358,7 +373,13 @@ fun CategoriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة تصنيف" else "تعديل التصنيف")
-            CompactTextField(value = no, onValueChange = { no = it }, label = "رقم التصنيف", keyboardType = KeyboardType.Number)
+            CompactTextField(
+                value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                onValueChange = {},
+                readOnly = true,
+                enabled = false,
+                label = "رقم التصنيف"
+            )
             CompactTextField(value = name, onValueChange = { name = it }, label = "اسم التصنيف *")
             CompactTextField(value = description, onValueChange = { description = it }, label = "الوصف", minLines = 3)
         }
@@ -398,7 +419,7 @@ fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
-                    vm.saveUnit(UnitDto(editingId, no.toIntOrNull() ?: 0, name.trim(), description.ifBlank { null }))
+                    vm.saveUnit(UnitDto(editingId, if (editingId > 0) (no.toIntOrNull() ?: 0) else 0, name.trim(), description.ifBlank { null }))
                     mode = ScreenMode.VIEW
                 }
             },
@@ -419,7 +440,13 @@ fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة وحدة" else "تعديل الوحدة")
-            CompactTextField(value = no, onValueChange = { no = it }, label = "رقم الوحدة", keyboardType = KeyboardType.Number)
+            CompactTextField(
+                value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                onValueChange = {},
+                readOnly = true,
+                enabled = false,
+                label = "رقم الوحدة"
+            )
             CompactTextField(value = name, onValueChange = { name = it }, label = "اسم الوحدة *")
             CompactTextField(value = description, onValueChange = { description = it }, label = "الوصف", minLines = 3)
         }
@@ -432,6 +459,7 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var selectedIdx by remember { mutableIntStateOf(0) }
     var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
+    var date by remember { mutableStateOf(currentDateTimeString(includeTime = true)) }
     var note by remember { mutableStateOf("جرد مخزني دوري") }
     var actualCounts by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
 
@@ -457,6 +485,7 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
             hasSelection = selected != null,
             isPosted = mode == ScreenMode.VIEW && selected != null,
             onNew = {
+                date = currentDateTimeString(includeTime = true)
                 actualCounts = state.products.associate { it.id to it.currentQuantity.toString() }
                 mode = ScreenMode.NEW
             },
@@ -475,7 +504,7 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         reason = note
                     )
                 }
-                vm.postInventoryAdjustment(InventoryAdjustmentDto(date = "", warehouseId = warehouseId, note = note, items = items))
+                vm.postInventoryAdjustment(InventoryAdjustmentDto(date = date, warehouseId = warehouseId, note = note, items = items))
                 mode = ScreenMode.VIEW
             }) else null
         ),
@@ -508,6 +537,23 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
             }
         } else {
             SectionHeader("جلسة جرد مخزني جديدة")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(
+                    value = "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم المحضر",
+                    modifier = Modifier.weight(0.8f)
+                )
+                CompactDateTimeField(
+                    value = date,
+                    onValueChange = { date = it },
+                    label = "التاريخ والوقت",
+                    includeTime = true,
+                    modifier = Modifier.weight(1.4f)
+                )
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppDropdown(
                     label = "المستودع",

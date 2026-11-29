@@ -20,11 +20,9 @@ import com.example.ui.AccountingViewModel
 import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.PrintHelper
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
-private fun todayDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+private fun todayDate(): String = currentDateTimeString(includeTime = true)
 
 @Composable
 fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
@@ -112,7 +110,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onSave = if (items.isNotEmpty()) ({
                 vm.saveSalesInvoice(
                     SalesInvoiceDto(
-                        id = editingId, no = invoiceNo, date = date, paymentType = paymentType,
+                        id = editingId, no = if (editingId > 0) invoiceNo else 0, date = date, paymentType = paymentType,
                         customerId = customerId, warehouseId = warehouseId, currencyId = currencyId,
                         note = note.ifBlank { null }, items = items
                     )
@@ -163,16 +161,33 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إنشاء فاتورة مبيعات" else "تعديل فاتورة المبيعات #$invoiceNo")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(value = if (invoiceNo > 0) invoiceNo.toString() else "تلقائي", onValueChange = {}, readOnly = true, enabled = false, label = "رقم الفاتورة", modifier = Modifier.weight(1f))
-                CompactTextField(value = date, onValueChange = { date = it }, label = "التاريخ", modifier = Modifier.weight(1f))
+                CompactTextField(
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم الفاتورة",
+                    modifier = Modifier.weight(0.8f)
+                )
+                CompactDateTimeField(
+                    value = date,
+                    onValueChange = { date = it },
+                    label = "التاريخ والوقت",
+                    includeTime = true,
+                    modifier = Modifier.weight(1.4f)
+                )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppDropdown(
+                SearchableDropdown(
                     label = "العميل",
                     selectedText = state.customers.firstOrNull { it.id == customerId }?.name ?: "عميل نقدي",
                     options = state.customers,
                     optionLabel = { it.name },
+                    optionSubLabel = { "رقم ${it.no} • ${it.phone ?: "بدون هاتف"} • رصيد: ${fmtMoney(it.currentBalance)}" },
+                    searchMatcher = { c, q -> c.name.contains(q, true) || c.no.toString().contains(q) || (c.phone ?: "").contains(q) },
                     onSelect = { customerId = it.id },
+                    dialogTitle = "اختيار العميل",
+                    searchPlaceholder = "ابحث باسم العميل أو رقمه أو هاتفه...",
                     modifier = Modifier.weight(1.4f)
                 )
                 AppDropdown(
@@ -263,7 +278,7 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty() && refSaleId > 0) ({
-                vm.saveSalesReturn(SalesReturnDto(id = editingId, invoiceNo = invoiceNo, date = date, saleId = refSaleId, customerId = customerId, paymentType = paymentType, note = note.ifBlank { null }, items = items))
+                vm.saveSalesReturn(SalesReturnDto(id = editingId, invoiceNo = if (editingId > 0) invoiceNo else 0, date = date, saleId = refSaleId, customerId = customerId, paymentType = paymentType, note = note.ifBlank { null }, items = items))
                 mode = ScreenMode.VIEW
             }) else null,
             onPost = if (selected != null && selected.status != "posted") ({ vm.postSalesReturn(selected.id) }) else null,
@@ -304,16 +319,48 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 InvoiceTotalsCard(selected.totalAmount, 0.0, selected.taxAmount, selected.netAmount)
             }
         } else {
-            SectionHeader("بيانات مردود المبيعات")
-            AppDropdown(
+            SectionHeader(if (mode == ScreenMode.NEW) "بيانات مردود المبيعات" else "تعديل مردود المبيعات #$invoiceNo")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم المردود",
+                    modifier = Modifier.weight(0.8f)
+                )
+                CompactDateTimeField(
+                    value = date,
+                    onValueChange = { date = it },
+                    label = "التاريخ والوقت",
+                    includeTime = true,
+                    modifier = Modifier.weight(1.4f)
+                )
+            }
+            SearchableDropdown(
                 label = "الفاتورة المرجعية",
                 selectedText = state.salesInvoices.firstOrNull { it.id == refSaleId }?.let { "فاتورة #${it.no} - ${it.customerName}" } ?: "اختر الفاتورة المرجعية",
                 options = state.salesInvoices,
-                optionLabel = { "فاتورة #${it.no} - ${it.customerName} (${fmtMoney(it.netAmount)})" },
-                onSelect = { loadFromRef(it) }
+                optionLabel = { "فاتورة #${it.no} - ${it.customerName}" },
+                optionSubLabel = { "${it.date} • الصافي: ${fmtMoney(it.netAmount)} ر.س" },
+                searchMatcher = { inv, q -> inv.no.toString().contains(q) || inv.customerName.contains(q, true) },
+                onSelect = { loadFromRef(it) },
+                dialogTitle = "اختيار فاتورة المبيعات المرجعية",
+                searchPlaceholder = "ابحث برقم الفاتورة أو اسم العميل..."
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(value = date, onValueChange = { date = it }, label = "التاريخ", modifier = Modifier.weight(1f))
+                SearchableDropdown(
+                    label = "العميل",
+                    selectedText = state.customers.firstOrNull { it.id == customerId }?.name ?: "اختر العميل",
+                    options = state.customers,
+                    optionLabel = { it.name },
+                    optionSubLabel = { "رقم ${it.no} • ${it.phone ?: "بدون هاتف"}" },
+                    searchMatcher = { c, q -> c.name.contains(q, true) || c.no.toString().contains(q) || (c.phone ?: "").contains(q) },
+                    onSelect = { customerId = it.id },
+                    dialogTitle = "اختيار العميل",
+                    searchPlaceholder = "ابحث باسم العميل أو رقمه...",
+                    modifier = Modifier.weight(1.3f)
+                )
                 AppDropdown(
                     label = "طريقة التسوية",
                     selectedText = paymentLabel(paymentType),
@@ -408,7 +455,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onEdit = if (selected != null && selected.status != "posted") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty()) ({
-                vm.savePurchaseInvoice(PurchaseInvoiceDto(id = editingId, invoiceNo = invoiceNo, date = date, supplierId = supplierId, warehouseId = warehouseId, currencyId = currencyId, paymentType = paymentType, note = note.ifBlank { null }, items = items))
+                vm.savePurchaseInvoice(PurchaseInvoiceDto(id = editingId, invoiceNo = if (editingId > 0) invoiceNo else 0, date = date, supplierId = supplierId, warehouseId = warehouseId, currencyId = currencyId, paymentType = paymentType, note = note.ifBlank { null }, items = items))
                 mode = ScreenMode.VIEW
             }) else null,
             onPost = if (selected != null && selected.status != "posted") ({ vm.postPurchaseInvoice(selected.id) }) else null,
@@ -451,16 +498,33 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إنشاء فاتورة مشتريات" else "تعديل فاتورة المشتريات #$invoiceNo")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(value = if (invoiceNo > 0) invoiceNo.toString() else "تلقائي", onValueChange = {}, readOnly = true, enabled = false, label = "رقم الفاتورة", modifier = Modifier.weight(1f))
-                CompactTextField(value = date, onValueChange = { date = it }, label = "التاريخ", modifier = Modifier.weight(1f))
+                CompactTextField(
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم الفاتورة",
+                    modifier = Modifier.weight(0.8f)
+                )
+                CompactDateTimeField(
+                    value = date,
+                    onValueChange = { date = it },
+                    label = "التاريخ والوقت",
+                    includeTime = true,
+                    modifier = Modifier.weight(1.4f)
+                )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppDropdown(
+                SearchableDropdown(
                     label = "المورد",
                     selectedText = state.suppliers.firstOrNull { it.id == supplierId }?.name ?: "اختر المورد",
                     options = state.suppliers,
                     optionLabel = { it.name },
+                    optionSubLabel = { "رقم ${it.no} • ${it.phone ?: "بدون هاتف"} • مستحق: ${fmtMoney(it.currentBalance)}" },
+                    searchMatcher = { s, q -> s.name.contains(q, true) || s.no.toString().contains(q) || (s.phone ?: "").contains(q) },
                     onSelect = { supplierId = it.id },
+                    dialogTitle = "اختيار المورد",
+                    searchPlaceholder = "ابحث باسم المورد أو رقمه أو هاتفه...",
                     modifier = Modifier.weight(1.4f)
                 )
                 AppDropdown(
@@ -533,7 +597,7 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty() && refPurchaseId > 0) ({
-                vm.savePurchaseReturn(PurchaseReturnDto(id = editingId, invoiceNo = invoiceNo, date = date, purchaseId = refPurchaseId, supplierId = supplierId, paymentType = paymentType, note = note.ifBlank { null }, items = items))
+                vm.savePurchaseReturn(PurchaseReturnDto(id = editingId, invoiceNo = if (editingId > 0) invoiceNo else 0, date = date, purchaseId = refPurchaseId, supplierId = supplierId, paymentType = paymentType, note = note.ifBlank { null }, items = items))
                 mode = ScreenMode.VIEW
             }) else null,
             onPost = if (selected != null && selected.status != "posted") ({ vm.postPurchaseReturn(selected.id) }) else null,
@@ -574,14 +638,57 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 InvoiceTotalsCard(selected.totalAmount, 0.0, selected.taxAmount, selected.netAmount)
             }
         } else {
-            SectionHeader("بيانات مردود المشتريات")
-            AppDropdown(
+            SectionHeader(if (mode == ScreenMode.NEW) "بيانات مردود المشتريات" else "تعديل مردود المشتريات #$invoiceNo")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(
+                    value = if (editingId > 0 && invoiceNo > 0) invoiceNo.toString() else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم المردود",
+                    modifier = Modifier.weight(0.8f)
+                )
+                CompactDateTimeField(
+                    value = date,
+                    onValueChange = { date = it },
+                    label = "التاريخ والوقت",
+                    includeTime = true,
+                    modifier = Modifier.weight(1.4f)
+                )
+            }
+            SearchableDropdown(
                 label = "فاتورة المشتريات المرجعية",
                 selectedText = state.purchaseInvoices.firstOrNull { it.id == refPurchaseId }?.let { "فاتورة #${it.invoiceNo} - ${it.supplierName}" } ?: "اختر الفاتورة المرجعية",
                 options = state.purchaseInvoices,
-                optionLabel = { "فاتورة #${it.invoiceNo} - ${it.supplierName} (${fmtMoney(it.netAmount)})" },
-                onSelect = { loadFromRef(it) }
+                optionLabel = { "فاتورة #${it.invoiceNo} - ${it.supplierName}" },
+                optionSubLabel = { "${it.date} • الصافي: ${fmtMoney(it.netAmount)} ر.س" },
+                searchMatcher = { inv, q -> inv.invoiceNo.toString().contains(q) || inv.supplierName.contains(q, true) },
+                onSelect = { loadFromRef(it) },
+                dialogTitle = "اختيار فاتورة المشتريات المرجعية",
+                searchPlaceholder = "ابحث برقم الفاتورة أو اسم المورد..."
             )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SearchableDropdown(
+                    label = "المورد",
+                    selectedText = state.suppliers.firstOrNull { it.id == supplierId }?.name ?: "اختر المورد",
+                    options = state.suppliers,
+                    optionLabel = { it.name },
+                    optionSubLabel = { "رقم ${it.no} • ${it.phone ?: "بدون هاتف"}" },
+                    searchMatcher = { s, q -> s.name.contains(q, true) || s.no.toString().contains(q) || (s.phone ?: "").contains(q) },
+                    onSelect = { supplierId = it.id },
+                    dialogTitle = "اختيار المورد",
+                    searchPlaceholder = "ابحث باسم المورد أو رقمه...",
+                    modifier = Modifier.weight(1.3f)
+                )
+                AppDropdown(
+                    label = "طريقة التسوية",
+                    selectedText = paymentLabel(paymentType),
+                    options = listOf("cash", "credit", "transfer"),
+                    optionLabel = { paymentLabel(it) },
+                    onSelect = { paymentType = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
             InvoiceItemsEditor(items = items, products = state.products, isPurchase = true, onChange = { items = it })
             CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات", minLines = 2)
             InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount)
@@ -647,11 +754,20 @@ private fun InvoiceItemsEditor(
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    AppDropdown(
+                    SearchableDropdown(
                         label = "المنتج #${idx + 1}",
                         selectedText = row.productName.ifBlank { selectedProd?.name ?: "اختر منتج" },
                         options = products,
-                        optionLabel = { "${it.name} (${fmtMoney(it.currentQuantity)})" },
+                        optionLabel = { it.name },
+                        optionSubLabel = { p ->
+                            val u = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
+                            val price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
+                            val barcodePart = if (!p.barcode.isNullOrBlank()) " • باركود ${p.barcode}" else ""
+                            "رقم ${p.no}$barcodePart • المتوفر: ${fmtMoney(p.currentQuantity)} • السعر: ${fmtMoney(price)}"
+                        },
+                        searchMatcher = { p, q ->
+                            p.name.contains(q, true) || p.no.toString().contains(q) || (p.barcode ?: "").contains(q, true)
+                        },
                         onSelect = { p ->
                             val u = p.units.firstOrNull()
                             onChange(items.toMutableList().also {
@@ -662,6 +778,8 @@ private fun InvoiceItemsEditor(
                                 )
                             })
                         },
+                        dialogTitle = "اختيار المنتج",
+                        searchPlaceholder = "ابحث باسم المنتج أو رقمه أو الباركود...",
                         modifier = Modifier.weight(1f)
                     )
                     if (items.size > 1) {

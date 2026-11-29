@@ -97,6 +97,13 @@ private fun UsersSettingsPane(state: AccountingUiState, vm: AccountingViewModel)
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة مستخدم جديد" else "تعديل بيانات المستخدم")
+            CompactTextField(
+                value = if (mode == ScreenMode.NEW) "تلقائي" else (selected?.no?.toString() ?: "تلقائي"),
+                onValueChange = {},
+                readOnly = true,
+                enabled = false,
+                label = "رقم المستخدم"
+            )
             CompactTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل *")
             CompactTextField(value = username, onValueChange = { username = it }, label = "اسم المستخدم *")
             CompactTextField(value = email, onValueChange = { email = it }, label = "البريد الإلكتروني", keyboardType = KeyboardType.Email)
@@ -121,13 +128,14 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
     val selected = filtered.getOrNull(selectedIdx)
 
     var editingId by remember { mutableIntStateOf(0) }
+    var no by remember { mutableIntStateOf(0) }
     var code by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var symbol by remember { mutableStateOf("") }
     var rate by remember { mutableStateOf("1.0") }
 
     fun populate(c: CurrencyDto?) {
-        editingId = c?.id ?: 0; code = c?.code ?: ""; name = c?.name ?: ""; symbol = c?.symbol ?: ""; rate = c?.exchangeRate?.toString() ?: "1.0"
+        editingId = c?.id ?: 0; no = c?.no ?: 0; code = c?.code ?: ""; name = c?.name ?: ""; symbol = c?.symbol ?: ""; rate = c?.exchangeRate?.toString() ?: "1.0"
     }
 
     MasterDetailScreen(
@@ -146,7 +154,7 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (code.isNotBlank() && name.isNotBlank()) {
-                    vm.saveCurrency(CurrencyDto(editingId, 0, code.trim().uppercase(), name.trim(), symbol.ifBlank { code }, 2, rate.toDoubleOrNull() ?: 1.0, false))
+                    vm.saveCurrency(CurrencyDto(editingId, if (editingId > 0) no else 0, code.trim().uppercase(), name.trim(), symbol.ifBlank { code }, 2, rate.toDoubleOrNull() ?: 1.0, false))
                     mode = ScreenMode.VIEW
                 }
             },
@@ -178,7 +186,17 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة عملة جديدة" else "تعديل بيانات العملة")
-            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم العملة *")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(
+                    value = if (editingId > 0 && no > 0) no.toString() else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم العملة",
+                    modifier = Modifier.weight(0.9f)
+                )
+                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم العملة *", modifier = Modifier.weight(2f))
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(value = code, onValueChange = { code = it }, label = "الكود (SAR, USD)", modifier = Modifier.weight(1f))
                 CompactTextField(value = symbol, onValueChange = { symbol = it }, label = "الرمز", modifier = Modifier.weight(1f))
@@ -223,7 +241,7 @@ private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewMod
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
-                    vm.saveBranch(BranchDto(editingId, no.toIntOrNull() ?: 0, name.trim(), address.ifBlank { null }, phone.ifBlank { null }, manager.ifBlank { null }))
+                    vm.saveBranch(BranchDto(editingId, if (editingId > 0) (no.toIntOrNull() ?: 0) else 0, name.trim(), address.ifBlank { null }, phone.ifBlank { null }, manager.ifBlank { null }))
                     mode = ScreenMode.VIEW
                 }
             },
@@ -252,7 +270,17 @@ private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewMod
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة فرع جديد" else "تعديل بيانات الفرع")
-            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم الفرع *")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(
+                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم الفرع",
+                    modifier = Modifier.weight(0.9f)
+                )
+                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم الفرع *", modifier = Modifier.weight(2f))
+            }
             CompactTextField(value = address, onValueChange = { address = it }, label = "العنوان")
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CompactTextField(value = phone, onValueChange = { phone = it }, label = "الهاتف", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
@@ -296,7 +324,7 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
-                    vm.saveWarehouse(WarehouseDto(editingId, no.toIntOrNull() ?: 0, name.trim(), address.ifBlank { null }, null, branchId))
+                    vm.saveWarehouse(WarehouseDto(editingId, if (editingId > 0) (no.toIntOrNull() ?: 0) else 0, name.trim(), address.ifBlank { null }, null, branchId))
                     mode = ScreenMode.VIEW
                 }
             },
@@ -324,7 +352,17 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إضافة مستودع جديد" else "تعديل بيانات المستودع")
-            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المستودع *")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(
+                    value = if (editingId > 0 && no.isNotBlank()) no else "تلقائي",
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = "رقم المستودع",
+                    modifier = Modifier.weight(0.9f)
+                )
+                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المستودع *", modifier = Modifier.weight(2f))
+            }
             AppDropdown(
                 label = "الفرع المرتبط",
                 selectedText = state.branches.firstOrNull { it.id == branchId }?.name ?: "الفرع الرئيسي",

@@ -384,7 +384,11 @@ class AccountingEngine(private val db: AppDatabase) {
     }
 
     suspend fun saveProduct(dto: ProductDto): ProductDto {
-        val no = if (dto.no > 0) dto.no else nextSeq("product", 1001)
+        val no = if (dto.id > 0) {
+            dao.getProductById(dto.id)?.no ?: if (dto.no > 0) dto.no else nextSeq("product", 1001)
+        } else {
+            if (dto.no > 0) dto.no else nextSeq("product", 1001)
+        }
         val pid = if (dto.id > 0) {
             dao.updateProduct(
                 ProductEntity(
@@ -450,7 +454,11 @@ class AccountingEngine(private val db: AppDatabase) {
             val existing = dao.getSalesInvoiceById(dto.id)
             if (existing?.status == "posted") throw IllegalStateException("لا يمكن تعديل فاتورة مبيعات مرحلة")
         }
-        val no = if (dto.no > 0) dto.no else nextSeq("sales_invoice", 101)
+        val no = if (dto.id > 0) {
+            dao.getSalesInvoiceById(dto.id)?.no ?: if (dto.no > 0) dto.no else nextSeq("sales_invoice", 101)
+        } else {
+            if (dto.no > 0) dto.no else nextSeq("sales_invoice", 101)
+        }
         val totalAmount = dto.items.sumOf { it.quantity * it.price }
         val discountTotal = dto.items.sumOf { it.discount }
         val taxable = (totalAmount - discountTotal).coerceAtLeast(0.0)
@@ -621,7 +629,11 @@ class AccountingEngine(private val db: AppDatabase) {
     }
 
     suspend fun saveSalesReturn(dto: SalesReturnDto): SalesReturnDto {
-        val no = if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
+        val no = if (dto.id > 0) {
+            dao.getSalesReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
+        } else {
+            if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
+        }
         val totalAmount = dto.items.sumOf { (it.quantity * it.price) - it.discount }
         val taxAmount = ((totalAmount * 0.15) * 100).toLong() / 100.0
         val netAmount = ((totalAmount + taxAmount) * 100).toLong() / 100.0
@@ -763,7 +775,11 @@ class AccountingEngine(private val db: AppDatabase) {
             val existing = dao.getPurchaseInvoiceById(dto.id)
             if (existing?.status == "posted") throw IllegalStateException("لا يمكن تعديل فاتورة مشتريات مرحلة")
         }
-        val no = if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_invoice", 101)
+        val no = if (dto.id > 0) {
+            dao.getPurchaseInvoiceById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_invoice", 101)
+        } else {
+            if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_invoice", 101)
+        }
         val totalAmount = dto.items.sumOf { it.quantity * it.price }
         val discountTotal = dto.items.sumOf { it.discount }
         val taxable = (totalAmount - discountTotal).coerceAtLeast(0.0)
@@ -913,7 +929,11 @@ class AccountingEngine(private val db: AppDatabase) {
     }
 
     suspend fun savePurchaseReturn(dto: PurchaseReturnDto): PurchaseReturnDto {
-        val no = if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)
+        val no = if (dto.id > 0) {
+            dao.getPurchaseReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)
+        } else {
+            if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)
+        }
         val totalAmount = dto.items.sumOf { (it.quantity * it.price) - it.discount }
         val taxAmount = ((totalAmount * 0.15) * 100).toLong() / 100.0
         val netAmount = ((totalAmount + taxAmount) * 100).toLong() / 100.0
