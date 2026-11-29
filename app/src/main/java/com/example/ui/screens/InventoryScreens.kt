@@ -2,9 +2,9 @@ package com.example.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -32,6 +32,7 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("الكل") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
 
     val filtered = remember(state.products, search, filter) {
         state.products.filter { p ->
@@ -45,6 +46,8 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         }
     }
 
+    val selectedProduct = filtered.getOrNull(selectedIdx)
+
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -55,13 +58,9 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var isStopped by remember { mutableStateOf(false) }
     var expiryDate by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
-    var productUnits by remember {
-        mutableStateOf(
-            listOf(ProductUnitDto(unitId = state.units.firstOrNull()?.id ?: 1, unitName = state.units.firstOrNull()?.name ?: "حبة", isBaseUnit = true, factor = 1.0, salePrice = 100.0, purchasePrice = 70.0, costPrice = 70.0))
-        )
-    }
+    var productUnits by remember { mutableStateOf<List<ProductUnitDto>>(emptyList()) }
 
-    fun loadProduct(p: ProductDto?) {
+    fun populateForm(p: ProductDto?) {
         editingId = p?.id ?: 0
         no = p?.no?.toString() ?: ""
         name = p?.name ?: ""
@@ -78,11 +77,7 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
     }
 
     LaunchedEffect(filtered.size, selectedIdx) {
-        if (filtered.isNotEmpty()) {
-            val safeIdx = selectedIdx.coerceIn(0, filtered.lastIndex)
-            if (safeIdx != selectedIdx) selectedIdx = safeIdx
-            if (editingId == 0 && name.isBlank()) loadProduct(filtered[safeIdx])
-        }
+        if (filtered.isNotEmpty() && selectedIdx > filtered.lastIndex) selectedIdx = filtered.lastIndex
     }
 
     val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -98,17 +93,18 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         title = "المنتجات",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = {
-            selectedIdx = it
-            loadProduct(filtered.getOrNull(it))
-        },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
         filterOptions = listOf("الكل", "نشط", "موقوف"),
         selectedFilter = filter,
         onFilterChange = { filter = it },
         toolbar = ActionToolbarConfig(
-            onNew = { loadProduct(null) },
+            mode = mode,
+            hasSelection = selectedProduct != null,
+            onNew = { populateForm(null); mode = ScreenMode.NEW },
+            onEdit = if (selectedProduct != null) ({ populateForm(selectedProduct); mode = ScreenMode.EDIT }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
                     vm.saveProduct(
@@ -126,9 +122,10 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             units = productUnits
                         )
                     )
+                    mode = ScreenMode.VIEW
                 }
             },
-            onDelete = if (editingId > 0) ({ vm.deleteProduct(editingId); loadProduct(null) }) else null,
+            onDelete = if (selectedProduct != null) ({ vm.deleteProduct(selectedProduct.id); mode = ScreenMode.VIEW }) else null,
             onPrint = {
                 val html = PrintHelper.buildReportHtml(
                     "قائمة المنتجات والأسعار والمخزون",
@@ -146,134 +143,160 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
             val base = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(p.name, fontWeight = FontWeight.Bold)
+                    Text(p.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                     Text("رقم: ${p.no} • ${p.categoryName}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("الكمية: ${fmtMoney(p.currentQuantity)}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("الكمية: ${fmtMoney(p.currentQuantity)}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     Text("بيع: ${fmtMoney(base?.salePrice ?: 0.0)}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
     ) {
-        SectionHeader("بيانات المنتج الأساسية")
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value = no, onValueChange = { no = it }, label = { Text("رقم المنتج") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم المنتج *") }, modifier = Modifier.weight(2f), shape = RoundedCornerShape(10.dp))
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value = barcode, onValueChange = { barcode = it }, label = { Text("الباركود") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-            AppDropdown(
-                label = "التصنيف",
-                selectedText = state.categories.firstOrNull { it.id == categoryId }?.name ?: "اختر التصنيف",
-                options = state.categories,
-                optionLabel = { it.name },
-                onSelect = { categoryId = it.id },
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AppDropdown(
-                label = "المخزن / المستودع",
-                selectedText = state.warehouses.firstOrNull { it.id == warehouseId }?.name ?: "المستودع الرئيسي",
-                options = state.warehouses,
-                optionLabel = { it.name },
-                onSelect = { warehouseId = it.id },
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedTextField(
-                value = currentQty,
-                onValueChange = { currentQty = it },
-                label = { Text("الكمية الحالية") },
-                enabled = editingId == 0,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(value = expiryDate, onValueChange = { expiryDate = it }, label = { Text("تاريخ الانتهاء (YYYY-MM-DD)") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Switch(checked = !isStopped, onCheckedChange = { isStopped = !it })
-                Spacer(Modifier.width(6.dp))
-                Text(if (!isStopped) "الحالة: نشط" else "الحالة: موقوف")
-            }
-        }
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("ملاحظات") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-
-        SectionHeader("جدول الوحدات والأسعار (Product Units)") {
-            OutlinedButton(onClick = {
-                val nextUnit = state.units.firstOrNull { u -> productUnits.none { it.unitId == u.id } } ?: state.units.firstOrNull()
-                if (nextUnit != null) {
-                    productUnits = productUnits + ProductUnitDto(unitId = nextUnit.id, unitName = nextUnit.name, isBaseUnit = false, factor = 1.0, salePrice = 0.0, purchasePrice = 0.0, costPrice = 0.0)
+        if (mode == ScreenMode.VIEW) {
+            if (selectedProduct == null) {
+                EmptySelectionHint("اختر منتجاً من القائمة لعرض تفاصيله أو اضغط جديد لإضافة منتج.")
+            } else {
+                SectionHeader("تفاصيل المنتج")
+                DetailInfoCard(
+                    listOf(
+                        "رقم المنتج" to selectedProduct.no.toString(),
+                        "اسم المنتج" to selectedProduct.name,
+                        "الباركود" to (selectedProduct.barcode ?: "-"),
+                        "التصنيف" to selectedProduct.categoryName,
+                        "المستودع" to selectedProduct.warehouseName,
+                        "الكمية الحالية" to fmtMoney(selectedProduct.currentQuantity),
+                        "تاريخ الانتهاء" to (selectedProduct.expiryDate ?: "-"),
+                        "الحالة" to if (!selectedProduct.isStopped) "نشط" else "موقوف",
+                        "ملاحظات" to (selectedProduct.notes ?: "-")
+                    )
+                )
+                SectionHeader("وحدات المنتج والأسعار")
+                SubTableContainer(headers = listOf("الوحدة" to 1.2f, "المكافئ" to 0.8f, "البيع" to 1f, "الشراء" to 1f)) {
+                    selectedProduct.units.forEach { u ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(u.unitName + if (u.isBaseUnit) " (أساسية)" else "", modifier = Modifier.weight(1.2f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text(u.factor.toString(), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                            Text(fmtMoney(u.salePrice), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                            Text(fmtMoney(u.purchasePrice), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
-            }) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("إضافة وحدة")
             }
-        }
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة منتج جديد" else "تعديل بيانات المنتج")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = no, onValueChange = { no = it }, label = "الرقم", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المنتج *", modifier = Modifier.weight(2f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = barcode, onValueChange = { barcode = it }, label = "الباركود", modifier = Modifier.weight(1f))
+                AppDropdown(
+                    label = "التصنيف",
+                    selectedText = state.categories.firstOrNull { it.id == categoryId }?.name ?: "اختر التصنيف",
+                    options = state.categories,
+                    optionLabel = { it.name },
+                    onSelect = { categoryId = it.id },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppDropdown(
+                    label = "المخزن",
+                    selectedText = state.warehouses.firstOrNull { it.id == warehouseId }?.name ?: "المستودع الرئيسي",
+                    options = state.warehouses,
+                    optionLabel = { it.name },
+                    onSelect = { warehouseId = it.id },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactTextField(
+                    value = currentQty,
+                    onValueChange = { currentQty = it },
+                    label = "الكمية الحالية",
+                    enabled = editingId == 0,
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CompactTextField(value = expiryDate, onValueChange = { expiryDate = it }, label = "تاريخ الانتهاء", modifier = Modifier.weight(1f))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(top = 14.dp)) {
+                    Switch(checked = !isStopped, onCheckedChange = { isStopped = !it })
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (!isStopped) "نشط" else "موقوف", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            CompactTextField(value = notes, onValueChange = { notes = it }, label = "ملاحظات", minLines = 2)
 
-        SubTableContainer(
-            headers = listOf("الوحدة" to 1.4f, "المكافئ" to 0.9f, "البيع" to 1f, "الشراء" to 1f, "حذف" to 0.5f)
-        ) {
-            productUnits.forEachIndexed { idx, pu ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            SectionHeader("جدول الوحدات والأسعار") {
+                OutlinedButton(
+                    onClick = {
+                        val nextUnit = state.units.firstOrNull { u -> productUnits.none { it.unitId == u.id } } ?: state.units.firstOrNull()
+                        if (nextUnit != null) {
+                            productUnits = productUnits + ProductUnitDto(unitId = nextUnit.id, unitName = nextUnit.name, isBaseUnit = false, factor = 1.0, salePrice = 0.0, purchasePrice = 0.0, costPrice = 0.0)
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    AppDropdown(
-                        label = if (pu.isBaseUnit) "أساسية" else "فرعية",
-                        selectedText = state.units.firstOrNull { it.id == pu.unitId }?.name ?: pu.unitName,
-                        options = state.units,
-                        optionLabel = { it.name },
-                        onSelect = { u ->
-                            productUnits = productUnits.toMutableList().also {
-                                it[idx] = pu.copy(unitId = u.id, unitName = u.name)
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("إضافة وحدة", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            productUnits.forEachIndexed { idx, pu ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            AppDropdown(
+                                label = if (pu.isBaseUnit) "الوحدة (أساسية)" else "الوحدة (فرعية)",
+                                selectedText = state.units.firstOrNull { it.id == pu.unitId }?.name ?: pu.unitName,
+                                options = state.units,
+                                optionLabel = { it.name },
+                                onSelect = { u -> productUnits = productUnits.toMutableList().also { it[idx] = pu.copy(unitId = u.id, unitName = u.name) } },
+                                modifier = Modifier.weight(1.5f)
+                            )
+                            CompactTextField(
+                                value = pu.factor.toString(),
+                                onValueChange = { v -> productUnits = productUnits.toMutableList().also { it[idx] = pu.copy(factor = v.toDoubleOrNull() ?: 1.0) } },
+                                label = "المكافئ",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (productUnits.size > 1) {
+                                IconButton(
+                                    onClick = { productUnits = productUnits.filterIndexed { i, _ -> i != idx } },
+                                    modifier = Modifier.size(48.dp).padding(top = 10.dp)
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "حذف وحدة", tint = MaterialTheme.colorScheme.error)
+                                }
                             }
-                        },
-                        modifier = Modifier.weight(1.4f)
-                    )
-                    OutlinedTextField(
-                        value = pu.factor.toString(),
-                        onValueChange = { v ->
-                            productUnits = productUnits.toMutableList().also {
-                                it[idx] = pu.copy(factor = v.toDoubleOrNull() ?: 1.0)
-                            }
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(0.9f)
-                    )
-                    OutlinedTextField(
-                        value = pu.salePrice.toString(),
-                        onValueChange = { v ->
-                            productUnits = productUnits.toMutableList().also {
-                                it[idx] = pu.copy(salePrice = v.toDoubleOrNull() ?: 0.0)
-                            }
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = pu.purchasePrice.toString(),
-                        onValueChange = { v ->
-                            val p = v.toDoubleOrNull() ?: 0.0
-                            productUnits = productUnits.toMutableList().also {
-                                it[idx] = pu.copy(purchasePrice = p, costPrice = p)
-                            }
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = { if (productUnits.size > 1) productUnits = productUnits.filterIndexed { i, _ -> i != idx } },
-                        modifier = Modifier.weight(0.5f).size(48.dp)
-                    ) {
-                        Icon(Icons.Filled.Delete, contentDescription = "حذف وحدة", tint = MaterialTheme.colorScheme.error)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CompactTextField(
+                                value = pu.salePrice.toString(),
+                                onValueChange = { v -> productUnits = productUnits.toMutableList().also { it[idx] = pu.copy(salePrice = v.toDoubleOrNull() ?: 0.0) } },
+                                label = "سعر البيع",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactTextField(
+                                value = pu.purchasePrice.toString(),
+                                onValueChange = { v ->
+                                    val p = v.toDoubleOrNull() ?: 0.0
+                                    productUnits = productUnits.toMutableList().also { it[idx] = pu.copy(purchasePrice = p, costPrice = p) }
+                                },
+                                label = "سعر الشراء",
+                                keyboardType = KeyboardType.Decimal,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -285,47 +308,60 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
 fun CategoriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     val filtered = state.categories.filter { search.isBlank() || it.name.contains(search, true) }
+    val selected = filtered.getOrNull(selectedIdx)
 
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
 
-    fun load(c: CategoryDto?) {
-        editingId = c?.id ?: 0
-        no = c?.no?.toString() ?: ""
-        name = c?.name ?: ""
-        description = c?.description ?: ""
-    }
-
-    LaunchedEffect(filtered.size) {
-        if (filtered.isNotEmpty() && editingId == 0 && name.isBlank()) load(filtered.first())
+    fun populate(c: CategoryDto?) {
+        editingId = c?.id ?: 0; no = c?.no?.toString() ?: ""; name = c?.name ?: ""; description = c?.description ?: ""
     }
 
     MasterDetailScreen(
         title = "التصنيفات",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = { selectedIdx = it; load(filtered.getOrNull(it)) },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
+        filterOptions = listOf("الكل"),
         toolbar = ActionToolbarConfig(
-            onNew = { load(null) },
-            onSave = { if (name.isNotBlank()) vm.saveCategory(CategoryDto(editingId, no.toIntOrNull() ?: 0, name.trim(), description.ifBlank { null })) },
-            onDelete = if (editingId > 0) ({ vm.deleteCategory(editingId); load(null) }) else null
+            mode = mode,
+            hasSelection = selected != null,
+            onNew = { populate(null); mode = ScreenMode.NEW },
+            onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
+            onSave = {
+                if (name.isNotBlank()) {
+                    vm.saveCategory(CategoryDto(editingId, no.toIntOrNull() ?: 0, name.trim(), description.ifBlank { null }))
+                    mode = ScreenMode.VIEW
+                }
+            },
+            onDelete = if (selected != null) ({ vm.deleteCategory(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { c, _ ->
             Column {
-                Text("${c.no} - ${c.name}", fontWeight = FontWeight.Bold)
+                Text("${c.no} - ${c.name}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                 Text(c.description ?: "بدون وصف", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     ) {
-        SectionHeader("بيانات التصنيف")
-        OutlinedTextField(value = no, onValueChange = { no = it }, label = { Text("رقم التصنيف") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم التصنيف *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("الوصف") }, modifier = Modifier.fillMaxWidth(), minLines = 3, shape = RoundedCornerShape(10.dp))
+        if (mode == ScreenMode.VIEW) {
+            if (selected == null) EmptySelectionHint("اختر تصنيفاً من القائمة.")
+            else {
+                SectionHeader("تفاصيل التصنيف")
+                DetailInfoCard(listOf("الرقم" to selected.no.toString(), "اسم التصنيف" to selected.name, "الوصف" to (selected.description ?: "-")))
+            }
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة تصنيف" else "تعديل التصنيف")
+            CompactTextField(value = no, onValueChange = { no = it }, label = "رقم التصنيف", keyboardType = KeyboardType.Number)
+            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم التصنيف *")
+            CompactTextField(value = description, onValueChange = { description = it }, label = "الوصف", minLines = 3)
+        }
     }
 }
 
@@ -333,47 +369,60 @@ fun CategoriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
 fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     val filtered = state.units.filter { search.isBlank() || it.name.contains(search, true) }
+    val selected = filtered.getOrNull(selectedIdx)
 
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
 
-    fun load(u: UnitDto?) {
-        editingId = u?.id ?: 0
-        no = u?.no?.toString() ?: ""
-        name = u?.name ?: ""
-        description = u?.description ?: ""
-    }
-
-    LaunchedEffect(filtered.size) {
-        if (filtered.isNotEmpty() && editingId == 0 && name.isBlank()) load(filtered.first())
+    fun populate(u: UnitDto?) {
+        editingId = u?.id ?: 0; no = u?.no?.toString() ?: ""; name = u?.name ?: ""; description = u?.description ?: ""
     }
 
     MasterDetailScreen(
         title = "الوحدات",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = { selectedIdx = it; load(filtered.getOrNull(it)) },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
+        filterOptions = listOf("الكل"),
         toolbar = ActionToolbarConfig(
-            onNew = { load(null) },
-            onSave = { if (name.isNotBlank()) vm.saveUnit(UnitDto(editingId, no.toIntOrNull() ?: 0, name.trim(), description.ifBlank { null })) },
-            onDelete = if (editingId > 0) ({ vm.deleteUnit(editingId); load(null) }) else null
+            mode = mode,
+            hasSelection = selected != null,
+            onNew = { populate(null); mode = ScreenMode.NEW },
+            onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
+            onSave = {
+                if (name.isNotBlank()) {
+                    vm.saveUnit(UnitDto(editingId, no.toIntOrNull() ?: 0, name.trim(), description.ifBlank { null }))
+                    mode = ScreenMode.VIEW
+                }
+            },
+            onDelete = if (selected != null) ({ vm.deleteUnit(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { u, _ ->
             Column {
-                Text("${u.no} - ${u.name}", fontWeight = FontWeight.Bold)
+                Text("${u.no} - ${u.name}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                 Text(u.description ?: "بدون وصف", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     ) {
-        SectionHeader("بيانات الوحدة")
-        OutlinedTextField(value = no, onValueChange = { no = it }, label = { Text("رقم الوحدة") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم الوحدة *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("الوصف") }, modifier = Modifier.fillMaxWidth(), minLines = 3, shape = RoundedCornerShape(10.dp))
+        if (mode == ScreenMode.VIEW) {
+            if (selected == null) EmptySelectionHint("اختر وحدة من القائمة.")
+            else {
+                SectionHeader("تفاصيل الوحدة")
+                DetailInfoCard(listOf("الرقم" to selected.no.toString(), "اسم الوحدة" to selected.name, "الوصف" to (selected.description ?: "-")))
+            }
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة وحدة" else "تعديل الوحدة")
+            CompactTextField(value = no, onValueChange = { no = it }, label = "رقم الوحدة", keyboardType = KeyboardType.Number)
+            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم الوحدة *")
+            CompactTextField(value = description, onValueChange = { description = it }, label = "الوصف", minLines = 3)
+        }
     }
 }
 
@@ -381,30 +430,38 @@ fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
 fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
     var note by remember { mutableStateOf("جرد مخزني دوري") }
     var actualCounts by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
-    var isNewMode by remember { mutableStateOf(true) }
-
-    LaunchedEffect(state.products, warehouseId) {
-        actualCounts = state.products.associate { it.id to it.currentQuantity.toString() }
-    }
 
     val filtered = state.adjustments.filter { search.isBlank() || it.no.toString().contains(search) || (it.note ?: "").contains(search, true) }
+    val selected = filtered.getOrNull(selectedIdx)
+
+    LaunchedEffect(state.products, warehouseId) {
+        if (actualCounts.isEmpty()) {
+            actualCounts = state.products.associate { it.id to it.currentQuantity.toString() }
+        }
+    }
 
     MasterDetailScreen(
         title = "الجرد المخزني",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = { selectedIdx = it; isNewMode = false },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
+        filterOptions = listOf("الكل"),
         toolbar = ActionToolbarConfig(
+            mode = mode,
+            hasSelection = selected != null,
+            isPosted = mode == ScreenMode.VIEW && selected != null,
             onNew = {
-                isNewMode = true
                 actualCounts = state.products.associate { it.id to it.currentQuantity.toString() }
+                mode = ScreenMode.NEW
             },
-            onPost = if (isNewMode) ({
+            onCancel = { mode = ScreenMode.VIEW },
+            onSave = if (mode == ScreenMode.NEW) ({
                 val items = state.products.map { p ->
                     val actual = actualCounts[p.id]?.toDoubleOrNull() ?: p.currentQuantity
                     val baseCost = p.units.firstOrNull { it.isBaseUnit }?.costPrice ?: 0.0
@@ -418,30 +475,40 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         reason = note
                     )
                 }
-                vm.postInventoryAdjustment(
-                    InventoryAdjustmentDto(
-                        date = "",
-                        warehouseId = warehouseId,
-                        note = note,
-                        items = items
-                    )
-                )
-            }) else null,
-            isPosted = !isNewMode
+                vm.postInventoryAdjustment(InventoryAdjustmentDto(date = "", warehouseId = warehouseId, note = note, items = items))
+                mode = ScreenMode.VIEW
+            }) else null
         ),
         itemCard = { adj, _ ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
-                    Text("محضر جرد #${adj.no}", fontWeight = FontWeight.Bold)
+                    Text("محضر جرد #${adj.no}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                     Text("${adj.date} • ${adj.warehouseName}", style = MaterialTheme.typography.bodySmall)
                 }
                 StatusBadge("مرحل", true)
             }
         }
     ) {
-        if (isNewMode) {
+        if (mode == ScreenMode.VIEW) {
+            if (selected == null) {
+                EmptySelectionHint("لا توجد محاضر جرد سابقة، اضغط جديد لبدء جلسة جرد.")
+            } else {
+                SectionHeader("تفاصيل محضر الجرد #${selected.no}")
+                DetailInfoCard(listOf("التاريخ" to selected.date, "المستودع" to selected.warehouseName, "ملاحظات" to (selected.note ?: "-")))
+                SubTableContainer(headers = listOf("المنتج" to 2f, "النظام" to 0.9f, "الفعلي" to 0.9f, "الفرق" to 0.9f)) {
+                    selected.items.forEach { it ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(it.productName, modifier = Modifier.weight(2f), style = MaterialTheme.typography.bodySmall)
+                            Text(fmtMoney(it.systemQty), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                            Text(fmtMoney(it.actualQty), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                            Text(fmtMoney(it.quantityDifference), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        } else {
             SectionHeader("جلسة جرد مخزني جديدة")
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppDropdown(
                     label = "المستودع",
                     selectedText = state.warehouses.firstOrNull { it.id == warehouseId }?.name ?: "المستودع الرئيسي",
@@ -450,46 +517,30 @@ fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     onSelect = { warehouseId = it.id },
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("ملاحظات الجرد") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
+                CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات الجرد", modifier = Modifier.weight(1f))
             }
-            SubTableContainer(headers = listOf("المنتج" to 2f, "النظام" to 0.9f, "الفعلي" to 1.1f, "الفرق" to 0.9f)) {
-                state.products.forEach { p ->
-                    val actualStr = actualCounts[p.id] ?: p.currentQuantity.toString()
-                    val actual = actualStr.toDoubleOrNull() ?: p.currentQuantity
-                    val diff = actual - p.currentQuantity
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(p.name, modifier = Modifier.weight(2f), style = MaterialTheme.typography.bodyMedium)
-                        Text(fmtMoney(p.currentQuantity), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily)
-                        OutlinedTextField(
+            state.products.forEach { p ->
+                val actualStr = actualCounts[p.id] ?: p.currentQuantity.toString()
+                val actual = actualStr.toDoubleOrNull() ?: p.currentQuantity
+                val diff = actual - p.currentQuantity
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1.4f)) {
+                            Text(p.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                            Text("بالنظام: ${fmtMoney(p.currentQuantity)} | الفرق: ${if (diff > 0) "+" else ""}${fmtMoney(diff)}", style = MaterialTheme.typography.labelSmall, color = if (diff >= 0) CreditGreen else DebitCrimson)
+                        }
+                        CompactTextField(
                             value = actualStr,
                             onValueChange = { v -> actualCounts = actualCounts + (p.id to v) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1.1f)
+                            label = "الفعلي",
+                            keyboardType = KeyboardType.Decimal,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = (if (diff > 0) "+" else "") + fmtMoney(diff),
-                            modifier = Modifier.weight(0.9f),
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = if (diff >= 0) CreditGreen else DebitCrimson
-                        )
-                    }
-                }
-            }
-        } else {
-            val selected = filtered.getOrNull(selectedIdx)
-            if (selected != null) {
-                SectionHeader("تفاصيل محضر الجرد #${selected.no}")
-                Text("التاريخ: ${selected.date} | المستودع: ${selected.warehouseName}")
-                SubTableContainer(headers = listOf("المنتج" to 2f, "بالنظام" to 1f, "الفعلي" to 1f, "الفرق" to 1f)) {
-                    selected.items.forEach { it ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(it.productName, modifier = Modifier.weight(2f))
-                            Text(fmtMoney(it.systemQty), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily)
-                            Text(fmtMoney(it.actualQty), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily)
-                            Text(fmtMoney(it.quantityDifference), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily)
-                        }
                     }
                 }
             }

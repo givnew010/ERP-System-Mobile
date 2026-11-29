@@ -3,8 +3,6 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.*
@@ -30,6 +28,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("الكل") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
 
     val filtered = remember(state.customers, search, filter) {
         state.customers.filter { c ->
@@ -43,6 +42,8 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         }
     }
 
+    val selectedCustomer = filtered.getOrNull(selectedIdx)
+
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -55,7 +56,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var isActive by remember { mutableStateOf(true) }
     var currentBalance by remember { mutableDoubleStateOf(0.0) }
 
-    fun loadCustomer(c: CustomerDto?) {
+    fun populateForm(c: CustomerDto?) {
         editingId = c?.id ?: 0
         no = c?.no?.toString() ?: ""
         name = c?.name ?: ""
@@ -70,10 +71,8 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     }
 
     LaunchedEffect(filtered.size, selectedIdx) {
-        if (filtered.isNotEmpty()) {
-            val safeIdx = selectedIdx.coerceIn(0, filtered.lastIndex)
-            if (safeIdx != selectedIdx) selectedIdx = safeIdx
-            if (editingId == 0 && name.isBlank()) loadCustomer(filtered[safeIdx])
+        if (filtered.isNotEmpty() && selectedIdx > filtered.lastIndex) {
+            selectedIdx = filtered.lastIndex
         }
     }
 
@@ -90,7 +89,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         selectedIndex = selectedIdx,
         onSelectIndex = {
             selectedIdx = it
-            loadCustomer(filtered.getOrNull(it))
+            mode = ScreenMode.VIEW
         },
         searchQuery = search,
         onSearchChange = { search = it },
@@ -98,7 +97,17 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         selectedFilter = filter,
         onFilterChange = { filter = it },
         toolbar = ActionToolbarConfig(
-            onNew = { loadCustomer(null) },
+            mode = mode,
+            hasSelection = selectedCustomer != null,
+            onNew = {
+                populateForm(null)
+                mode = ScreenMode.NEW
+            },
+            onEdit = if (selectedCustomer != null) ({
+                populateForm(selectedCustomer)
+                mode = ScreenMode.EDIT
+            }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
                     vm.saveCustomer(
@@ -116,9 +125,13 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance
                         )
                     )
+                    mode = ScreenMode.VIEW
                 }
             },
-            onDelete = if (editingId > 0) ({ vm.deleteCustomer(editingId); loadCustomer(null) }) else null,
+            onDelete = if (selectedCustomer != null) ({
+                vm.deleteCustomer(selectedCustomer.id)
+                mode = ScreenMode.VIEW
+            }) else null,
             onPrint = {
                 val html = PrintHelper.buildReportHtml(
                     "قائمة العملاء وأرصدتهم",
@@ -132,98 +145,75 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         itemCard = { c, _ ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(c.name, fontWeight = FontWeight.Bold)
+                    Text(c.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                     Text("رقم: ${c.no} • ${c.phone ?: "بدون هاتف"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("${fmtMoney(c.currentBalance)} ر.س", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("${fmtMoney(c.currentBalance)} ر.س", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     StatusBadge(if (c.isActive) "نشط" else "موقوف", c.isActive)
                 }
             }
         }
     ) {
-        SectionHeader("بيانات العميل") {
-            if (editingId > 0) {
-                OutlinedButton(onClick = { filtered.firstOrNull { it.id == editingId }?.let { vm.loadCustomerStatement(it) } }) {
-                    Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("كشف حساب")
+        if (mode == ScreenMode.VIEW) {
+            if (selectedCustomer == null) {
+                EmptySelectionHint("اختر عميلاً من القائمة لعرض تفاصيله أو اضغط جديد لإضافة عميل.")
+            } else {
+                SectionHeader("تفاصيل العميل") {
+                    OutlinedButton(
+                        onClick = { vm.loadCustomerStatement(selectedCustomer) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("كشف حساب", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
+                DetailInfoCard(
+                    listOf(
+                        "رقم العميل" to selectedCustomer.no.toString(),
+                        "اسم العميل" to selectedCustomer.name,
+                        "رقم الهاتف" to (selectedCustomer.phone ?: "-"),
+                        "البريد الإلكتروني" to (selectedCustomer.email ?: "-"),
+                        "العنوان" to (selectedCustomer.address ?: "-"),
+                        "الرقم الضريبي" to (selectedCustomer.taxNumber ?: "-"),
+                        "الرصيد الافتتاحي" to "${fmtMoney(selectedCustomer.openingBalance)} ر.س",
+                        "نوع الرصيد" to if (selectedCustomer.balanceType == "debit") "مدين (عليه)" else "دائن (له)",
+                        "الرصيد الحالي" to "${fmtMoney(selectedCustomer.currentBalance)} ر.س",
+                        "الحالة" to if (selectedCustomer.isActive) "نشط" else "موقوف"
+                    )
+                )
             }
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
-                value = no,
-                onValueChange = { no = it },
-                label = { Text("رقم العميل (تلقائي)") },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("اسم العميل *") },
-                modifier = Modifier.weight(2f),
-                shape = RoundedCornerShape(10.dp)
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
-                value = phone,
-                onValueChange = { phone = it },
-                label = { Text("رقم الهاتف") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("البريد الإلكتروني") },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
-                label = { Text("العنوان") },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            OutlinedTextField(
-                value = taxNumber,
-                onValueChange = { taxNumber = it },
-                label = { Text("الرقم الضريبي") },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            )
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = openingBalance,
-                onValueChange = { openingBalance = it },
-                label = { Text("الرصيد الافتتاحي") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(10.dp)
-            )
-            AppDropdown(
-                label = "نوع الرصيد",
-                selectedText = if (balanceType == "debit") "مدين (عليه)" else "دائن (له)",
-                options = listOf("debit", "credit"),
-                optionLabel = { if (it == "debit") "مدين (عليه)" else "دائن (له)" },
-                onSelect = { balanceType = it },
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Switch(checked = isActive, onCheckedChange = { isActive = it })
-            Text(if (isActive) "الحالة: نشط" else "الحالة: موقوف")
-            Spacer(Modifier.weight(1f))
-            Text("الرصيد الحالي: ${fmtMoney(currentBalance)} ر.س", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة عميل جديد" else "تعديل بيانات العميل")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = no, onValueChange = { no = it }, label = "رقم العميل (تلقائي)", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم العميل *", modifier = Modifier.weight(2f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = phone, onValueChange = { phone = it }, label = "رقم الهاتف", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
+                CompactTextField(value = email, onValueChange = { email = it }, label = "البريد الإلكتروني", keyboardType = KeyboardType.Email, modifier = Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = address, onValueChange = { address = it }, label = "العنوان", modifier = Modifier.weight(1f))
+                CompactTextField(value = taxNumber, onValueChange = { taxNumber = it }, label = "الرقم الضريبي", modifier = Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = openingBalance, onValueChange = { openingBalance = it }, label = "الرصيد الافتتاحي", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                AppDropdown(
+                    label = "نوع الرصيد",
+                    selectedText = if (balanceType == "debit") "مدين (عليه)" else "دائن (له)",
+                    options = listOf("debit", "credit"),
+                    optionLabel = { if (it == "debit") "مدين (عليه)" else "دائن (له)" },
+                    onSelect = { balanceType = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = isActive, onCheckedChange = { isActive = it })
+                Text(if (isActive) "الحالة: نشط" else "الحالة: موقوف", style = MaterialTheme.typography.bodyMedium)
+            }
         }
     }
 }
@@ -234,6 +224,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("الكل") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
 
     val filtered = remember(state.suppliers, search, filter) {
         state.suppliers.filter { s ->
@@ -247,6 +238,8 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         }
     }
 
+    val selectedSupplier = filtered.getOrNull(selectedIdx)
+
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
@@ -257,7 +250,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var isActive by remember { mutableStateOf(true) }
     var currentBalance by remember { mutableDoubleStateOf(0.0) }
 
-    fun loadSupplier(s: SupplierDto?) {
+    fun populateForm(s: SupplierDto?) {
         editingId = s?.id ?: 0
         no = s?.no?.toString() ?: ""
         name = s?.name ?: ""
@@ -270,10 +263,8 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     }
 
     LaunchedEffect(filtered.size, selectedIdx) {
-        if (filtered.isNotEmpty()) {
-            val safeIdx = selectedIdx.coerceIn(0, filtered.lastIndex)
-            if (safeIdx != selectedIdx) selectedIdx = safeIdx
-            if (editingId == 0 && name.isBlank()) loadSupplier(filtered[safeIdx])
+        if (filtered.isNotEmpty() && selectedIdx > filtered.lastIndex) {
+            selectedIdx = filtered.lastIndex
         }
     }
 
@@ -290,7 +281,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         selectedIndex = selectedIdx,
         onSelectIndex = {
             selectedIdx = it
-            loadSupplier(filtered.getOrNull(it))
+            mode = ScreenMode.VIEW
         },
         searchQuery = search,
         onSearchChange = { search = it },
@@ -298,7 +289,11 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         selectedFilter = filter,
         onFilterChange = { filter = it },
         toolbar = ActionToolbarConfig(
-            onNew = { loadSupplier(null) },
+            mode = mode,
+            hasSelection = selectedSupplier != null,
+            onNew = { populateForm(null); mode = ScreenMode.NEW },
+            onEdit = if (selectedSupplier != null) ({ populateForm(selectedSupplier); mode = ScreenMode.EDIT }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
                     vm.saveSupplier(
@@ -314,9 +309,10 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance
                         )
                     )
+                    mode = ScreenMode.VIEW
                 }
             },
-            onDelete = if (editingId > 0) ({ vm.deleteSupplier(editingId); loadSupplier(null) }) else null,
+            onDelete = if (selectedSupplier != null) ({ vm.deleteSupplier(selectedSupplier.id); mode = ScreenMode.VIEW }) else null,
             onPrint = {
                 val html = PrintHelper.buildReportHtml(
                     "قائمة الموردين وأرصدتهم",
@@ -330,49 +326,69 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         itemCard = { s, _ ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(s.name, fontWeight = FontWeight.Bold)
+                    Text(s.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                     Text("رقم: ${s.no} • ${s.phone ?: "بدون هاتف"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("${fmtMoney(s.currentBalance)} ر.س", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Text("${fmtMoney(s.currentBalance)} ر.س", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     StatusBadge(if (s.isActive) "نشط" else "موقوف", s.isActive)
                 }
             }
         }
     ) {
-        SectionHeader("بيانات المورد") {
-            if (editingId > 0) {
-                OutlinedButton(onClick = { filtered.firstOrNull { it.id == editingId }?.let { vm.loadSupplierStatement(it) } }) {
-                    Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("كشف حساب")
+        if (mode == ScreenMode.VIEW) {
+            if (selectedSupplier == null) {
+                EmptySelectionHint("اختر مورداً من القائمة لعرض تفاصيله أو اضغط جديد لإضافة مورد.")
+            } else {
+                SectionHeader("تفاصيل المورد") {
+                    OutlinedButton(
+                        onClick = { vm.loadSupplierStatement(selectedSupplier) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("كشف حساب", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
+                DetailInfoCard(
+                    listOf(
+                        "رقم المورد" to selectedSupplier.no.toString(),
+                        "اسم المورد" to selectedSupplier.name,
+                        "الهاتف" to (selectedSupplier.phone ?: "-"),
+                        "العنوان" to (selectedSupplier.address ?: "-"),
+                        "الرصيد الافتتاحي" to "${fmtMoney(selectedSupplier.openingBalance)} ر.س",
+                        "نوع الرصيد" to if (selectedSupplier.balanceType == "credit") "دائن (له)" else "مدين (عليه)",
+                        "الرصيد الحالي" to "${fmtMoney(selectedSupplier.currentBalance)} ر.س",
+                        "الحالة" to if (selectedSupplier.isActive) "نشط" else "موقوف"
+                    )
+                )
             }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value = no, onValueChange = { no = it }, label = { Text("رقم المورد") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم المورد *") }, modifier = Modifier.weight(2f), shape = RoundedCornerShape(10.dp))
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("الهاتف") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-            OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("العنوان") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value = openingBalance, onValueChange = { openingBalance = it }, label = { Text("الرصيد الافتتاحي") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-            AppDropdown(
-                label = "نوع الرصيد",
-                selectedText = if (balanceType == "credit") "دائن (له)" else "مدين (عليه)",
-                options = listOf("credit", "debit"),
-                optionLabel = { if (it == "credit") "دائن (له)" else "مدين (عليه)" },
-                onSelect = { balanceType = it },
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Switch(checked = isActive, onCheckedChange = { isActive = it })
-            Text(if (isActive) "الحالة: نشط" else "الحالة: موقوف")
-            Spacer(Modifier.weight(1f))
-            Text("الرصيد الحالي: ${fmtMoney(currentBalance)} ر.س", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة مورد جديد" else "تعديل بيانات المورد")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = no, onValueChange = { no = it }, label = "رقم المورد", keyboardType = KeyboardType.Number, modifier = Modifier.weight(1f))
+                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المورد *", modifier = Modifier.weight(2f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = phone, onValueChange = { phone = it }, label = "الهاتف", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
+                CompactTextField(value = address, onValueChange = { address = it }, label = "العنوان", modifier = Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = openingBalance, onValueChange = { openingBalance = it }, label = "الرصيد الافتتاحي", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
+                AppDropdown(
+                    label = "نوع الرصيد",
+                    selectedText = if (balanceType == "credit") "دائن (له)" else "مدين (عليه)",
+                    options = listOf("credit", "debit"),
+                    optionLabel = { if (it == "credit") "دائن (له)" else "مدين (عليه)" },
+                    onSelect = { balanceType = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = isActive, onCheckedChange = { isActive = it })
+                Text(if (isActive) "الحالة: نشط" else "الحالة: موقوف", style = MaterialTheme.typography.bodyMedium)
+            }
         }
     }
 }

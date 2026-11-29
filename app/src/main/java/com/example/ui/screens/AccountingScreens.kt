@@ -2,9 +2,11 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.AccountingUiState
+import com.example.ui.components.CompactTextField
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.fmtMoney
@@ -35,17 +38,18 @@ fun ChartOfAccountsScreen(state: AccountingUiState) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionHeader("الشجرة المحاسبية (دليل الحسابات)")
-        OutlinedTextField(
+        CompactTextField(
             value = search,
             onValueChange = { search = it },
-            label = { Text("بحث برمز الحساب أو اسمه...") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp)
+            label = "بحث برمز الحساب أو اسمه...",
+            modifier = Modifier.fillMaxWidth()
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             types.forEach { t ->
                 FilterChip(
                     selected = selectedType == t,
@@ -103,7 +107,7 @@ fun ChartOfAccountsScreen(state: AccountingUiState) {
 @Composable
 fun JournalEntriesScreen(state: AccountingUiState) {
     var tab by remember { mutableIntStateOf(0) }
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("قيود اليومية (${state.journalEntries.size})") })
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("حركة المخزون (${state.stockMovements.size})") })

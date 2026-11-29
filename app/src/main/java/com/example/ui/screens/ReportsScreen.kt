@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.AccountingUiState
 import com.example.ui.AppSection
 import com.example.ui.components.AppDropdown
+import com.example.ui.components.CompactTextField
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.fmtMoney
 import com.example.ui.theme.CreditGreen
@@ -31,7 +32,7 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
     var selectedCategory by remember { mutableStateOf("الكل") }
     var selectedCustomerId by remember { mutableStateOf<Int?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         when (activeSection) {
             AppSection.REPORTS_SALES -> {
                 val filtered = state.salesInvoices.filter { inv ->
@@ -49,8 +50,17 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                         PrintHelper.printHtml(context, "تقرير_المبيعات", html)
                     }
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = search, onValueChange = { search = it }, label = { Text("بحث برقم الفاتورة أو العميل") }, modifier = Modifier.weight(1f), singleLine = true)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    CompactTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        label = "بحث برقم الفاتورة أو العميل",
+                        modifier = Modifier.weight(1f)
+                    )
                     AppDropdown(
                         label = "تصفية بالعميل",
                         selectedText = state.customers.firstOrNull { it.id == selectedCustomerId }?.name ?: "جميع العملاء",
@@ -92,8 +102,17 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                         PrintHelper.printHtml(context, "تقرير_المنتجات", html)
                     }
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = search, onValueChange = { search = it }, label = { Text("بحث باسم المنتج") }, modifier = Modifier.weight(1f), singleLine = true)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    CompactTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        label = "بحث باسم المنتج",
+                        modifier = Modifier.weight(1f)
+                    )
                     AppDropdown(
                         label = "التصنيف",
                         selectedText = selectedCategory,
@@ -202,11 +221,21 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                                 color = MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                             ) {
-                                Row(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${acc.code} - ${acc.name}", modifier = Modifier.weight(1.5f), fontWeight = FontWeight.SemiBold)
-                                    Text("مدين: ${fmtMoney(acc.debitTotal)}", modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily)
-                                    Text("دائن: ${fmtMoney(acc.creditTotal)}", modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily)
-                                    Text("رصيد: ${fmtMoney(acc.balance)}", modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold)
+                                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("${acc.code} - ${acc.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                        Text(
+                                            "رصيد: ${fmtMoney(acc.balance)}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text("مدين: ${fmtMoney(acc.debitTotal)}", style = MaterialTheme.typography.bodySmall, color = DebitCrimson, fontFamily = JetBrainsMonoFontFamily)
+                                        Text("دائن: ${fmtMoney(acc.creditTotal)}", style = MaterialTheme.typography.bodySmall, color = CreditGreen, fontFamily = JetBrainsMonoFontFamily)
+                                    }
                                 }
                             }
                         }

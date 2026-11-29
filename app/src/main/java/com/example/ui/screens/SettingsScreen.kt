@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,58 +35,80 @@ fun SettingsScreen(state: AccountingUiState, vm: AccountingViewModel, activeSect
 private fun UsersSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     val filtered = state.users.filter { search.isBlank() || it.name.contains(search, true) || it.username.contains(search, true) }
+    val selected = filtered.getOrNull(selectedIdx)
 
     var username by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var role by remember { mutableStateOf("محاسب") }
-    var selectedId by remember { mutableIntStateOf(0) }
 
     MasterDetailScreen(
         title = "المستخدمين",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = {
-            selectedIdx = it
-            filtered.getOrNull(it)?.let { u ->
-                selectedId = u.id; username = u.username; name = u.name; email = u.email; role = u.role; password = ""
-            }
-        },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
+        filterOptions = listOf("الكل"),
         toolbar = ActionToolbarConfig(
-            onNew = { selectedId = 0; username = ""; name = ""; email = ""; password = ""; role = "محاسب" },
+            mode = mode,
+            hasSelection = selected != null,
+            onNew = { username = ""; name = ""; email = ""; password = ""; role = "محاسب"; mode = ScreenMode.NEW },
+            onEdit = if (selected != null) ({
+                username = selected.username; name = selected.name; email = selected.email; role = selected.role; password = ""
+                mode = ScreenMode.EDIT
+            }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (username.isNotBlank() && name.isNotBlank() && password.isNotBlank()) {
                     vm.createUser(UserCreateRequest(username.trim(), name.trim(), email.ifBlank { "${username.trim()}@almizan.sa" }, password, role))
+                    mode = ScreenMode.VIEW
                 }
             },
-            onDelete = if (selectedId > 1) ({ vm.deleteUser(selectedId); selectedId = 0 }) else null
+            onDelete = if (selected != null && selected.id > 1) ({ vm.deleteUser(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { u, _ ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
-                    Text(u.name, fontWeight = FontWeight.Bold)
+                    Text(u.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                     Text("@${u.username} • ${u.role}", style = MaterialTheme.typography.bodySmall)
                 }
                 StatusBadge(if (u.isActive) "نشط" else "موقوف", u.isActive)
             }
         }
     ) {
-        SectionHeader("بيانات المستخدم والصلاحية")
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("الاسم الكامل *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("اسم المستخدم *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("البريد الإلكتروني") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = password, onValueChange = { password = it }, label = { Text("كلمة المرور *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        AppDropdown(
-            label = "الدور الوظيفي",
-            selectedText = role,
-            options = listOf("مدير النظام", "محاسب أول", "محاسب", "أمين مستودع", "بائع"),
-            optionLabel = { it },
-            onSelect = { role = it }
-        )
+        if (mode == ScreenMode.VIEW) {
+            if (selected == null) EmptySelectionHint("اختر مستخدماً لعرض بياناته.")
+            else {
+                SectionHeader("تفاصيل المستخدم")
+                DetailInfoCard(
+                    listOf(
+                        "الرقم" to selected.no.toString(),
+                        "الاسم الكامل" to selected.name,
+                        "اسم المستخدم" to selected.username,
+                        "البريد الإلكتروني" to selected.email,
+                        "الدور الوظيفي" to selected.role,
+                        "الحالة" to if (selected.isActive) "نشط" else "موقوف"
+                    )
+                )
+            }
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة مستخدم جديد" else "تعديل بيانات المستخدم")
+            CompactTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل *")
+            CompactTextField(value = username, onValueChange = { username = it }, label = "اسم المستخدم *")
+            CompactTextField(value = email, onValueChange = { email = it }, label = "البريد الإلكتروني", keyboardType = KeyboardType.Email)
+            CompactTextField(value = password, onValueChange = { password = it }, label = "كلمة المرور *", keyboardType = KeyboardType.Password)
+            AppDropdown(
+                label = "الدور الوظيفي",
+                selectedText = role,
+                options = listOf("مدير النظام", "محاسب أول", "محاسب", "أمين مستودع", "بائع"),
+                optionLabel = { it },
+                onSelect = { role = it }
+            )
+        }
     }
 }
 
@@ -95,7 +116,9 @@ private fun UsersSettingsPane(state: AccountingUiState, vm: AccountingViewModel)
 private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     val filtered = state.currencies.filter { search.isBlank() || it.name.contains(search, true) || it.code.contains(search, true) }
+    val selected = filtered.getOrNull(selectedIdx)
 
     var editingId by remember { mutableIntStateOf(0) }
     var code by remember { mutableStateOf("") }
@@ -103,44 +126,65 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
     var symbol by remember { mutableStateOf("") }
     var rate by remember { mutableStateOf("1.0") }
 
-    fun load(c: CurrencyDto?) {
+    fun populate(c: CurrencyDto?) {
         editingId = c?.id ?: 0; code = c?.code ?: ""; name = c?.name ?: ""; symbol = c?.symbol ?: ""; rate = c?.exchangeRate?.toString() ?: "1.0"
     }
-    LaunchedEffect(filtered.size) { if (filtered.isNotEmpty() && editingId == 0 && name.isBlank()) load(filtered.first()) }
 
     MasterDetailScreen(
         title = "العملات",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = { selectedIdx = it; load(filtered.getOrNull(it)) },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
+        filterOptions = listOf("الكل"),
         toolbar = ActionToolbarConfig(
-            onNew = { load(null) },
+            mode = mode,
+            hasSelection = selected != null,
+            onNew = { populate(null); mode = ScreenMode.NEW },
+            onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (code.isNotBlank() && name.isNotBlank()) {
                     vm.saveCurrency(CurrencyDto(editingId, 0, code.trim().uppercase(), name.trim(), symbol.ifBlank { code }, 2, rate.toDoubleOrNull() ?: 1.0, false))
+                    mode = ScreenMode.VIEW
                 }
             },
-            onDelete = if (editingId > 1) ({ vm.deleteCurrency(editingId); load(null) }) else null
+            onDelete = if (selected != null && selected.id > 1) ({ vm.deleteCurrency(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { c, _ ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
-                    Text("${c.name} (${c.code})", fontWeight = FontWeight.Bold)
+                    Text("${c.name} (${c.code})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                     Text("الرمز: ${c.symbol} • سعر التحويل: ${c.exchangeRate}", style = MaterialTheme.typography.bodySmall)
                 }
                 if (c.isDefault) StatusBadge("افتراضية", true)
             }
         }
     ) {
-        SectionHeader("بيانات العملة")
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم العملة *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("الكود (SAR, USD)") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
-            OutlinedTextField(value = symbol, onValueChange = { symbol = it }, label = { Text("الرمز") }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(10.dp))
+        if (mode == ScreenMode.VIEW) {
+            if (selected == null) EmptySelectionHint("اختر عملة لعرض تفاصيلها.")
+            else {
+                SectionHeader("تفاصيل العملة")
+                DetailInfoCard(
+                    listOf(
+                        "اسم العملة" to selected.name,
+                        "الكود" to selected.code,
+                        "الرمز" to selected.symbol,
+                        "سعر التحويل" to selected.exchangeRate.toString(),
+                        "افتراضية" to if (selected.isDefault) "نعم" else "لا"
+                    )
+                )
+            }
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة عملة جديدة" else "تعديل بيانات العملة")
+            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم العملة *")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = code, onValueChange = { code = it }, label = "الكود (SAR, USD)", modifier = Modifier.weight(1f))
+                CompactTextField(value = symbol, onValueChange = { symbol = it }, label = "الرمز", modifier = Modifier.weight(1f))
+            }
+            CompactTextField(value = rate, onValueChange = { rate = it }, label = "سعر التحويل", keyboardType = KeyboardType.Decimal)
         }
-        OutlinedTextField(value = rate, onValueChange = { rate = it }, label = { Text("سعر التحويل") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
     }
 }
 
@@ -148,7 +192,9 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
 private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     val filtered = state.branches.filter { search.isBlank() || it.name.contains(search, true) }
+    val selected = filtered.getOrNull(selectedIdx)
 
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
@@ -157,35 +203,62 @@ private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewMod
     var phone by remember { mutableStateOf("") }
     var manager by remember { mutableStateOf("") }
 
-    fun load(b: BranchDto?) {
+    fun populate(b: BranchDto?) {
         editingId = b?.id ?: 0; no = b?.no?.toString() ?: ""; name = b?.name ?: ""; address = b?.address ?: ""; phone = b?.phone ?: ""; manager = b?.managerName ?: ""
     }
-    LaunchedEffect(filtered.size) { if (filtered.isNotEmpty() && editingId == 0 && name.isBlank()) load(filtered.first()) }
 
     MasterDetailScreen(
         title = "الفروع",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = { selectedIdx = it; load(filtered.getOrNull(it)) },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
+        filterOptions = listOf("الكل"),
         toolbar = ActionToolbarConfig(
-            onNew = { load(null) },
-            onSave = { if (name.isNotBlank()) vm.saveBranch(BranchDto(editingId, no.toIntOrNull() ?: 0, name.trim(), address.ifBlank { null }, phone.ifBlank { null }, manager.ifBlank { null })) },
-            onDelete = if (editingId > 1) ({ vm.deleteBranch(editingId); load(null) }) else null
+            mode = mode,
+            hasSelection = selected != null,
+            onNew = { populate(null); mode = ScreenMode.NEW },
+            onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
+            onSave = {
+                if (name.isNotBlank()) {
+                    vm.saveBranch(BranchDto(editingId, no.toIntOrNull() ?: 0, name.trim(), address.ifBlank { null }, phone.ifBlank { null }, manager.ifBlank { null }))
+                    mode = ScreenMode.VIEW
+                }
+            },
+            onDelete = if (selected != null && selected.id > 1) ({ vm.deleteBranch(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { b, _ ->
             Column {
-                Text("${b.no} - ${b.name}", fontWeight = FontWeight.Bold)
+                Text("${b.no} - ${b.name}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                 Text("${b.address ?: "-"} • ${b.managerName ?: "-"}", style = MaterialTheme.typography.bodySmall)
             }
         }
     ) {
-        SectionHeader("بيانات الفرع")
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم الفرع *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("العنوان") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("الهاتف") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        OutlinedTextField(value = manager, onValueChange = { manager = it }, label = { Text("مدير الفرع") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+        if (mode == ScreenMode.VIEW) {
+            if (selected == null) EmptySelectionHint("اختر فرعاً لعرض تفاصيله.")
+            else {
+                SectionHeader("تفاصيل الفرع")
+                DetailInfoCard(
+                    listOf(
+                        "رقم الفرع" to selected.no.toString(),
+                        "اسم الفرع" to selected.name,
+                        "العنوان" to (selected.address ?: "-"),
+                        "الهاتف" to (selected.phone ?: "-"),
+                        "مدير الفرع" to (selected.managerName ?: "-")
+                    )
+                )
+            }
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة فرع جديد" else "تعديل بيانات الفرع")
+            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم الفرع *")
+            CompactTextField(value = address, onValueChange = { address = it }, label = "العنوان")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = phone, onValueChange = { phone = it }, label = "الهاتف", keyboardType = KeyboardType.Phone, modifier = Modifier.weight(1f))
+                CompactTextField(value = manager, onValueChange = { manager = it }, label = "مدير الفرع", modifier = Modifier.weight(1f))
+            }
+        }
     }
 }
 
@@ -193,7 +266,9 @@ private fun BranchesSettingsPane(state: AccountingUiState, vm: AccountingViewMod
 private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
     val filtered = state.warehouses.filter { search.isBlank() || it.name.contains(search, true) }
+    val selected = filtered.getOrNull(selectedIdx)
 
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
@@ -201,40 +276,64 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
     var address by remember { mutableStateOf("") }
     var branchId by remember { mutableIntStateOf(state.branches.firstOrNull()?.id ?: 1) }
 
-    fun load(w: WarehouseDto?) {
+    fun populate(w: WarehouseDto?) {
         editingId = w?.id ?: 0; no = w?.no?.toString() ?: ""; name = w?.name ?: ""; address = w?.address ?: ""; branchId = w?.branchId ?: (state.branches.firstOrNull()?.id ?: 1)
     }
-    LaunchedEffect(filtered.size) { if (filtered.isNotEmpty() && editingId == 0 && name.isBlank()) load(filtered.first()) }
 
     MasterDetailScreen(
         title = "المستودعات",
         items = filtered,
         selectedIndex = selectedIdx,
-        onSelectIndex = { selectedIdx = it; load(filtered.getOrNull(it)) },
+        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
         searchQuery = search,
         onSearchChange = { search = it },
+        filterOptions = listOf("الكل"),
         toolbar = ActionToolbarConfig(
-            onNew = { load(null) },
-            onSave = { if (name.isNotBlank()) vm.saveWarehouse(WarehouseDto(editingId, no.toIntOrNull() ?: 0, name.trim(), address.ifBlank { null }, null, branchId)) },
-            onDelete = if (editingId > 1) ({ vm.deleteWarehouse(editingId); load(null) }) else null
+            mode = mode,
+            hasSelection = selected != null,
+            onNew = { populate(null); mode = ScreenMode.NEW },
+            onEdit = if (selected != null) ({ populate(selected); mode = ScreenMode.EDIT }) else null,
+            onCancel = { mode = ScreenMode.VIEW },
+            onSave = {
+                if (name.isNotBlank()) {
+                    vm.saveWarehouse(WarehouseDto(editingId, no.toIntOrNull() ?: 0, name.trim(), address.ifBlank { null }, null, branchId))
+                    mode = ScreenMode.VIEW
+                }
+            },
+            onDelete = if (selected != null && selected.id > 1) ({ vm.deleteWarehouse(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { w, _ ->
             Column {
-                Text("${w.no} - ${w.name}", fontWeight = FontWeight.Bold)
+                Text("${w.no} - ${w.name}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                 Text("الفرع: ${w.branchName ?: "الرئيسي"}", style = MaterialTheme.typography.bodySmall)
             }
         }
     ) {
-        SectionHeader("بيانات المستودع")
-        OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("اسم المستودع *") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
-        AppDropdown(
-            label = "الفرع المرتبط",
-            selectedText = state.branches.firstOrNull { it.id == branchId }?.name ?: "الفرع الرئيسي",
-            options = state.branches,
-            optionLabel = { it.name },
-            onSelect = { branchId = it.id }
-        )
-        OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("الموقع / العنوان") }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp))
+        if (mode == ScreenMode.VIEW) {
+            if (selected == null) EmptySelectionHint("اختر مستودعاً لعرض تفاصيله.")
+            else {
+                SectionHeader("تفاصيل المستودع")
+                DetailInfoCard(
+                    listOf(
+                        "رقم المستودع" to selected.no.toString(),
+                        "اسم المستودع" to selected.name,
+                        "الفرع المرتبط" to (selected.branchName ?: "الرئيسي"),
+                        "الموقع" to (selected.address ?: "-")
+                    )
+                )
+            }
+        } else {
+            SectionHeader(if (mode == ScreenMode.NEW) "إضافة مستودع جديد" else "تعديل بيانات المستودع")
+            CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المستودع *")
+            AppDropdown(
+                label = "الفرع المرتبط",
+                selectedText = state.branches.firstOrNull { it.id == branchId }?.name ?: "الفرع الرئيسي",
+                options = state.branches,
+                optionLabel = { it.name },
+                onSelect = { branchId = it.id }
+            )
+            CompactTextField(value = address, onValueChange = { address = it }, label = "الموقع / العنوان")
+        }
     }
 }
 
@@ -248,7 +347,7 @@ private fun ServerSettingsPane(vm: AccountingViewModel) {
     var selectedMode by remember(apiMode) { mutableStateOf(apiMode) }
     var urlInput by remember(customUrl) { mutableStateOf(customUrl) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionHeader("إعدادات خادم الـ Backend API")
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -256,33 +355,31 @@ private fun ServerSettingsPane(vm: AccountingViewModel) {
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("خادم الـ REST API المدمج", fontWeight = FontWeight.Bold)
-                    StatusBadge(if (serverRunning) "يعمل (${vm.localServerUrl})" else "متوقف", serverRunning)
+                    Text("خادم الـ REST API المدمج", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                    StatusBadge(if (serverRunning) "متصل" else "متوقف", serverRunning)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = selectedMode == "local",
                         onClick = { selectedMode = "local" },
-                        label = { Text("الخادم المحلي المدمج (SQLite)") }
+                        label = { Text("الخادم المحلي", style = MaterialTheme.typography.labelMedium) }
                     )
                     FilterChip(
                         selected = selectedMode == "external",
                         onClick = { selectedMode = "external" },
-                        label = { Text("خادم خارجي (Node/Prisma)") }
+                        label = { Text("خادم خارجي", style = MaterialTheme.typography.labelMedium) }
                     )
                 }
                 if (selectedMode == "external") {
-                    OutlinedTextField(
+                    CompactTextField(
                         value = urlInput,
                         onValueChange = { urlInput = it },
-                        label = { Text("رابط الـ Backend API") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        label = "رابط الـ Backend API"
                     )
                 }
-                Button(onClick = { vm.updateApiConfig(selectedMode, urlInput) }) {
+                Button(onClick = { vm.updateApiConfig(selectedMode, urlInput) }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                     Text("حفظ وتطبيق الاتصال")
                 }
             }
@@ -299,7 +396,7 @@ private fun ServerSettingsPane(vm: AccountingViewModel) {
                 ) {
                     Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${log.method} ${log.path}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold)
+                            Text("${log.method} ${log.path}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
                             Text("${log.timestamp} • ${log.durationMs}ms", style = MaterialTheme.typography.bodySmall)
                         }
                         Text(
