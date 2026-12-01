@@ -48,7 +48,8 @@ enum class AppSection(
     SETTINGS_CURRENCIES("settings_currencies", "العملات", "الإعدادات", Icons.Filled.CurrencyExchange),
     SETTINGS_BRANCHES("settings_branches", "الفروع", "الإعدادات", Icons.Filled.Store),
     SETTINGS_WAREHOUSES("settings_warehouses", "المستودعات", "الإعدادات", Icons.Filled.Warehouse),
-    SETTINGS_GENERAL("settings_general", "الإعدادات العامة", "الإعدادات", Icons.Filled.Settings)
+    SETTINGS_GENERAL("settings_general", "الإعدادات العامة", "الإعدادات", Icons.Filled.Settings),
+    SETTINGS_BACKUP("settings_backup", "النسخ الاحتياطي واستعادة البيانات", "الإعدادات", Icons.Filled.Backup)
 }
 
 fun AppSection.supportedActions(): List<PermissionAction> = when (this) {
@@ -74,7 +75,8 @@ fun AppSection.supportedActions(): List<PermissionAction> = when (this) {
     AppSection.REPORTS_SUPPLIERS,
     AppSection.REPORTS_CUSTOMERS,
     AppSection.REPORTS_FINANCIAL -> listOf(PermissionAction.VIEW, PermissionAction.PRINT)
-    AppSection.SETTINGS_GENERAL -> listOf(PermissionAction.VIEW, PermissionAction.EDIT)
+    AppSection.SETTINGS_GENERAL,
+    AppSection.SETTINGS_BACKUP -> listOf(PermissionAction.VIEW, PermissionAction.EDIT)
 }
 
 fun defaultAllPermissions(): List<SectionPermissionDto> = AppSection.entries.map {
@@ -102,7 +104,7 @@ fun defaultNonePermissions(): List<SectionPermissionDto> = AppSection.entries.ma
 }
 
 fun defaultAccountantPermissions(): List<SectionPermissionDto> = AppSection.entries.map { sec ->
-    val restricted = sec == AppSection.SETTINGS_USERS || sec == AppSection.SETTINGS_GENERAL
+    val restricted = sec == AppSection.SETTINGS_USERS || sec == AppSection.SETTINGS_GENERAL || sec == AppSection.SETTINGS_BACKUP
     SectionPermissionDto(
         sectionRoute = sec.route,
         canView = !restricted,
@@ -126,16 +128,21 @@ fun UserDto.permissionFor(section: AppSection): SectionPermissionDto {
             canPrint = true
         )
     }
-    return permissions.firstOrNull { it.sectionRoute == section.route }
-        ?: SectionPermissionDto(
-            sectionRoute = section.route,
-            canView = false,
-            canAdd = false,
-            canEdit = false,
-            canDelete = false,
-            canPost = false,
-            canPrint = false
-        )
+    val exact = permissions.firstOrNull { it.sectionRoute == section.route }
+    if (exact != null) return exact
+    if (section == AppSection.SETTINGS_BACKUP) {
+        val general = permissions.firstOrNull { it.sectionRoute == AppSection.SETTINGS_GENERAL.route }
+        if (general != null) return general.copy(sectionRoute = section.route)
+    }
+    return SectionPermissionDto(
+        sectionRoute = section.route,
+        canView = false,
+        canAdd = false,
+        canEdit = false,
+        canDelete = false,
+        canPost = false,
+        canPrint = false
+    )
 }
 
 fun UserDto.hasPermission(section: AppSection, action: PermissionAction): Boolean {

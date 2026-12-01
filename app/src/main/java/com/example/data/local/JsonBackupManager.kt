@@ -1,0 +1,808 @@
+package com.example.data.local
+
+import android.content.Context
+import android.net.Uri
+import androidx.room.withTransaction
+import com.example.BuildConfig
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+class JsonBackupManager(
+    private val context: Context,
+    private val sqliteBackupManager: SqliteBackupManager
+) {
+    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val envelopeAdapter = moshi.adapter(JsonBackupEnvelope::class.java).indent("  ")
+    private val tablesAdapter = moshi.adapter(JsonBackupTables::class.java)
+    private val legacyAdapter = moshi.adapter(FullBackupPayload::class.java)
+
+    companion object {
+        private const val MAX_JSON_FILE_BYTES = 64L * 1024L * 1024L
+        const val SUPPORTED_FORMAT_VERSION = 1
+        const val EXPECTED_APPLICATION = "ERP-System-Mobile"
+    }
+
+    fun generateBackupFileName(now: Date = Date()): String {
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HHmmss", Locale.US).format(now)
+        return "almizan_json_backup_$stamp.json"
+    }
+
+    private fun nowIsoUtcString(): String {
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("UTC")
+        return fmt.format(Date())
+    }
+
+    private fun nowDisplayString(): String =
+        SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+
+    private fun sha256OfString(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(text.toByteArray(StandardCharsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun exportToUri(
+        destinationUri: Uri,
+        currentSettings: AppGeneralSettings,
+        suggestedFileName: String = generateBackupFileName(),
+        onProgress: (String) -> Unit = {},
+        faultHook: (String) -> Unit = {}
+    ): JsonBackupResult = withContext(Dispatchers.IO) {
+        onProgress("جارٍ قراءة جميع الجداول (27 جدولاً) من قاعدة البيانات...")
+        val db = AppDatabase.getInstance(context)
+        val dao = db.dao()
+        val displayCreatedAt = nowDisplayString()
+        val isoCreatedAt = nowIsoUtcString()
+
+        val tables = db.withTransaction {
+            JsonBackupTables(
+                branches = dao.getBranches(),
+                warehouses = dao.getWarehouses(),
+                categories = dao.getCategories(),
+                units = dao.getUnits(),
+                currencies = dao.getCurrencies(),
+                users = dao.getUsers(),
+                products = dao.getProducts(),
+                product_stock = dao.getAllProductStocks(),
+                product_units = dao.getAllProductUnits(),
+                customers = dao.getCustomers(),
+                suppliers = dao.getSuppliers(),
+                invoice_sales = dao.getSalesInvoices(),
+                invoice_sales_items = dao.getAllSalesInvoiceItems(),
+                sales_returns = dao.getSalesReturns(),
+                sales_return_items = dao.getAllSalesReturnItems(),
+                invoice_purchases = dao.getPurchaseInvoices(),
+                invoice_purchase_items = dao.getAllPurchaseInvoiceItems(),
+                purchase_returns = dao.getPurchaseReturns(),
+                purchase_return_items = dao.getAllPurchaseReturnItems(),
+                stock_movements = dao.getStockMovements(),
+                inventory_adjustments = dao.getInventoryAdjustments(),
+                inventory_adjustment_items = dao.getAllInventoryAdjustmentItems(),
+                accounts = dao.getAccounts(),
+                journal_entries = dao.getJournalEntries(),
+                journal_lines = dao.getAllJournalLines(),
+                audit_logs = dao.getAllAuditLogs(),
+                sequences = dao.getAllSequences()
+            )
+        }
+
+        onProgress("جارٍ بناء وتوثيق بصمة ملف JSON...")
+        val canonicalTablesJson = tablesAdapter.toJson(tables)
+        val tablesChecksum = sha256OfString(canonicalTablesJson)
+
+        val envelope = JsonBackupEnvelope(
+            backupFormatVersion = SUPPORTED_FORMAT_VERSION,
+            application = EXPECTED_APPLICATION,
+            applicationVersion = BuildConfig.VERSION_NAME,
+            database = AppDatabase.DATABASE_LOGICAL_NAME,
+            databaseVersion = AppDatabase.DATABASE_VERSION,
+            createdAt = isoCreatedAt,
+            checksumSha256 = tablesChecksum,
+            settings = currentSettings.copy(lastBackupAt = displayCreatedAt),
+            tables = tables
+        )
+
+        val jsonText = envelopeAdapter.toJson(envelope)
+        val jsonBytes = jsonText.toByteArray(StandardCharsets.UTF_8)
+        faultHook("after_json_serialize")
+
+        onProgress("جارٍ حفظ ملف JSON في الوجهة المختارة...")
+        val outStream = context.contentResolver.openOutputStream(destinationUri)
+            ?: throw IllegalStateException("تعذر فتح مسار حفظ ملف JSON")
+        outStream.use { out ->
+            out.write(jsonBytes)
+            out.flush()
+        }
+        faultHook("after_json_write")
+
+        onProgress("جارٍ التحقق النهائي من اكتمال ملف JSON...")
+        val verifyStream = context.contentResolver.openInputStream(destinationUri)
+            ?: throw IllegalStateException("تعذر إعادة قراءة ملف JSON للتحقق من حفظه")
+        val (writtenBytes, writtenSha) = verifyStream.use { sqliteBackupManager.computeSha256(it) }
+        if (writtenBytes <= 0L || writtenBytes != jsonBytes.size.toLong()) {
+            throw IllegalStateException("فشل التحقق من اكتمال كتابة ملف JSON")
+        }
+
+        JsonBackupResult(
+            fileName = sqliteBackupManager.resolveUriDisplayName(destinationUri, suggestedFileName),
+            uriString = destinationUri.toString(),
+            fileSizeBytes = writtenBytes,
+            sha256 = writtenSha,
+            tableCount = AppDatabase.ALL_TABLE_NAMES.size,
+            totalRecords = tables.totalRecordCount(),
+            createdAt = displayCreatedAt
+        )
+    }
+
+    suspend fun inspectJsonUri(uri: Uri): JsonBackupInspection = withContext(Dispatchers.IO) {
+        val displayName = sqliteBackupManager.resolveUriDisplayName(uri, "backup.json")
+        try {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("تعذر فتح ملف JSON المختار للقراءة")
+            val rawBytes = stream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val r = input.read(buf)
+                    if (r <= 0) break
+                    total += r
+                    if (total > MAX_JSON_FILE_BYTES) {
+                        throw IllegalArgumentException("حجم ملف JSON يتجاوز الحد المسموح به (64 ميجابايت)")
+                    }
+                    out.write(buf, 0, r)
+                }
+                out.toByteArray()
+            }
+            if (rawBytes.isEmpty()) {
+                throw IllegalArgumentException("ملف JSON فارغ")
+            }
+            val sha256 = sha256OfString(String(rawBytes, StandardCharsets.UTF_8))
+            inspectJsonString(String(rawBytes, StandardCharsets.UTF_8), displayName, rawBytes.size.toLong(), sha256)
+        } catch (t: Throwable) {
+            JsonBackupInspection(
+                displayName = displayName,
+                fileSizeBytes = 0L,
+                sha256 = "",
+                backupFormatVersion = 0,
+                application = "",
+                database = "",
+                databaseVersion = 0,
+                createdAt = "",
+                totalRecords = 0,
+                tableCounts = emptyMap(),
+                isLegacyFormat = false,
+                isValid = false,
+                errorMessage = t.message ?: "ملف JSON غير صالح أو تالف",
+                envelope = null
+            )
+        }
+    }
+
+    fun inspectJsonString(
+        json: String,
+        displayName: String = "backup.json",
+        fileSizeBytes: Long = json.toByteArray(StandardCharsets.UTF_8).size.toLong(),
+        sha256: String = sha256OfString(json)
+    ): JsonBackupInspection {
+        return try {
+            val trimmed = json.trim()
+            require(trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                "صيغة JSON غير صالحة أو تالفة"
+            }
+
+            // Detect new format vs legacy albasit_backup_v1
+            val parsedEnvelope = runCatching { envelopeAdapter.fromJson(trimmed) }.getOrNull()
+            val isLegacy: Boolean
+            val envelope: JsonBackupEnvelope
+
+            if (parsedEnvelope != null && parsedEnvelope.createdAt.isNotBlank() &&
+                (parsedEnvelope.tables.accounts.isNotEmpty() || parsedEnvelope.tables.users.isNotEmpty() || parsedEnvelope.application == EXPECTED_APPLICATION)
+            ) {
+                isLegacy = false
+                envelope = parsedEnvelope
+            } else {
+                val legacy = runCatching { legacyAdapter.fromJson(trimmed) }.getOrNull()
+                if (legacy != null && legacy.format == "albasit_backup_v1") {
+                    isLegacy = true
+                    envelope = JsonBackupEnvelope(
+                        backupFormatVersion = legacy.version,
+                        application = EXPECTED_APPLICATION,
+                        applicationVersion = "1.0",
+                        database = AppDatabase.DATABASE_LOGICAL_NAME,
+                        databaseVersion = AppDatabase.DATABASE_VERSION,
+                        createdAt = legacy.createdAt,
+                        checksumSha256 = "",
+                        settings = legacy.settings,
+                        tables = JsonBackupTables(
+                            branches = legacy.branches,
+                            warehouses = legacy.warehouses,
+                            categories = legacy.categories,
+                            units = legacy.units,
+                            currencies = legacy.currencies,
+                            users = legacy.users,
+                            products = legacy.products,
+                            product_stock = legacy.productStocks,
+                            product_units = legacy.productUnits,
+                            customers = legacy.customers,
+                            suppliers = legacy.suppliers,
+                            invoice_sales = legacy.salesInvoices,
+                            invoice_sales_items = legacy.salesInvoiceItems,
+                            sales_returns = legacy.salesReturns,
+                            sales_return_items = legacy.salesReturnItems,
+                            invoice_purchases = legacy.purchaseInvoices,
+                            invoice_purchase_items = legacy.purchaseInvoiceItems,
+                            purchase_returns = legacy.purchaseReturns,
+                            purchase_return_items = legacy.purchaseReturnItems,
+                            stock_movements = legacy.stockMovements,
+                            inventory_adjustments = legacy.inventoryAdjustments,
+                            inventory_adjustment_items = legacy.inventoryAdjustmentItems,
+                            accounts = legacy.accounts,
+                            journal_entries = legacy.journalEntries,
+                            journal_lines = legacy.journalLines,
+                            audit_logs = legacy.auditLogs,
+                            sequences = legacy.sequences
+                        )
+                    )
+                } else {
+                    throw IllegalArgumentException("بنية ملف JSON غير متوافقة مع نظام البسيط المحاسبي")
+                }
+            }
+
+            validateEnvelope(envelope)
+
+            val counts = envelope.tables.tableCountsMap()
+            JsonBackupInspection(
+                displayName = displayName,
+                fileSizeBytes = fileSizeBytes,
+                sha256 = sha256,
+                backupFormatVersion = envelope.backupFormatVersion,
+                application = envelope.application,
+                database = envelope.database,
+                databaseVersion = envelope.databaseVersion,
+                createdAt = envelope.createdAt,
+                totalRecords = envelope.tables.totalRecordCount(),
+                tableCounts = counts,
+                isLegacyFormat = isLegacy,
+                isValid = true,
+                errorMessage = null,
+                envelope = envelope
+            )
+        } catch (t: Throwable) {
+            JsonBackupInspection(
+                displayName = displayName,
+                fileSizeBytes = fileSizeBytes,
+                sha256 = sha256,
+                backupFormatVersion = 0,
+                application = "",
+                database = "",
+                databaseVersion = 0,
+                createdAt = "",
+                totalRecords = 0,
+                tableCounts = emptyMap(),
+                isLegacyFormat = false,
+                isValid = false,
+                errorMessage = t.message ?: "فشل التحقق من ملف JSON",
+                envelope = null
+            )
+        }
+    }
+
+    private fun validateEnvelope(envelope: JsonBackupEnvelope) {
+        require(envelope.backupFormatVersion == SUPPORTED_FORMAT_VERSION) {
+            "إصدار صيغة النسخة JSON (${envelope.backupFormatVersion}) غير مدعوم"
+        }
+        require(envelope.application == EXPECTED_APPLICATION) {
+            "ملف النسخة لا ينتمي لهذا التطبيق (${envelope.application})"
+        }
+        require(envelope.database == AppDatabase.DATABASE_LOGICAL_NAME) {
+            "اسم قاعدة البيانات في النسخة (${envelope.database}) غير متطابق"
+        }
+        require(envelope.databaseVersion in 1..AppDatabase.DATABASE_VERSION) {
+            "إصدار مخطط قاعدة البيانات (${envelope.databaseVersion}) غير متوافق مع التطبيق"
+        }
+        require(envelope.createdAt.isNotBlank()) {
+            "تاريخ إنشاء النسخة مفقود"
+        }
+
+        if (envelope.checksumSha256.isNotBlank()) {
+            val recomputed = sha256OfString(tablesAdapter.toJson(envelope.tables))
+            require(recomputed.equals(envelope.checksumSha256, ignoreCase = true)) {
+                "فشل التحقق من بصمة البيانات (Checksum)؛ قد يكون ملف JSON معدلاً أو تالفاً"
+            }
+        }
+
+        val t = envelope.tables
+        require(t.users.isNotEmpty() && t.accounts.isNotEmpty()) {
+            "ملف JSON لا يحتوي على المستخدمين وشجرة الحسابات الأساسية"
+        }
+
+        // Duplicate primary keys validation within imported file
+        requireUniqueIds("branches", t.branches.map { it.id })
+        requireUniqueIds("warehouses", t.warehouses.map { it.id })
+        requireUniqueIds("categories", t.categories.map { it.id })
+        requireUniqueIds("units", t.units.map { it.id })
+        requireUniqueIds("currencies", t.currencies.map { it.id })
+        requireUniqueIds("users", t.users.map { it.id })
+        requireUniqueIds("products", t.products.map { it.id })
+        requireUniqueIds("product_stock", t.product_stock.map { it.id })
+        requireUniqueIds("product_units", t.product_units.map { it.id })
+        requireUniqueIds("customers", t.customers.map { it.id })
+        requireUniqueIds("suppliers", t.suppliers.map { it.id })
+        requireUniqueIds("invoice_sales", t.invoice_sales.map { it.id })
+        requireUniqueIds("invoice_sales_items", t.invoice_sales_items.map { it.id })
+        requireUniqueIds("sales_returns", t.sales_returns.map { it.id })
+        requireUniqueIds("sales_return_items", t.sales_return_items.map { it.id })
+        requireUniqueIds("invoice_purchases", t.invoice_purchases.map { it.id })
+        requireUniqueIds("invoice_purchase_items", t.invoice_purchase_items.map { it.id })
+        requireUniqueIds("purchase_returns", t.purchase_returns.map { it.id })
+        requireUniqueIds("purchase_return_items", t.purchase_return_items.map { it.id })
+        requireUniqueIds("stock_movements", t.stock_movements.map { it.id })
+        requireUniqueIds("inventory_adjustments", t.inventory_adjustments.map { it.id })
+        requireUniqueIds("inventory_adjustment_items", t.inventory_adjustment_items.map { it.id })
+        requireUniqueIds("accounts", t.accounts.map { it.id })
+        requireUniqueIds("journal_entries", t.journal_entries.map { it.id })
+        requireUniqueIds("journal_lines", t.journal_lines.map { it.id })
+        requireUniqueIds("audit_logs", t.audit_logs.map { it.id })
+
+        // Validate mandatory business field types/values
+        require(t.users.all { it.username.isNotBlank() && it.name.isNotBlank() }) {
+            "بيانات بعض المستخدمين غير مكتملة"
+        }
+        require(t.accounts.all { it.code.isNotBlank() && it.name.isNotBlank() }) {
+            "بيانات بعض الحسابات المحاسبية غير مكتملة"
+        }
+        require(t.products.all { it.name.isNotBlank() }) {
+            "توجد منتجات بدون اسم في الملف"
+        }
+        require(t.currencies.all { it.exchangeRate > 0.0 }) {
+            "سعر صرف إحدى العملات غير صالح"
+        }
+        require(t.journal_lines.all { it.debit >= 0.0 && it.credit >= 0.0 }) {
+            "توجد سطور قيود محاسبية بقيم سالبة غير صالحة"
+        }
+
+        // Referential integrity checks within payload
+        val productIds = t.products.map { it.id }.toSet()
+        val stockIds = t.product_stock.map { it.id }.toSet()
+        val salesIds = t.invoice_sales.map { it.id }.toSet()
+        val salesRetIds = t.sales_returns.map { it.id }.toSet()
+        val purchaseIds = t.invoice_purchases.map { it.id }.toSet()
+        val purchaseRetIds = t.purchase_returns.map { it.id }.toSet()
+        val adjIds = t.inventory_adjustments.map { it.id }.toSet()
+        val journalIds = t.journal_entries.map { it.id }.toSet()
+        val accountIds = t.accounts.map { it.id }.toSet()
+
+        require(t.product_stock.all { it.productId in productIds }) {
+            "تعارض مرجعي في أرصدة المخزون (product_stock -> products)"
+        }
+        require(t.product_units.all { it.productStockId in stockIds }) {
+            "تعارض مرجعي في وحدات المنتجات (product_units -> product_stock)"
+        }
+        require(t.invoice_sales_items.all { it.invoiceId in salesIds }) {
+            "تعارض مرجعي في بنود فواتير المبيعات"
+        }
+        require(t.sales_return_items.all { it.salesReturnId in salesRetIds }) {
+            "تعارض مرجعي في بنود مردودات المبيعات"
+        }
+        require(t.invoice_purchase_items.all { it.invoiceId in purchaseIds }) {
+            "تعارض مرجعي في بنود فواتير المشتريات"
+        }
+        require(t.purchase_return_items.all { it.purchaseReturnId in purchaseRetIds }) {
+            "تعارض مرجعي في بنود مردودات المشتريات"
+        }
+        require(t.inventory_adjustment_items.all { it.adjustmentId in adjIds }) {
+            "تعارض مرجعي في بنود محاضر الجرد"
+        }
+        require(t.journal_lines.all { it.journalEntryId in journalIds && it.accountId in accountIds }) {
+            "تعارض مرجعي في سطور القيود المحاسبية"
+        }
+    }
+
+    private fun requireUniqueIds(tableName: String, ids: List<Int>) {
+        if (ids.any { it <= 0 } || ids.distinct().size != ids.size) {
+            throw IllegalArgumentException("معرفات مكررة أو غير صالحة في جدول $tableName")
+        }
+    }
+
+    suspend fun importEnvelope(
+        envelope: JsonBackupEnvelope,
+        strategy: JsonImportStrategy,
+        stopServer: suspend () -> Unit,
+        startServer: suspend () -> Boolean,
+        onProgress: (String) -> Unit = {},
+        faultHook: (String) -> Unit = {}
+    ): JsonImportResult = withContext(Dispatchers.IO) {
+        onProgress("جارٍ التحقق النهائي من صحة بيانات JSON...")
+        validateEnvelope(envelope)
+
+        onProgress("جارٍ إنشاء نسخة أمان SQLite قبل الاستيراد...")
+        stopServer()
+        val safetyFile = try {
+            sqliteBackupManager.createSafetyBackup(onProgress)
+        } catch (t: Throwable) {
+            startServer()
+            throw IllegalStateException("تعذر إنشاء نسخة الأمان قبل استيراد JSON: ${t.message}", t)
+        }
+
+        val db = AppDatabase.getInstance(context)
+        val dao = db.dao()
+        val t = envelope.tables
+
+        return@withContext try {
+            val result = db.withTransaction {
+                if (strategy == JsonImportStrategy.FULL_RESTORE) {
+                    onProgress("جارٍ استبدال قاعدة البيانات بالبيانات المستوردة ضمن معاملة واحدة...")
+                    db.clearAllTables()
+                    if (t.branches.isNotEmpty()) dao.insertAllBranches(t.branches)
+                    if (t.warehouses.isNotEmpty()) dao.insertAllWarehouses(t.warehouses)
+                    if (t.categories.isNotEmpty()) dao.insertAllCategories(t.categories)
+                    if (t.units.isNotEmpty()) dao.insertAllUnits(t.units)
+                    if (t.currencies.isNotEmpty()) dao.insertAllCurrencies(t.currencies)
+                    if (t.accounts.isNotEmpty()) dao.insertAllAccounts(t.accounts)
+                    if (t.sequences.isNotEmpty()) dao.insertAllSequences(t.sequences)
+                    if (t.users.isNotEmpty()) dao.insertAllUsers(t.users)
+                    if (t.products.isNotEmpty()) dao.insertAllProducts(t.products)
+                    if (t.product_stock.isNotEmpty()) dao.insertAllProductStocks(t.product_stock)
+                    if (t.product_units.isNotEmpty()) dao.insertAllProductUnits(t.product_units)
+                    if (t.customers.isNotEmpty()) dao.insertAllCustomers(t.customers)
+                    if (t.suppliers.isNotEmpty()) dao.insertAllSuppliers(t.suppliers)
+                    if (t.invoice_sales.isNotEmpty()) dao.insertAllSalesInvoices(t.invoice_sales)
+                    if (t.invoice_sales_items.isNotEmpty()) dao.insertAllSalesInvoiceItems(t.invoice_sales_items)
+                    if (t.sales_returns.isNotEmpty()) dao.insertAllSalesReturns(t.sales_returns)
+                    if (t.sales_return_items.isNotEmpty()) dao.insertAllSalesReturnItems(t.sales_return_items)
+                    if (t.invoice_purchases.isNotEmpty()) dao.insertAllPurchaseInvoices(t.invoice_purchases)
+                    if (t.invoice_purchase_items.isNotEmpty()) dao.insertAllPurchaseInvoiceItems(t.invoice_purchase_items)
+                    if (t.purchase_returns.isNotEmpty()) dao.insertAllPurchaseReturns(t.purchase_returns)
+                    if (t.purchase_return_items.isNotEmpty()) dao.insertAllPurchaseReturnItems(t.purchase_return_items)
+                    if (t.inventory_adjustments.isNotEmpty()) dao.insertAllInventoryAdjustments(t.inventory_adjustments)
+                    if (t.inventory_adjustment_items.isNotEmpty()) dao.insertAllInventoryAdjustmentItems(t.inventory_adjustment_items)
+                    if (t.stock_movements.isNotEmpty()) dao.insertAllStockMovements(t.stock_movements)
+                    if (t.journal_entries.isNotEmpty()) dao.insertAllJournalEntries(t.journal_entries)
+                    if (t.journal_lines.isNotEmpty()) dao.insertAllJournalLines(t.journal_lines)
+                    if (t.audit_logs.isNotEmpty()) dao.insertAllAuditLogs(t.audit_logs)
+
+                    faultHook("inside_json_full_restore_tx")
+
+                    dao.insertAuditLog(
+                        AuditLogEntity(
+                            tableName = "backup_json",
+                            action = "JSON_FULL_RESTORE",
+                            userName = "النظام",
+                            summary = "استعادة كاملة من JSON بتاريخ ${envelope.createdAt} (${t.totalRecordCount()} سجل)",
+                            createdAt = nowDisplayString()
+                        )
+                    )
+                    JsonImportResult(
+                        strategy = strategy,
+                        safetyBackupPath = safetyFile.absolutePath,
+                        insertedCount = t.totalRecordCount(),
+                        skippedExistingCount = 0,
+                        financialConflicts = emptyList(),
+                        totalTablesProcessed = AppDatabase.ALL_TABLE_NAMES.size,
+                        importedAt = nowDisplayString()
+                    )
+                } else {
+                    onProgress("جارٍ دمج السجلات المتوافقة دون المساس بالسجلات الموجودة أو المالية المتعارضة...")
+                    executeSafeMergeImport(dao, t, envelope.createdAt, faultHook)
+                        .copy(safetyBackupPath = safetyFile.absolutePath)
+                }
+            }
+            AppDatabase.checkpointWal(db)
+            startServer()
+            result
+        } catch (t: Throwable) {
+            startServer()
+            throw IllegalStateException("تم التراجع عن استيراد JSON ولم تتأثر البيانات الحالية: ${t.message}", t)
+        }
+    }
+
+    private suspend fun executeSafeMergeImport(
+        dao: AccountingDao,
+        t: JsonBackupTables,
+        createdAt: String,
+        faultHook: (String) -> Unit
+    ): JsonImportResult {
+        var inserted = 0
+        var skipped = 0
+        val conflicts = mutableListOf<String>()
+
+        // Existing master keys
+        val existingBranchIds = dao.getBranches().map { it.id }.toMutableSet()
+        t.branches.forEach { item ->
+            if (item.id in existingBranchIds) skipped++
+            else if (dao.insertIgnoreBranch(item) > 0) { existingBranchIds += item.id; inserted++ } else skipped++
+        }
+
+        val existingWhIds = dao.getWarehouses().map { it.id }.toMutableSet()
+        t.warehouses.forEach { item ->
+            if (item.id in existingWhIds) skipped++
+            else if (dao.insertIgnoreWarehouse(item) > 0) { existingWhIds += item.id; inserted++ } else skipped++
+        }
+
+        val existingCatIds = dao.getCategories().map { it.id }.toMutableSet()
+        t.categories.forEach { item ->
+            if (item.id in existingCatIds) skipped++
+            else if (dao.insertIgnoreCategory(item) > 0) { existingCatIds += item.id; inserted++ } else skipped++
+        }
+
+        val existingUnitIds = dao.getUnits().map { it.id }.toMutableSet()
+        t.units.forEach { item ->
+            if (item.id in existingUnitIds) skipped++
+            else if (dao.insertIgnoreUnit(item) > 0) { existingUnitIds += item.id; inserted++ } else skipped++
+        }
+
+        val existingCurrIds = dao.getCurrencies().map { it.id }.toMutableSet()
+        t.currencies.forEach { item ->
+            if (item.id in existingCurrIds) skipped++
+            else if (dao.insertIgnoreCurrency(item) > 0) { existingCurrIds += item.id; inserted++ } else skipped++
+        }
+
+        val existingAccounts = dao.getAccounts()
+        val existingAccIds = existingAccounts.map { it.id }.toMutableSet()
+        val existingAccCodes = existingAccounts.map { it.code }.toMutableSet()
+        t.accounts.forEach { item ->
+            if (item.id in existingAccIds || item.code in existingAccCodes) {
+                if (item.id in existingAccIds) skipped++ else conflicts += "حساب محاسبي ${item.code} (${item.name}): متعارض مع حساب حالي"
+            } else if (dao.insertIgnoreAccount(item) > 0) {
+                existingAccIds += item.id; existingAccCodes += item.code; inserted++
+            } else skipped++
+        }
+
+        val existingUsers = dao.getUsers()
+        val existingUserIds = existingUsers.map { it.id }.toMutableSet()
+        val existingUsernames = existingUsers.map { it.username.lowercase(Locale.US) }.toMutableSet()
+        t.users.forEach { item ->
+            val uname = item.username.lowercase(Locale.US)
+            if (item.id in existingUserIds || uname in existingUsernames) skipped++
+            else if (dao.insertIgnoreUser(item) > 0) { existingUserIds += item.id; existingUsernames += uname; inserted++ } else skipped++
+        }
+
+        val existingProdIds = dao.getProducts().map { it.id }.toMutableSet()
+        t.products.forEach { item ->
+            if (item.id in existingProdIds) skipped++
+            else if (dao.insertIgnoreProduct(item) > 0) { existingProdIds += item.id; inserted++ } else skipped++
+        }
+
+        val existingStocks = dao.getAllProductStocks()
+        val existingStockIds = existingStocks.map { it.id }.toMutableSet()
+        val existingStockPairs = existingStocks.map { it.productId to it.warehouseId }.toMutableSet()
+        t.product_stock.forEach { item ->
+            val pair = item.productId to item.warehouseId
+            if (item.id in existingStockIds || pair in existingStockPairs || item.productId !in existingProdIds) {
+                skipped++
+            } else if (dao.insertIgnoreProductStock(item) > 0) {
+                existingStockIds += item.id; existingStockPairs += pair; inserted++
+            } else skipped++
+        }
+
+        val existingProductUnits = dao.getAllProductUnits()
+        val existingPuIds = existingProductUnits.map { it.id }.toMutableSet()
+        val existingPuPairs = existingProductUnits.map { it.productStockId to it.unitId }.toMutableSet()
+        t.product_units.forEach { item ->
+            val pair = item.productStockId to item.unitId
+            if (item.id in existingPuIds || pair in existingPuPairs || item.productStockId !in existingStockIds) {
+                skipped++
+            } else if (dao.insertIgnoreProductUnit(item) > 0) {
+                existingPuIds += item.id; existingPuPairs += pair; inserted++
+            } else skipped++
+        }
+
+        val existingCustIds = dao.getCustomers().map { it.id }.toMutableSet()
+        t.customers.forEach { item ->
+            if (item.id in existingCustIds) skipped++
+            else if (dao.insertIgnoreCustomer(item) > 0) { existingCustIds += item.id; inserted++ } else skipped++
+        }
+
+        val existingSuppIds = dao.getSuppliers().map { it.id }.toMutableSet()
+        t.suppliers.forEach { item ->
+            if (item.id in existingSuppIds) skipped++
+            else if (dao.insertIgnoreSupplier(item) > 0) { existingSuppIds += item.id; inserted++ } else skipped++
+        }
+
+        // Financial & accounting records: NEVER silently merge/overwrite conflicts!
+        val existingSales = dao.getSalesInvoices().associateBy { it.id }
+        val existingSalesNos = existingSales.values.map { it.no }.toMutableSet()
+        val acceptedSalesIds = mutableSetOf<Int>()
+        t.invoice_sales.forEach { inv ->
+            val current = existingSales[inv.id]
+            when {
+                current != null && current == inv -> skipped++
+                current != null || inv.no in existingSalesNos -> {
+                    conflicts += "فاتورة مبيعات #${inv.no} (ID=${inv.id}): متعارضة مع فاتورة حالية ولم تُدمج"
+                }
+                dao.insertIgnoreSalesInvoice(inv) > 0 -> {
+                    acceptedSalesIds += inv.id
+                    existingSalesNos += inv.no
+                    inserted++
+                }
+                else -> skipped++
+            }
+        }
+        t.invoice_sales_items.forEach { item ->
+            if (item.invoiceId in acceptedSalesIds) {
+                if (dao.insertIgnoreSalesInvoiceItem(item) > 0) inserted++ else skipped++
+            } else {
+                skipped++
+            }
+        }
+
+        val existingSalesRet = dao.getSalesReturns().associateBy { it.id }
+        val existingSalesRetNos = existingSalesRet.values.map { it.invoiceNo }.toMutableSet()
+        val acceptedSalesRetIds = mutableSetOf<Int>()
+        t.sales_returns.forEach { ret ->
+            val current = existingSalesRet[ret.id]
+            when {
+                current != null && current == ret -> skipped++
+                current != null || ret.invoiceNo in existingSalesRetNos -> {
+                    conflicts += "مردود مبيعات #${ret.invoiceNo} (ID=${ret.id}): متعارض مع سجل حالي ولم يُدمج"
+                }
+                dao.insertIgnoreSalesReturn(ret) > 0 -> {
+                    acceptedSalesRetIds += ret.id
+                    existingSalesRetNos += ret.invoiceNo
+                    inserted++
+                }
+                else -> skipped++
+            }
+        }
+        t.sales_return_items.forEach { item ->
+            if (item.salesReturnId in acceptedSalesRetIds) {
+                if (dao.insertIgnoreSalesReturnItem(item) > 0) inserted++ else skipped++
+            } else skipped++
+        }
+
+        val existingPurch = dao.getPurchaseInvoices().associateBy { it.id }
+        val existingPurchNos = existingPurch.values.map { it.invoiceNo }.toMutableSet()
+        val acceptedPurchIds = mutableSetOf<Int>()
+        t.invoice_purchases.forEach { inv ->
+            val current = existingPurch[inv.id]
+            when {
+                current != null && current == inv -> skipped++
+                current != null || inv.invoiceNo in existingPurchNos -> {
+                    conflicts += "فاتورة مشتريات #${inv.invoiceNo} (ID=${inv.id}): متعارضة مع فاتورة حالية ولم تُدمج"
+                }
+                dao.insertIgnorePurchaseInvoice(inv) > 0 -> {
+                    acceptedPurchIds += inv.id
+                    existingPurchNos += inv.invoiceNo
+                    inserted++
+                }
+                else -> skipped++
+            }
+        }
+        t.invoice_purchase_items.forEach { item ->
+            if (item.invoiceId in acceptedPurchIds) {
+                if (dao.insertIgnorePurchaseInvoiceItem(item) > 0) inserted++ else skipped++
+            } else skipped++
+        }
+
+        val existingPurchRet = dao.getPurchaseReturns().associateBy { it.id }
+        val existingPurchRetNos = existingPurchRet.values.map { it.invoiceNo }.toMutableSet()
+        val acceptedPurchRetIds = mutableSetOf<Int>()
+        t.purchase_returns.forEach { ret ->
+            val current = existingPurchRet[ret.id]
+            when {
+                current != null && current == ret -> skipped++
+                current != null || ret.invoiceNo in existingPurchRetNos -> {
+                    conflicts += "مردود مشتريات #${ret.invoiceNo} (ID=${ret.id}): متعارض مع سجل حالي ولم يُدمج"
+                }
+                dao.insertIgnorePurchaseReturn(ret) > 0 -> {
+                    acceptedPurchRetIds += ret.id
+                    existingPurchRetNos += ret.invoiceNo
+                    inserted++
+                }
+                else -> skipped++
+            }
+        }
+        t.purchase_return_items.forEach { item ->
+            if (item.purchaseReturnId in acceptedPurchRetIds) {
+                if (dao.insertIgnorePurchaseReturnItem(item) > 0) inserted++ else skipped++
+            } else skipped++
+        }
+
+        val existingAdj = dao.getInventoryAdjustments().associateBy { it.id }
+        val existingAdjNos = existingAdj.values.map { it.no }.toMutableSet()
+        val acceptedAdjIds = mutableSetOf<Int>()
+        t.inventory_adjustments.forEach { adj ->
+            val current = existingAdj[adj.id]
+            when {
+                current != null && current == adj -> skipped++
+                current != null || adj.no in existingAdjNos -> {
+                    conflicts += "محضر جرد #${adj.no} (ID=${adj.id}): متعارض مع سجل حالي ولم يُدمج"
+                }
+                dao.insertIgnoreInventoryAdjustment(adj) > 0 -> {
+                    acceptedAdjIds += adj.id
+                    existingAdjNos += adj.no
+                    inserted++
+                }
+                else -> skipped++
+            }
+        }
+        t.inventory_adjustment_items.forEach { item ->
+            if (item.adjustmentId in acceptedAdjIds) {
+                if (dao.insertIgnoreInventoryAdjustmentItem(item) > 0) inserted++ else skipped++
+            } else skipped++
+        }
+
+        val existingMovements = dao.getStockMovements().associateBy { it.id }
+        t.stock_movements.forEach { mov ->
+            val current = existingMovements[mov.id]
+            when {
+                current != null && current == mov -> skipped++
+                current != null -> conflicts += "حركة مخزنية (ID=${mov.id}): متعارضة مع حركة حالية ولم تُدمج"
+                dao.insertIgnoreStockMovement(mov) > 0 -> inserted++
+                else -> skipped++
+            }
+        }
+
+        val existingJournal = dao.getJournalEntries().associateBy { it.id }
+        val acceptedJournalIds = mutableSetOf<Int>()
+        t.journal_entries.forEach { je ->
+            val current = existingJournal[je.id]
+            when {
+                current != null && current == je -> skipped++
+                current != null -> {
+                    conflicts += "قيد يومية #${je.id} (${je.description}): متعارض مع قيد حالي ولم يُدمج"
+                }
+                dao.insertIgnoreJournalEntry(je) > 0 -> {
+                    acceptedJournalIds += je.id
+                    inserted++
+                }
+                else -> skipped++
+            }
+        }
+        t.journal_lines.forEach { line ->
+            if (line.journalEntryId in acceptedJournalIds && line.accountId in existingAccIds) {
+                if (dao.insertIgnoreJournalLine(line) > 0) inserted++ else skipped++
+            } else {
+                skipped++
+            }
+        }
+
+        val existingAuditIds = dao.getAllAuditLogs().map { it.id }.toSet()
+        t.audit_logs.forEach { log ->
+            if (log.id in existingAuditIds) skipped++
+            else if (dao.insertIgnoreAuditLog(log) > 0) inserted++ else skipped++
+        }
+
+        val existingSeqs = dao.getAllSequences().associateBy { it.name }
+        t.sequences.forEach { seq ->
+            val current = existingSeqs[seq.name]
+            if (current == null) {
+                if (dao.insertIgnoreSequence(seq) > 0) inserted++ else skipped++
+            } else {
+                skipped++
+            }
+        }
+
+        faultHook("inside_json_merge_tx")
+
+        dao.insertAuditLog(
+            AuditLogEntity(
+                tableName = "backup_json",
+                action = "JSON_MERGE_IMPORT",
+                userName = "النظام",
+                summary = "استيراد دمج من JSON ($createdAt): أضيف $inserted، تخطي $skipped، تعارضات مالية ${conflicts.size}",
+                createdAt = nowDisplayString()
+            )
+        )
+
+        return JsonImportResult(
+            strategy = JsonImportStrategy.MERGE_IMPORT,
+            safetyBackupPath = "",
+            insertedCount = inserted,
+            skippedExistingCount = skipped,
+            financialConflicts = conflicts,
+            totalTablesProcessed = AppDatabase.ALL_TABLE_NAMES.size,
+            importedAt = nowDisplayString()
+        )
+    }
+}

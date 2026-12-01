@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppGeneralSettings
 import com.example.data.local.BackupManager
+import com.example.data.local.BackupRestoreRepository
 import com.example.data.local.FullBackupPayload
 import com.example.data.server.LocalAccountingApiServer
 import com.squareup.moshi.Moshi
@@ -28,9 +29,8 @@ import java.util.concurrent.TimeUnit
 private val Context.dataStore by preferencesDataStore(name = "almizan_settings")
 
 class AccountingRepository(private val context: Context) {
-    private val db = AppDatabase.getInstance(context)
-    val localServer = LocalAccountingApiServer(db)
-    val backupManager = BackupManager(context, db)
+    val localServer = LocalAccountingApiServer { AppDatabase.getInstance(context) }
+    val backupManager = BackupManager(context)
 
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val okHttp = OkHttpClient.Builder()
@@ -50,6 +50,7 @@ class AccountingRepository(private val context: Context) {
     private val defaultWarehouseIdKey = intPreferencesKey("default_warehouse_id")
     private val defaultCurrencyIdKey = intPreferencesKey("default_currency_id")
     private val lastBackupAtKey = stringPreferencesKey("last_backup_at")
+    private val backupHistoryJsonKey = stringPreferencesKey("backup_history_json")
 
     val apiModeFlow: Flow<String> = context.dataStore.data.map { it[modeKey] ?: "local" }
     val customUrlFlow: Flow<String> = context.dataStore.data.map { it[customUrlKey] ?: "http://10.0.2.2:3000/api/v1/" }
@@ -73,6 +74,21 @@ class AccountingRepository(private val context: Context) {
     private var cachedUrl: String? = null
     @Volatile
     private var cachedService: AccountingApiService? = null
+
+    val backupRestoreRepository: BackupRestoreRepository = BackupRestoreRepository(
+        context = context,
+        localServer = localServer,
+        readGeneralSettings = { generalSettingsFlow.first() },
+        saveGeneralSettings = { saveGeneralSettings(it) },
+        updateLastBackupAt = { ts -> context.dataStore.edit { it[lastBackupAtKey] = ts } },
+        readHistoryJson = { context.dataStore.data.map { it[backupHistoryJsonKey] ?: "" }.first() },
+        saveHistoryJson = { json -> context.dataStore.edit { it[backupHistoryJsonKey] = json } },
+        historyJsonFlow = context.dataStore.data.map { it[backupHistoryJsonKey] ?: "" },
+        onDatabaseReinitialized = {
+            cachedUrl = null
+            cachedService = null
+        }
+    )
 
     init {
         localServer.start()

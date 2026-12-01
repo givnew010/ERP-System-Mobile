@@ -36,6 +36,7 @@ fun SettingsScreen(state: AccountingUiState, vm: AccountingViewModel, activeSect
         AppSection.SETTINGS_CURRENCIES -> CurrenciesSettingsPane(state, vm)
         AppSection.SETTINGS_BRANCHES -> BranchesSettingsPane(state, vm)
         AppSection.SETTINGS_WAREHOUSES -> WarehousesSettingsPane(state, vm)
+        AppSection.SETTINGS_BACKUP -> BackupRestoreScreen(state, vm)
         else -> GeneralSettingsPane(state, vm)
     }
 }

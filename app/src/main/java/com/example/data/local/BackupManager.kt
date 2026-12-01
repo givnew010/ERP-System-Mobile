@@ -59,9 +59,9 @@ data class FullBackupPayload(
 )
 
 class BackupManager(
-    private val context: Context,
-    private val db: AppDatabase
+    private val context: Context
 ) {
+    private val db: AppDatabase get() = AppDatabase.getInstance(context)
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val adapter = moshi.adapter(FullBackupPayload::class.java).indent("  ")
 
@@ -71,8 +71,9 @@ class BackupManager(
     suspend fun exportToUri(uri: Uri, currentSettings: AppGeneralSettings): String =
         withContext(Dispatchers.IO) {
             val timestamp = nowString()
-            val dao = db.dao()
-            val payload = db.withTransaction {
+            val currentDb = db
+            val dao = currentDb.dao()
+            val payload = currentDb.withTransaction {
                 FullBackupPayload(
                     createdAt = timestamp,
                     settings = currentSettings.copy(lastBackupAt = timestamp),
@@ -130,9 +131,10 @@ class BackupManager(
                 "ملف النسخة الاحتياطية لا يحتوي على بيانات نظام أساسية صالحة"
             }
 
-            val dao = db.dao()
-            db.withTransaction {
-                db.clearAllTables()
+            val currentDb = db
+            val dao = currentDb.dao()
+            currentDb.withTransaction {
+                currentDb.clearAllTables()
                 if (payload.branches.isNotEmpty()) dao.insertAllBranches(payload.branches)
                 if (payload.warehouses.isNotEmpty()) dao.insertAllWarehouses(payload.warehouses)
                 if (payload.categories.isNotEmpty()) dao.insertAllCategories(payload.categories)

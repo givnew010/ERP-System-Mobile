@@ -268,7 +268,8 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                     AppSection.SETTINGS_CURRENCIES,
                                     AppSection.SETTINGS_BRANCHES,
                                     AppSection.SETTINGS_WAREHOUSES,
-                                    AppSection.SETTINGS_GENERAL -> SettingsScreen(state, vm, state.activeSection)
+                                    AppSection.SETTINGS_GENERAL,
+                                    AppSection.SETTINGS_BACKUP -> SettingsScreen(state, vm, state.activeSection)
                                 }
                             }
                         }

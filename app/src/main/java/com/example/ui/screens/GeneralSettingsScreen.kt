@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +31,7 @@ import com.example.ui.components.AppDropdown
 import com.example.ui.components.CompactTextField
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
+import com.example.ui.canView
 import com.example.ui.hasPermission
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.text.SimpleDateFormat
@@ -342,6 +344,20 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                                 Spacer(Modifier.width(6.dp))
                                 Text("استعادة نسخة")
                             }
+                        }
+                    }
+
+                    if (state.currentUser?.canView(AppSection.SETTINGS_BACKUP) != false) {
+                        FilledTonalButton(
+                            onClick = { vm.selectSection(AppSection.SETTINGS_BACKUP) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("open_advanced_backup_center_button")
+                        ) {
+                            Icon(Icons.Filled.Storage, contentDescription = "مركز النسخ الاحتياطي", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("فتح مركز النسخ الاحتياطي واستعادة البيانات (SQLite / JSON)")
                         }
                     }
                 }

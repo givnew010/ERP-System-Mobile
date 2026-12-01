@@ -26,15 +26,23 @@ data class ApiRequestLog(
     val timestamp: String
 )
 
-class LocalAccountingApiServer(private val db: AppDatabase) {
-    private val dao = db.dao()
-    private val engine = AccountingEngine(db)
+class LocalAccountingApiServer(private val dbProvider: () -> AppDatabase) {
+    constructor(db: AppDatabase) : this({ db })
+
+    private val dao: AccountingDao get() = dbProvider().dao()
+    private val engine: AccountingEngine get() = AccountingEngine(dbProvider())
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycleLock = Any()
+    @Volatile
+    private var scope: CoroutineScope? = null
+    @Volatile
     private var serverSocket: ServerSocket? = null
     @Volatile
     private var actualPort: Int = 18080
+    @Volatile
+    private var acceptingRequests: Boolean = false
+    private val activeRequests = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -45,35 +53,88 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
     val baseUrl: String get() = "http://127.0.0.1:$actualPort/api/v1/"
 
     fun start() {
-        if (_isRunning.value) return
-        scope.launch {
-            engine.ensureSeeded()
-            val socket = try {
-                ServerSocket(18080, 50, InetAddress.getByName("127.0.0.1"))
-            } catch (_: Exception) {
-                ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        synchronized(lifecycleLock) {
+            if (_isRunning.value && serverSocket?.isClosed == false) return
+            val existingScope = scope
+            val activeScope = if (existingScope != null && existingScope.isActive) {
+                existingScope
+            } else {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope = it }
             }
-            actualPort = socket.localPort
-            serverSocket = socket
-            _isRunning.value = true
-            while (isActive && !socket.isClosed) {
+            acceptingRequests = true
+            activeScope.launch {
                 try {
-                    val client = socket.accept()
-                    launch { handleClient(client) }
-                } catch (_: Exception) {
-                    if (socket.isClosed) break
+                    engine.ensureSeeded()
+                    val socket = try {
+                        ServerSocket(18080, 50, InetAddress.getByName("127.0.0.1"))
+                    } catch (_: Exception) {
+                        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+                    }
+                    actualPort = socket.localPort
+                    serverSocket = socket
+                    _isRunning.value = true
+                    while (isActive && !socket.isClosed && acceptingRequests) {
+                        try {
+                            val client = socket.accept()
+                            if (!acceptingRequests) {
+                                runCatching { client.close() }
+                                break
+                            }
+                            launch { handleClient(client) }
+                        } catch (_: Exception) {
+                            if (socket.isClosed || !acceptingRequests) break
+                        }
+                    }
+                } finally {
+                    _isRunning.value = false
                 }
             }
         }
     }
 
+    suspend fun startAndAwait(timeoutMs: Long = 5000L): Boolean {
+        start()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!_isRunning.value && System.currentTimeMillis() < deadline) {
+            delay(25)
+        }
+        return _isRunning.value
+    }
+
     fun stop() {
-        _isRunning.value = false
-        runCatching { serverSocket?.close() }
-        scope.cancel()
+        synchronized(lifecycleLock) {
+            acceptingRequests = false
+            _isRunning.value = false
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            scope?.cancel()
+            scope = null
+        }
+    }
+
+    suspend fun stopAndAwait(timeoutMs: Long = 3000L) {
+        synchronized(lifecycleLock) {
+            acceptingRequests = false
+            _isRunning.value = false
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+        }
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (activeRequests.get() > 0 && System.currentTimeMillis() < deadline) {
+            delay(20)
+        }
+        synchronized(lifecycleLock) {
+            scope?.cancel()
+            scope = null
+        }
     }
 
     private suspend fun handleClient(socket: Socket) {
+        if (!acceptingRequests) {
+            runCatching { socket.close() }
+            return
+        }
+        activeRequests.incrementAndGet()
         val start = System.currentTimeMillis()
         var method = "GET"
         var path = "/"
@@ -82,7 +143,6 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
             socket.soTimeout = 10000
             val input = BufferedInputStream(socket.getInputStream())
             val headerBytes = ByteArrayOutputStream()
-            var prev = 0
             var matched = 0
             while (true) {
                 val b = input.read()
@@ -98,7 +158,6 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 } else {
                     matched = if (b == '\r'.code) 1 else 0
                 }
-                prev = b
             }
             val headerStr = headerBytes.toString("UTF-8")
             val lines = headerStr.split("\r\n")
@@ -122,7 +181,11 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
             }
             val body = String(bodyBytes, 0, readTotal, Charsets.UTF_8)
 
-            val (code, jsonResponse) = route(method, path, body)
+            val (code, jsonResponse) = if (!acceptingRequests) {
+                503 to toJson(ApiStatusResponse(false, "الخادم متوقف مؤقتاً للصيانة والاستعادة"))
+            } else {
+                route(method, path, body)
+            }
             status = code
             val respBytes = jsonResponse.toByteArray(Charsets.UTF_8)
             val statusText = when (code) {
@@ -131,6 +194,7 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 400 -> "Bad Request"
                 401 -> "Unauthorized"
                 404 -> "Not Found"
+                503 -> "Service Unavailable"
                 else -> "Internal Server Error"
             }
             val headers = buildString {
@@ -151,6 +215,7 @@ class LocalAccountingApiServer(private val db: AppDatabase) {
                 socket.getOutputStream().write(resp.toByteArray(Charsets.UTF_8))
             }
         } finally {
+            activeRequests.decrementAndGet()
             runCatching { socket.close() }
             val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
             val entry = ApiRequestLog(method, path, status, System.currentTimeMillis() - start, ts)
