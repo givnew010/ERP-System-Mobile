@@ -137,6 +137,7 @@ class BackupRestoreRepository(
 
     suspend fun exportJsonBackup(
         destinationUri: Uri,
+        encryptionPassphrase: String? = null,
         onProgress: (String) -> Unit = {},
         faultHook: (String) -> Unit = {}
     ): JsonBackupResult = maintenanceMutex.withLock {
@@ -146,6 +147,7 @@ class BackupRestoreRepository(
             destinationUri = destinationUri,
             currentSettings = currentSettings,
             suggestedFileName = suggestedName,
+            encryptionPassphrase = encryptionPassphrase,
             onProgress = onProgress,
             faultHook = faultHook
         )
@@ -161,15 +163,19 @@ class BackupRestoreRepository(
                 sha256 = result.sha256,
                 validationStatus = BackupValidationStatus.VALID.name,
                 uriString = result.uriString,
-                notes = "نسخة JSON (${result.tableCount} جدولاً • ${result.totalRecords} سجل)"
+                notes = if (!encryptionPassphrase.isNullOrBlank()) {
+                    "نسخة JSON مشفرة AES-256 (${result.tableCount} جدولاً • ${result.totalRecords} سجل)"
+                } else {
+                    "نسخة JSON (${result.tableCount} جدولاً • ${result.totalRecords} سجل)"
+                }
             )
         )
         result
     }
 
-    suspend fun inspectJsonBackup(uri: Uri): JsonBackupInspection {
+    suspend fun inspectJsonBackup(uri: Uri, decryptionPassphrase: String? = null): JsonBackupInspection {
         tryPersistUriPermission(uri)
-        return jsonBackupManager.inspectJsonUri(uri)
+        return jsonBackupManager.inspectJsonUri(uri, decryptionPassphrase)
     }
 
     suspend fun importJsonBackup(

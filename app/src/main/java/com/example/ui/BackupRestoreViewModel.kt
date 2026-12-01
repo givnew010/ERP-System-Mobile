@@ -30,6 +30,8 @@ data class BackupRestoreUiState(
     val lastConflictWarnings: List<String> = emptyList(),
     val pendingSqliteInspection: SqliteBackupInspection? = null,
     val pendingJsonInspection: JsonBackupInspection? = null,
+    val pendingEncryptedJsonUri: Uri? = null,
+    val pendingDecryptionError: String? = null,
     val inspectedHistoryEntry: BackupHistoryEntry? = null
 )
 
@@ -237,7 +239,7 @@ class BackupRestoreViewModel(
         }
     }
 
-    fun exportJsonBackup(uri: Uri) {
+    fun exportJsonBackup(uri: Uri, encryptionPassphrase: String? = null) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -249,7 +251,7 @@ class BackupRestoreViewModel(
                 )
             }
             runCatching {
-                repo.exportJsonBackup(uri) { step ->
+                repo.exportJsonBackup(uri, encryptionPassphrase = encryptionPassphrase) { step ->
                     _uiState.update { it.copy(currentOperation = step) }
                 }
             }.onSuccess { result ->
@@ -259,7 +261,11 @@ class BackupRestoreViewModel(
                         dbInfo = info,
                         isBusy = false,
                         currentOperation = "",
-                        successMessage = "تم تصدير جميع بيانات النظام بصيغة JSON بنجاح",
+                        successMessage = if (!encryptionPassphrase.isNullOrBlank()) {
+                            "تم تصدير وتشفير بيانات النظام (AES-256-GCM) بنجاح"
+                        } else {
+                            "تم تصدير جميع بيانات النظام بصيغة JSON بنجاح"
+                        },
                         lastResultTitle = "نتيجة تصدير نسخة JSON",
                         lastResultDetails = listOf(
                             "اسم الملف" to result.fileName,
@@ -283,36 +289,75 @@ class BackupRestoreViewModel(
         }
     }
 
-    fun inspectJsonForRestore(uri: Uri) {
+    fun inspectJsonForRestore(uri: Uri, decryptionPassphrase: String? = null) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusy = true,
                     currentOperation = "جارٍ التحقق من بنية وصحة ملف JSON...",
                     successMessage = null,
-                    errorMessage = null
+                    errorMessage = null,
+                    pendingDecryptionError = null
                 )
             }
-            val inspection = repo.inspectJsonBackup(uri)
-            if (!inspection.isValid) {
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        currentOperation = "",
-                        pendingJsonInspection = null,
-                        errorMessage = inspection.errorMessage ?: "ملف JSON غير صالح أو تالف"
-                    )
+            val inspection = repo.inspectJsonBackup(uri, decryptionPassphrase)
+            when {
+                inspection.requiresPassphrase -> {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            currentOperation = "",
+                            pendingEncryptedJsonUri = uri,
+                            pendingDecryptionError = null,
+                            pendingJsonInspection = null
+                        )
+                    }
                 }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        currentOperation = "",
-                        pendingJsonInspection = inspection
-                    )
+                !inspection.isValid && decryptionPassphrase != null -> {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            currentOperation = "",
+                            pendingEncryptedJsonUri = uri,
+                            pendingDecryptionError = inspection.errorMessage ?: "كلمة مرور فك التشفير غير صحيحة",
+                            pendingJsonInspection = null
+                        )
+                    }
+                }
+                !inspection.isValid -> {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            currentOperation = "",
+                            pendingEncryptedJsonUri = null,
+                            pendingDecryptionError = null,
+                            pendingJsonInspection = null,
+                            errorMessage = inspection.errorMessage ?: "ملف JSON غير صالح أو تالف"
+                        )
+                    }
+                }
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            currentOperation = "",
+                            pendingEncryptedJsonUri = null,
+                            pendingDecryptionError = null,
+                            pendingJsonInspection = inspection
+                        )
+                    }
                 }
             }
         }
+    }
+
+    fun submitEncryptedJsonPassphrase(passphrase: String) {
+        val uri = _uiState.value.pendingEncryptedJsonUri ?: return
+        inspectJsonForRestore(uri, passphrase)
+    }
+
+    fun cancelEncryptedJsonPassphrase() {
+        _uiState.update { it.copy(pendingEncryptedJsonUri = null, pendingDecryptionError = null) }
     }
 
     fun cancelPendingJsonRestore() {

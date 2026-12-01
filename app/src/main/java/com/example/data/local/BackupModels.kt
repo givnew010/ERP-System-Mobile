@@ -168,6 +168,7 @@ data class JsonBackupInspection(
     val tableCounts: Map<String, Int>,
     val isLegacyFormat: Boolean,
     val isValid: Boolean,
+    val requiresPassphrase: Boolean = false,
     val errorMessage: String? = null,
     val envelope: JsonBackupEnvelope? = null
 )

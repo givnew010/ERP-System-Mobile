@@ -19,8 +19,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.BackupHistoryEntry
@@ -73,16 +76,132 @@ fun BackupRestoreScreen(
         if (uri != null) backupVm.inspectSqliteForRestore(uri)
     }
 
+    var showJsonExportOptionsDialog by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+
     val exportJsonLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        if (uri != null) backupVm.exportJsonBackup(uri)
+        val pass = pendingExportPassphrase
+        pendingExportPassphrase = null
+        if (uri != null) backupVm.exportJsonBackup(uri, encryptionPassphrase = pass)
     }
 
     val importJsonLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) backupVm.inspectJsonForRestore(uri)
+    }
+
+    if (showJsonExportOptionsDialog) {
+        var useEncryption by remember { mutableStateOf(false) }
+        var passphrase by remember { mutableStateOf("") }
+        val passphraseValid = !useEncryption || passphrase.trim().length >= 6
+        AlertDialog(
+            onDismissRequest = { showJsonExportOptionsDialog = false },
+            icon = {
+                Icon(Icons.Filled.EnhancedEncryption, contentDescription = "خيارات تصدير JSON", tint = MaterialTheme.colorScheme.primary)
+            },
+            title = { Text("تصدير نسخة JSON الآمنة", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "يتم تجريد كلمات المرور تلقائياً من ملف JSON. يمكنك اختيار تشفير الملف بالكامل بكلمة مرور (AES-256-GCM).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { useEncryption = !useEncryption }
+                    ) {
+                        Checkbox(checked = useEncryption, onCheckedChange = { useEncryption = it })
+                        Text("تشفير النسخة الاحتياطية بكلمة مرور", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    }
+                    if (useEncryption) {
+                        OutlinedTextField(
+                            value = passphrase,
+                            onValueChange = { passphrase = it },
+                            label = { Text("كلمة مرور التشفير (6 أحرف فأكثر)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("json_export_passphrase_input")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = passphraseValid,
+                    onClick = {
+                        pendingExportPassphrase = if (useEncryption) passphrase.trim() else null
+                        showJsonExportOptionsDialog = false
+                        exportJsonLauncher.launch(backupVm.suggestedJsonFileName())
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(if (useEncryption) "تشفير وتصدير" else "تصدير")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showJsonExportOptionsDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    uiState.pendingEncryptedJsonUri?.let {
+        var decryptPassphrase by remember(it) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { backupVm.cancelEncryptedJsonPassphrase() },
+            icon = {
+                Icon(Icons.Filled.Lock, contentDescription = "فك تشفير النسخة الاحتياطية", tint = MaterialTheme.colorScheme.primary)
+            },
+            title = { Text("نسخة احتياطية مشفرة", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "هذا الملف مشفر بخوارزمية AES-256-GCM. أدخل كلمة مرور فك التشفير للمتابعة:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = decryptPassphrase,
+                        onValueChange = { decryptPassphrase = it },
+                        label = { Text("كلمة مرور فك التشفير") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("json_decrypt_passphrase_input")
+                    )
+                    uiState.pendingDecryptionError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = decryptPassphrase.isNotBlank(),
+                    onClick = { backupVm.submitEncryptedJsonPassphrase(decryptPassphrase) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("فك التشفير وفحص")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { backupVm.cancelEncryptedJsonPassphrase() },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 
     // Confirmation Dialog for SQLite Restore
@@ -480,7 +599,7 @@ fun BackupRestoreScreen(
                         enabled = canModify && !uiState.isBusy,
                         isPrimary = true,
                         testTag = "json_export_button",
-                        onClick = { exportJsonLauncher.launch(backupVm.suggestedJsonFileName()) },
+                        onClick = { showJsonExportOptionsDialog = true },
                         modifier = mod
                     )
                 },

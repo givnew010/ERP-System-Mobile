@@ -6,6 +6,12 @@ interface AccountingApiService {
     @POST("auth/login")
     suspend fun login(@Body req: LoginRequest): LoginResponse
 
+    @POST("auth/logout")
+    suspend fun logout(): ApiStatusResponse
+
+    @GET("auth/me")
+    suspend fun getMe(): UserDto
+
     @GET("dashboard/summary")
     suspend fun getDashboardSummary(): DashboardSummaryDto
 

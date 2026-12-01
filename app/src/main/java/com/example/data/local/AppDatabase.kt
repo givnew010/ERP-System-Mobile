@@ -35,9 +35,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         JournalEntryEntity::class,
         JournalLineEntity::class,
         AuditLogEntity::class,
-        SequenceEntity::class
+        SequenceEntity::class,
+        RevokedTokenEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -46,7 +47,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_NAME = "almizan_erp.db"
         const val DATABASE_LOGICAL_NAME = "almizan_erp"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
 
         val ALL_TABLE_NAMES = listOf(
             "branches",
@@ -78,9 +79,29 @@ abstract class AppDatabase : RoomDatabase() {
             "sequences"
         )
 
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE users ADD COLUMN permissionsJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE users ADD COLUMN tokenVersion INTEGER NOT NULL DEFAULT 1")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `revoked_tokens` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `jti` TEXT NOT NULL,
+                        `userId` INTEGER NOT NULL,
+                        `expiresAtEpochSec` INTEGER NOT NULL,
+                        `revokedAt` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_revoked_tokens_jti` ON `revoked_tokens` (`jti`)"
+                )
             }
         }
 
@@ -102,7 +123,7 @@ abstract class AppDatabase : RoomDatabase() {
                         context.applicationContext,
                         AppDatabase::class.java,
                         DATABASE_NAME
-                    ).addMigrations(MIGRATION_1_2)
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                         .build()
                         .also { INSTANCE = it }
                 }

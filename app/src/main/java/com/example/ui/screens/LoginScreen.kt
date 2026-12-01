@@ -30,8 +30,8 @@ fun LoginScreen(
     serverUrl: String,
     onLogin: (String, String) -> Unit
 ) {
-    var username by remember { mutableStateOf("admin") }
-    var password by remember { mutableStateOf("admin123") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
 
     Box(
@@ -167,12 +167,6 @@ fun LoginScreen(
                         Text("تسجيل الدخول للنظام", style = MaterialTheme.typography.labelLarge)
                     }
                 }
-
-                Text(
-                    text = "حساب المدير الافتراضي: admin / admin123",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }

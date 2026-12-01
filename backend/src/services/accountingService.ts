@@ -19,6 +19,48 @@ async function getSystemAccountId(key: SystemAccountKey): Promise<number> {
   return mapped.accountId;
 }
 
+const SENSITIVE_AUDIT_KEYS = new Set([
+  'password',
+  'passwordhash',
+  'token',
+  'refreshtoken',
+  'jwt',
+  'secret',
+  'authorization',
+  'cookie',
+]);
+
+function sanitizeAuditString(input: string): string {
+  return input
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 500);
+}
+
+function redactAuditValue(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return value;
+  if (depth > 4) return '[TRUNCATED]';
+  if (typeof value === 'string') return sanitizeAuditString(value);
+  if (typeof value === 'number' || typeof value === 'boolean') return value;
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((item) => redactAuditValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_AUDIT_KEYS.has(k.toLowerCase())) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = redactAuditValue(v, depth + 1);
+      }
+    }
+    return out;
+  }
+  return String(value);
+}
+
 export async function recordAuditLog(
   tableName: string,
   action: string,
@@ -26,13 +68,15 @@ export async function recordAuditLog(
   oldData?: unknown,
   newData?: unknown
 ) {
+  const safeOld = oldData !== undefined && oldData !== null ? redactAuditValue(oldData) : null;
+  const safeNew = newData !== undefined && newData !== null ? redactAuditValue(newData) : null;
   await prisma.auditLog.create({
     data: {
-      tableName,
-      action,
+      tableName: sanitizeAuditString(tableName).slice(0, 80) || 'System',
+      action: sanitizeAuditString(action).slice(0, 80) || 'EVENT',
       userId: userId ?? null,
-      oldData: oldData ? (oldData as Prisma.InputJsonValue) : Prisma.JsonNull,
-      newData: newData ? (newData as Prisma.InputJsonValue) : Prisma.JsonNull,
+      oldData: safeOld !== null ? (safeOld as Prisma.InputJsonValue) : Prisma.JsonNull,
+      newData: safeNew !== null ? (safeNew as Prisma.InputJsonValue) : Prisma.JsonNull,
     },
   });
 }

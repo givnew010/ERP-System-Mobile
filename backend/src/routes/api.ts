@@ -1,6 +1,4 @@
-import { Router } from 'express';
-import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import { Router, Request, Response, NextFunction } from 'express';
 import {
   prisma,
   nextSequence,
@@ -8,63 +6,310 @@ import {
   postPurchaseInvoice,
   recordAuditLog,
 } from '../services/accountingService';
+import {
+  buildSectionPermissionsDto,
+  issueJwt,
+  requireAuth,
+  SectionPermissionDto,
+} from '../middleware/auth';
+import {
+  canAccessAllBranches,
+  enforceBranchAccess,
+  isBranchAllowed,
+  requireAnyView,
+  requirePermission,
+  resolveWarehouseBranchId,
+} from '../middleware/rbac';
+import {
+  hashPassword,
+  validateNewPassword,
+  verifyPasswordWithMigration,
+} from '../utils/password';
+import {
+  branchSchema,
+  categorySchema,
+  currencySchema,
+  customerSchema,
+  importCustomersSchema,
+  loginSchema,
+  parseBody,
+  parsePositiveId,
+  productSchema,
+  purchaseInvoiceSchema,
+  salesInvoiceSchema,
+  supplierSchema,
+  unitSchema,
+  userCreateSchema,
+  userUpdateSchema,
+  warehouseSchema,
+} from '../validation/schemas';
 
 const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET || 'almizan-dev-secret-change-me';
 
-// Auth
-router.post('/auth/login', async (req, res) => {
-  try {
-    const { username, password } = req.body;
+const asyncHandler =
+  (fn: (req: Request, res: Response, next: NextFunction) => Promise<any>) =>
+  (req: Request, res: Response, next: NextFunction) =>
+    Promise.resolve(fn(req, res, next)).catch((err) => handleRouteError(res, err));
+
+function handleRouteError(res: Response, err: any) {
+  if (err && typeof err.code === 'string') {
+    if (err.code === 'P2002') {
+      return res.status(400).json({ error: 'توجد قيمة مكررة تتعارض مع سجل حالي' });
+    }
+    if (err.code === 'P2025') {
+      return res.status(404).json({ error: 'السجل المطلوب غير موجود' });
+    }
+    if (err.code === 'P2003') {
+      return res.status(400).json({ error: 'مرجع السجل المرتبط غير صالح' });
+    }
+  }
+  return res.status(500).json({ error: 'حدث خطأ داخلي أثناء معالجة الطلب' });
+}
+
+function buildPermissionCodesFromDto(permissions: SectionPermissionDto[]): string[] {
+  const codes: string[] = [];
+  for (const p of permissions) {
+    if (!p.canView) continue;
+    codes.push(`${p.sectionRoute}:view`);
+    if (p.canAdd) codes.push(`${p.sectionRoute}:add`);
+    if (p.canEdit) codes.push(`${p.sectionRoute}:edit`);
+    if (p.canDelete) codes.push(`${p.sectionRoute}:delete`);
+    if (p.canPost) codes.push(`${p.sectionRoute}:post`);
+    if (p.canPrint) codes.push(`${p.sectionRoute}:print`);
+  }
+  return codes;
+}
+
+async function syncUserRoleAndPermissions(
+  userId: number,
+  roleNameInput: string,
+  permissions: SectionPermissionDto[]
+) {
+  const cleanRole = roleNameInput.trim() || `user_role_${userId}`;
+  const isCustomRole = permissions.length > 0 && cleanRole !== 'مدير النظام';
+  const roleKeyName = isCustomRole ? `${cleanRole}#u${userId}` : cleanRole;
+
+  const roleRecord = await prisma.role.upsert({
+    where: { name: roleKeyName },
+    update: {},
+    create: { name: roleKeyName },
+  });
+
+  await prisma.userRole.deleteMany({ where: { userId } });
+  await prisma.userRole.create({
+    data: { userId, roleId: roleRecord.id },
+  });
+
+  if (permissions.length > 0) {
+    const codes = buildPermissionCodesFromDto(permissions);
+    await prisma.rolePermission.deleteMany({ where: { roleId: roleRecord.id } });
+    for (const code of codes) {
+      const perm = await prisma.permission.upsert({
+        where: { code },
+        update: {},
+        create: { code, name: code },
+      });
+      await prisma.rolePermission.create({
+        data: { roleId: roleRecord.id, permissionId: perm.id },
+      });
+    }
+  }
+}
+
+function formatSafeUserDto(user: {
+  id: number;
+  no: number | null;
+  username: string;
+  name: string;
+  email: string;
+  isActive: boolean;
+  branchId: number | null;
+  branch?: { name: string } | null;
+  userRoles?: Array<{
+    role: {
+      name: string;
+      rolePermissions?: Array<{ permission: { code: string } }>;
+    };
+  }>;
+}) {
+  const rawRole = user.userRoles?.[0]?.role.name ?? 'محاسب';
+  const displayRole = rawRole.includes('#u') ? rawRole.split('#u')[0] : rawRole;
+  const codes = new Set<string>();
+  for (const ur of user.userRoles ?? []) {
+    for (const rp of ur.role.rolePermissions ?? []) {
+      codes.add(rp.permission.code);
+    }
+  }
+  const { permissionsDto } = buildSectionPermissionsDto(displayRole, codes);
+  return {
+    id: user.id,
+    no: user.no ?? user.id,
+    username: user.username,
+    name: user.name,
+    email: user.email,
+    role: displayRole,
+    isActive: user.isActive,
+    branchId: user.branchId,
+    branchName: user.branch?.name ?? 'الفرع الرئيسي',
+    permissions: permissionsDto,
+  };
+}
+
+// ==================== Public Auth Routes ====================
+router.post(
+  '/auth/login',
+  asyncHandler(async (req, res) => {
+    const body = parseBody(loginSchema, req, res);
+    if (!body) return;
+
     const user = await prisma.user.findUnique({
-      where: { username },
-      include: { userRoles: { include: { role: true } }, branch: true },
-    });
-    if (!user || !user.isActive) {
-      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة أو الحساب موقوف' });
-    }
-    const valid = await bcrypt.compare(password, user.password);
-    if (!valid) {
-      return res.status(401).json({ error: 'كلمة المرور غير صحيحة' });
-    }
-    const token = jwt.sign({ userId: user.id, username: user.username }, JWT_SECRET, {
-      expiresIn: '7d',
-    });
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        username: user.username,
-        name: user.name,
-        email: user.email,
-        role: user.userRoles[0]?.role.name ?? 'محاسب',
-        branchName: user.branch?.name ?? 'الفرع الرئيسي',
+      where: { username: body.username },
+      include: {
+        userRoles: {
+          include: {
+            role: {
+              include: { rolePermissions: { include: { permission: true } } },
+            },
+          },
+        },
+        branch: true,
       },
     });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
+
+    if (!user) {
+      await recordAuditLog('Auth', 'AUTH_LOGIN_FAILED', null, null, {
+        username: body.username,
+        reason: 'unknown_user',
+      }).catch(() => {});
+      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة' });
+    }
+
+    const verify = await verifyPasswordWithMigration(body.password, user.password);
+    if (!verify.valid) {
+      await recordAuditLog('Auth', 'AUTH_LOGIN_FAILED', user.id, null, {
+        username: user.username,
+        reason: 'invalid_password',
+      }).catch(() => {});
+      return res.status(401).json({ error: 'بيانات الدخول غير صحيحة' });
+    }
+
+    if (!user.isActive) {
+      await recordAuditLog('Auth', 'AUTH_LOGIN_FAILED', user.id, null, {
+        username: user.username,
+        reason: 'inactive_account',
+      }).catch(() => {});
+      return res.status(401).json({ error: 'الحساب موقوف، يرجى التواصل مع الإدارة' });
+    }
+
+    if (verify.needsRehash) {
+      const rehashed = await hashPassword(body.password);
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { password: rehashed },
+      });
+      await recordAuditLog('User', 'LEGACY_PASSWORD_MIGRATED', user.id, null, {
+        username: user.username,
+      }).catch(() => {});
+    }
+
+    await prisma.revokedToken
+      .deleteMany({ where: { expiresAt: { lt: new Date() } } })
+      .catch(() => {});
+
+    const safeUser = formatSafeUserDto(user);
+    const { token, expiresAt } = issueJwt({
+      id: user.id,
+      username: user.username,
+      role: safeUser.role,
+      branchId: user.branchId,
+      tokenVersion: user.tokenVersion,
+    });
+
+    await recordAuditLog('Auth', 'AUTH_LOGIN_SUCCESS', user.id, null, {
+      username: user.username,
+    }).catch(() => {});
+
+    return res.json({
+      token,
+      expiresAt,
+      user: safeUser,
+    });
+  })
+);
+
+// ==================== Protected Auth Routes ====================
+router.use(requireAuth);
+
+router.post(
+  '/auth/logout',
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    await prisma.revokedToken.upsert({
+      where: { jti: auth.jti },
+      update: {},
+      create: {
+        jti: auth.jti,
+        userId: auth.id,
+        expiresAt: new Date(auth.expEpochSec * 1000),
+      },
+    });
+    await prisma.revokedToken
+      .deleteMany({ where: { expiresAt: { lt: new Date() } } })
+      .catch(() => {});
+    await recordAuditLog('Auth', 'AUTH_LOGOUT', auth.id, null, {
+      username: auth.username,
+    }).catch(() => {});
+    res.json({ ok: true, message: 'تم تسجيل الخروج بنجاح' });
+  })
+);
+
+router.get('/auth/me', (req, res) => {
+  const auth = req.auth!;
+  res.json({
+    id: auth.id,
+    no: auth.no ?? auth.id,
+    username: auth.username,
+    name: auth.name,
+    email: auth.email,
+    role: auth.role,
+    isActive: auth.isActive,
+    branchId: auth.branchId,
+    branchName: auth.branchName,
+    permissions: auth.permissionsDto,
+  });
 });
 
-// Dashboard Summary
-router.get('/dashboard/summary', async (_req, res) => {
-  try {
+// ==================== Dashboard Summary ====================
+router.get(
+  '/dashboard/summary',
+  requirePermission('dashboard', 'view'),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const branchFilter = canAccessAllBranches(auth)
+      ? {}
+      : { branchId: auth.branchId };
+
     const [salesAgg, purchasesAgg, productsCount, customersCount, suppliersCount, stocks] =
       await Promise.all([
         prisma.invoiceSales.aggregate({
-          where: { status: 'posted' },
+          where: { status: 'posted', ...branchFilter },
           _sum: { netAmount: true },
           _count: true,
         }),
         prisma.invoicePurchase.aggregate({
-          where: { status: 'posted' },
+          where: { status: 'posted', ...branchFilter },
           _sum: { netAmount: true },
           _count: true,
         }),
         prisma.product.count(),
         prisma.customer.count(),
         prisma.supplier.count(),
-        prisma.productStock.findMany({ include: { productUnits: true } }),
+        prisma.productStock.findMany({
+          where: canAccessAllBranches(auth)
+            ? {}
+            : { warehouse: { branchId: auth.branchId } },
+          include: { productUnits: true },
+        }),
       ]);
 
     const inventoryValue = stocks.reduce((sum, st) => {
@@ -82,14 +327,13 @@ router.get('/dashboard/summary', async (_req, res) => {
       customersCount,
       suppliersCount,
     });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
+  })
+);
 
-// Next Sequential Numbers (last saved + 1)
-router.get('/sequences/next', async (_req, res) => {
-  try {
+// ==================== Sequences ====================
+router.get(
+  '/sequences/next',
+  asyncHandler(async (_req, res) => {
     const [
       branch,
       warehouse,
@@ -137,373 +381,1037 @@ router.get('/sequences/next', async (_req, res) => {
       purchaseReturn: (purchaseReturn._max.invoiceNo ?? 100) + 1,
       adjustment: (adjustment._max.id ?? 100) + 1,
     });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
+  })
+);
 
-// Branches
-router.get('/branches', async (_req, res) => {
-  res.json(await prisma.branch.findMany({ orderBy: { id: 'desc' } }));
-});
-router.post('/branches', async (req, res) => {
-  const no = req.body.no || (await nextSequence('branch'));
-  res.status(201).json(await prisma.branch.create({ data: { ...req.body, no } }));
-});
-router.put('/branches/:id', async (req, res) => {
-  res.json(await prisma.branch.update({ where: { id: Number(req.params.id) }, data: req.body }));
-});
-router.delete('/branches/:id', async (req, res) => {
-  await prisma.branch.delete({ where: { id: Number(req.params.id) } });
-  res.json({ ok: true });
-});
+// ==================== Branches ====================
+router.get(
+  '/branches',
+  requireAnyView([
+    'settings_branches',
+    'settings_warehouses',
+    'settings_general',
+    'settings_users',
+  ]),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const branches = await prisma.branch.findMany({
+      where: canAccessAllBranches(auth) ? {} : { id: auth.branchId ?? undefined },
+      orderBy: { id: 'desc' },
+    });
+    res.json(branches);
+  })
+);
+router.post(
+  '/branches',
+  requirePermission('settings_branches', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(branchSchema, req, res);
+    if (!body) return;
+    const no = await nextSequence('branch');
+    const created = await prisma.branch.create({
+      data: {
+        no,
+        name: body.name,
+        address: body.address ?? null,
+        phone: body.phone ?? null,
+        managerName: body.managerName ?? null,
+      },
+    });
+    await recordAuditLog('Branch', 'CREATE', req.auth!.id, null, created).catch(() => {});
+    res.status(201).json(created);
+  })
+);
+router.put(
+  '/branches/:id',
+  requirePermission('settings_branches', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفرع غير صالح' });
+    const body = parseBody(branchSchema, req, res);
+    if (!body) return;
+    const updated = await prisma.branch.update({
+      where: { id },
+      data: {
+        name: body.name,
+        address: body.address ?? null,
+        phone: body.phone ?? null,
+        managerName: body.managerName ?? null,
+      },
+    });
+    await recordAuditLog('Branch', 'UPDATE', req.auth!.id, null, updated).catch(() => {});
+    res.json(updated);
+  })
+);
+router.delete(
+  '/branches/:id',
+  requirePermission('settings_branches', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفرع غير صالح' });
+    await prisma.branch.delete({ where: { id } });
+    await recordAuditLog('Branch', 'DELETE', req.auth!.id, { id }, null).catch(() => {});
+    res.json({ ok: true });
+  })
+);
 
-// Warehouses
-router.get('/warehouses', async (_req, res) => {
-  res.json(await prisma.warehouse.findMany({ include: { branch: true }, orderBy: { id: 'desc' } }));
-});
-router.post('/warehouses', async (req, res) => {
-  const no = req.body.no || (await nextSequence('warehouse'));
-  res.status(201).json(await prisma.warehouse.create({ data: { ...req.body, no } }));
-});
-router.put('/warehouses/:id', async (req, res) => {
-  res.json(await prisma.warehouse.update({ where: { id: Number(req.params.id) }, data: req.body }));
-});
-router.delete('/warehouses/:id', async (req, res) => {
-  await prisma.warehouse.delete({ where: { id: Number(req.params.id) } });
-  res.json({ ok: true });
-});
+// ==================== Warehouses ====================
+router.get(
+  '/warehouses',
+  requireAnyView([
+    'settings_warehouses',
+    'sales_invoice',
+    'purchase_invoice',
+    'products',
+    'inventory_count',
+    'settings_general',
+  ]),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const list = await prisma.warehouse.findMany({
+      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
+      include: { branch: true },
+      orderBy: { id: 'desc' },
+    });
+    res.json(list);
+  })
+);
+router.post(
+  '/warehouses',
+  requirePermission('settings_warehouses', 'add'),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const body = parseBody(warehouseSchema, req, res);
+    if (!body) return;
+    const effectiveBranchId = canAccessAllBranches(auth)
+      ? body.branchId ?? auth.branchId ?? 1
+      : auth.branchId;
+    if (!(await enforceBranchAccess(req, res, effectiveBranchId))) return;
+    const no = await nextSequence('warehouse');
+    const created = await prisma.warehouse.create({
+      data: {
+        no,
+        name: body.name,
+        address: body.address ?? null,
+        phone: body.phone ?? null,
+        branchId: effectiveBranchId,
+      },
+    });
+    res.status(201).json(created);
+  })
+);
+router.put(
+  '/warehouses/:id',
+  requirePermission('settings_warehouses', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المستودع غير صالح' });
+    const existing = await prisma.warehouse.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'المستودع غير موجود' });
+    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
 
-// Categories
-router.get('/categories', async (_req, res) => {
-  res.json(await prisma.category.findMany({ orderBy: { id: 'desc' } }));
-});
-router.post('/categories', async (req, res) => {
-  const no = req.body.no || (await nextSequence('category'));
-  res.status(201).json(await prisma.category.create({ data: { ...req.body, no } }));
-});
-router.put('/categories/:id', async (req, res) => {
-  res.json(await prisma.category.update({ where: { id: Number(req.params.id) }, data: req.body }));
-});
-router.delete('/categories/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const count = await prisma.product.count({ where: { categoryId: id } });
-  if (count > 0) return res.status(400).json({ error: 'لا يمكن حذف تصنيف مرتبط بمنتجات' });
-  await prisma.category.delete({ where: { id } });
-  res.json({ ok: true });
-});
+    const body = parseBody(warehouseSchema, req, res);
+    if (!body) return;
+    const effectiveBranchId = canAccessAllBranches(req.auth!)
+      ? body.branchId ?? existing.branchId
+      : existing.branchId;
 
-// Units
-router.get('/units', async (_req, res) => {
-  res.json(await prisma.unit.findMany({ orderBy: { id: 'desc' } }));
-});
-router.post('/units', async (req, res) => {
-  const no = req.body.no || (await nextSequence('unit'));
-  res.status(201).json(await prisma.unit.create({ data: { ...req.body, no } }));
-});
-router.put('/units/:id', async (req, res) => {
-  res.json(await prisma.unit.update({ where: { id: Number(req.params.id) }, data: req.body }));
-});
-router.delete('/units/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const count = await prisma.productUnit.count({ where: { unitId: id } });
-  if (count > 0) return res.status(400).json({ error: 'لا يمكن حذف وحدة مستخدمة في منتجات' });
-  await prisma.unit.delete({ where: { id } });
-  res.json({ ok: true });
-});
+    const updated = await prisma.warehouse.update({
+      where: { id },
+      data: {
+        name: body.name,
+        address: body.address ?? null,
+        phone: body.phone ?? null,
+        branchId: effectiveBranchId,
+      },
+    });
+    res.json(updated);
+  })
+);
+router.delete(
+  '/warehouses/:id',
+  requirePermission('settings_warehouses', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المستودع غير صالح' });
+    const existing = await prisma.warehouse.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'المستودع غير موجود' });
+    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    await prisma.warehouse.delete({ where: { id } });
+    res.json({ ok: true });
+  })
+);
 
-// Currencies
-router.get('/currencies', async (_req, res) => {
-  res.json(await prisma.currency.findMany({ orderBy: { id: 'desc' } }));
-});
-router.post('/currencies', async (req, res) => {
-  res.status(201).json(await prisma.currency.create({ data: req.body }));
-});
-router.put('/currencies/:id', async (req, res) => {
-  res.json(await prisma.currency.update({ where: { id: Number(req.params.id) }, data: req.body }));
-});
-router.delete('/currencies/:id', async (req, res) => {
-  await prisma.currency.delete({ where: { id: Number(req.params.id) } });
-  res.json({ ok: true });
-});
-
-// Customers + Import + Statement
-router.get('/customers', async (_req, res) => {
-  res.json(await prisma.customer.findMany({ orderBy: { id: 'desc' } }));
-});
-router.post('/customers', async (req, res) => {
-  const no = req.body.no || (await nextSequence('customer'));
-  const opening = Number(req.body.openingBalance || 0);
-  const created = await prisma.customer.create({
-    data: { ...req.body, no, currentBalance: req.body.currentBalance ?? opening },
-  });
-  await recordAuditLog('Customer', 'CREATE', null, null, created);
-  res.status(201).json(created);
-});
-router.post('/customers/import', async (req, res) => {
-  const rows = Array.isArray(req.body.rows) ? req.body.rows : [];
-  const created = [];
-  for (const row of rows) {
-    const no = await nextSequence('customer');
-    created.push(
-      await prisma.customer.create({
+// ==================== Categories ====================
+router.get(
+  '/categories',
+  requireAnyView(['categories', 'products', 'reports_products']),
+  asyncHandler(async (_req, res) => {
+    res.json(await prisma.category.findMany({ orderBy: { id: 'desc' } }));
+  })
+);
+router.post(
+  '/categories',
+  requirePermission('categories', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(categorySchema, req, res);
+    if (!body) return;
+    const no = await nextSequence('category');
+    res.status(201).json(
+      await prisma.category.create({
         data: {
           no,
-          name: row.name,
-          phone: row.phone,
-          address: row.address,
-          openingBalance: Number(row.openingBalance || 0),
-          currentBalance: Number(row.openingBalance || 0),
-          balanceType: row.balanceType || 'debit',
+          name: body.name,
+          description: body.description ?? null,
+          parentId: body.parentId ?? null,
         },
       })
     );
-  }
-  res.status(201).json({ importedCount: created.length, items: created });
-});
-router.put('/customers/:id', async (req, res) => {
-  res.json(await prisma.customer.update({ where: { id: Number(req.params.id) }, data: req.body }));
-});
-router.delete('/customers/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const invCount = await prisma.invoiceSales.count({ where: { customerId: id } });
-  if (invCount > 0) return res.status(400).json({ error: 'لا يمكن حذف عميل مرتبط بفواتير مبيعات' });
-  await prisma.customer.delete({ where: { id } });
-  res.json({ ok: true });
-});
+  })
+);
+router.put(
+  '/categories/:id',
+  requirePermission('categories', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف التصنيف غير صالح' });
+    const body = parseBody(categorySchema, req, res);
+    if (!body) return;
+    res.json(
+      await prisma.category.update({
+        where: { id },
+        data: {
+          name: body.name,
+          description: body.description ?? null,
+          parentId: body.parentId ?? null,
+        },
+      })
+    );
+  })
+);
+router.delete(
+  '/categories/:id',
+  requirePermission('categories', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف التصنيف غير صالح' });
+    const count = await prisma.product.count({ where: { categoryId: id } });
+    if (count > 0) return res.status(400).json({ error: 'لا يمكن حذف تصنيف مرتبط بمنتجات' });
+    await prisma.category.delete({ where: { id } });
+    res.json({ ok: true });
+  })
+);
 
-// Suppliers + Import
-router.get('/suppliers', async (_req, res) => {
-  res.json(await prisma.supplier.findMany({ orderBy: { id: 'desc' } }));
-});
-router.post('/suppliers', async (req, res) => {
-  const no = req.body.no || (await nextSequence('supplier'));
-  const opening = Number(req.body.openingBalance || 0);
-  const created = await prisma.supplier.create({
-    data: { ...req.body, no, currentBalance: req.body.currentBalance ?? opening },
-  });
-  res.status(201).json(created);
-});
-router.put('/suppliers/:id', async (req, res) => {
-  res.json(await prisma.supplier.update({ where: { id: Number(req.params.id) }, data: req.body }));
-});
-router.delete('/suppliers/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const invCount = await prisma.invoicePurchase.count({ where: { supplierId: id } });
-  if (invCount > 0) return res.status(400).json({ error: 'لا يمكن حذف مورد مرتبط بفواتير مشتريات' });
-  await prisma.supplier.delete({ where: { id } });
-  res.json({ ok: true });
-});
+// ==================== Units ====================
+router.get(
+  '/units',
+  requireAnyView(['units', 'products']),
+  asyncHandler(async (_req, res) => {
+    res.json(await prisma.unit.findMany({ orderBy: { id: 'desc' } }));
+  })
+);
+router.post(
+  '/units',
+  requirePermission('units', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(unitSchema, req, res);
+    if (!body) return;
+    const no = await nextSequence('unit');
+    res.status(201).json(
+      await prisma.unit.create({
+        data: { no, name: body.name, description: body.description ?? null },
+      })
+    );
+  })
+);
+router.put(
+  '/units/:id',
+  requirePermission('units', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الوحدة غير صالح' });
+    const body = parseBody(unitSchema, req, res);
+    if (!body) return;
+    res.json(
+      await prisma.unit.update({
+        where: { id },
+        data: { name: body.name, description: body.description ?? null },
+      })
+    );
+  })
+);
+router.delete(
+  '/units/:id',
+  requirePermission('units', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الوحدة غير صالح' });
+    const count = await prisma.productUnit.count({ where: { unitId: id } });
+    if (count > 0) return res.status(400).json({ error: 'لا يمكن حذف وحدة مستخدمة في منتجات' });
+    await prisma.unit.delete({ where: { id } });
+    res.json({ ok: true });
+  })
+);
 
-// Products + ProductStock + ProductUnits
-router.get('/products', async (_req, res) => {
-  const products = await prisma.product.findMany({
-    include: {
-      category: true,
-      productStock: {
-        include: {
-          warehouse: true,
-          productUnits: { include: { unit: true } },
+// ==================== Currencies ====================
+router.get(
+  '/currencies',
+  requireAnyView([
+    'settings_currencies',
+    'sales_invoice',
+    'purchase_invoice',
+    'sales_return',
+    'purchase_return',
+    'settings_general',
+  ]),
+  asyncHandler(async (_req, res) => {
+    res.json(await prisma.currency.findMany({ orderBy: { id: 'desc' } }));
+  })
+);
+router.post(
+  '/currencies',
+  requirePermission('settings_currencies', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(currencySchema, req, res);
+    if (!body) return;
+    const no = await nextSequence('currency');
+    res.status(201).json(
+      await prisma.currency.create({
+        data: {
+          no,
+          code: body.code.toUpperCase(),
+          name: body.name,
+          symbol: body.symbol ?? null,
+          decimal: body.decimal,
+          exchangeRate: body.exchangeRate,
+          isDefault: body.isDefault,
+        },
+      })
+    );
+  })
+);
+router.put(
+  '/currencies/:id',
+  requirePermission('settings_currencies', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف العملة غير صالح' });
+    const body = parseBody(currencySchema, req, res);
+    if (!body) return;
+    res.json(
+      await prisma.currency.update({
+        where: { id },
+        data: {
+          code: body.code.toUpperCase(),
+          name: body.name,
+          symbol: body.symbol ?? null,
+          decimal: body.decimal,
+          exchangeRate: body.exchangeRate,
+          isDefault: body.isDefault,
+        },
+      })
+    );
+  })
+);
+router.delete(
+  '/currencies/:id',
+  requirePermission('settings_currencies', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف العملة غير صالح' });
+    await prisma.currency.delete({ where: { id } });
+    res.json({ ok: true });
+  })
+);
+
+// ==================== Users & Permissions ====================
+router.get(
+  '/users',
+  requirePermission('settings_users', 'view'),
+  asyncHandler(async (_req, res) => {
+    const users = await prisma.user.findMany({
+      include: {
+        userRoles: {
+          include: {
+            role: {
+              include: { rolePermissions: { include: { permission: true } } },
+            },
+          },
+        },
+        branch: true,
+      },
+      orderBy: { id: 'desc' },
+    });
+    res.json(users.map((u) => formatSafeUserDto(u)));
+  })
+);
+router.post(
+  '/users',
+  requirePermission('settings_users', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(userCreateSchema, req, res);
+    if (!body) return;
+    const strengthErr = validateNewPassword(body.password);
+    if (strengthErr) return res.status(400).json({ error: strengthErr });
+
+    const passwordHash = await hashPassword(body.password);
+    const no = await nextSequence('user');
+    const created = await prisma.user.create({
+      data: {
+        no,
+        username: body.username,
+        name: body.name,
+        email: body.email,
+        password: passwordHash,
+        isActive: body.isActive,
+        branchId: body.branchId ?? req.auth!.branchId ?? 1,
+        tokenVersion: 1,
+      },
+    });
+    await syncUserRoleAndPermissions(created.id, body.role, body.permissions);
+
+    const full = await prisma.user.findUniqueOrThrow({
+      where: { id: created.id },
+      include: {
+        userRoles: {
+          include: {
+            role: {
+              include: { rolePermissions: { include: { permission: true } } },
+            },
+          },
+        },
+        branch: true,
+      },
+    });
+    await recordAuditLog('User', 'CREATE', req.auth!.id, null, {
+      id: full.id,
+      username: full.username,
+    }).catch(() => {});
+    await recordAuditLog('User', 'PERMISSION_CHANGE', req.auth!.id, null, {
+      targetUser: full.username,
+    }).catch(() => {});
+    res.status(201).json(formatSafeUserDto(full));
+  })
+);
+router.put(
+  '/users/:id',
+  requirePermission('settings_users', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المستخدم غير صالح' });
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'المستخدم غير موجود' });
+
+    const body = parseBody(userUpdateSchema, req, res);
+    if (!body) return;
+
+    const passwordChanged = body.password.trim().length > 0;
+    let passwordHash = existing.password;
+    if (passwordChanged) {
+      const strengthErr = validateNewPassword(body.password);
+      if (strengthErr) return res.status(400).json({ error: strengthErr });
+      passwordHash = await hashPassword(body.password);
+    }
+
+    const effectiveActive = id === 1 ? true : body.isActive;
+    const deactivated = existing.isActive && !effectiveActive;
+    const permissionsProvided = body.permissions.length > 0;
+    const bumpTokenVersion =
+      passwordChanged || deactivated || (permissionsProvided && id !== req.auth!.id);
+
+    await prisma.user.update({
+      where: { id },
+      data: {
+        username: body.username,
+        name: body.name,
+        email: body.email,
+        password: passwordHash,
+        isActive: effectiveActive,
+        branchId: body.branchId ?? existing.branchId,
+        tokenVersion: bumpTokenVersion
+          ? existing.tokenVersion + 1
+          : existing.tokenVersion,
+      },
+    });
+
+    if (body.role || permissionsProvided) {
+      await syncUserRoleAndPermissions(id, body.role, body.permissions);
+    }
+
+    const full = await prisma.user.findUniqueOrThrow({
+      where: { id },
+      include: {
+        userRoles: {
+          include: {
+            role: {
+              include: { rolePermissions: { include: { permission: true } } },
+            },
+          },
+        },
+        branch: true,
+      },
+    });
+
+    if (passwordChanged) {
+      await recordAuditLog('User', 'PASSWORD_CHANGE', req.auth!.id, null, {
+        targetUser: full.username,
+      }).catch(() => {});
+    }
+    if (permissionsProvided) {
+      await recordAuditLog('User', 'PERMISSION_CHANGE', req.auth!.id, null, {
+        targetUser: full.username,
+      }).catch(() => {});
+    }
+    if (deactivated) {
+      await recordAuditLog('User', 'ACCOUNT_DEACTIVATED', req.auth!.id, null, {
+        targetUser: full.username,
+      }).catch(() => {});
+    }
+    res.json(formatSafeUserDto(full));
+  })
+);
+router.delete(
+  '/users/:id',
+  requirePermission('settings_users', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المستخدم غير صالح' });
+    if (id === 1 || id === req.auth!.id) {
+      return res
+        .status(400)
+        .json({ error: 'لا يمكن حذف مدير النظام الرئيسي أو الحساب النشط حالياً' });
+    }
+    await prisma.user.delete({ where: { id } });
+    await recordAuditLog('User', 'DELETE', req.auth!.id, { id }, null).catch(() => {});
+    res.json({ ok: true });
+  })
+);
+
+// ==================== Customers ====================
+router.get(
+  '/customers',
+  requireAnyView([
+    'customers',
+    'sales_invoice',
+    'sales_return',
+    'reports_customers',
+    'reports_sales',
+  ]),
+  asyncHandler(async (_req, res) => {
+    res.json(await prisma.customer.findMany({ orderBy: { id: 'desc' } }));
+  })
+);
+router.post(
+  '/customers',
+  requirePermission('customers', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(customerSchema, req, res);
+    if (!body) return;
+    const no = await nextSequence('customer');
+    const created = await prisma.customer.create({
+      data: {
+        no,
+        name: body.name,
+        email: body.email ?? null,
+        phone: body.phone ?? null,
+        address: body.address ?? null,
+        taxNumber: body.taxNumber ?? null,
+        commercialReg: body.commercialReg ?? null,
+        customerType: body.customerType ?? null,
+        isActive: body.isActive,
+        openingBalance: body.openingBalance,
+        balanceType: body.balanceType,
+        currentBalance: body.openingBalance,
+      },
+    });
+    await recordAuditLog('Customer', 'CREATE', req.auth!.id, null, created).catch(() => {});
+    res.status(201).json(created);
+  })
+);
+router.post(
+  '/customers/import',
+  requirePermission('customers', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(importCustomersSchema, req, res);
+    if (!body) return;
+    const created = [];
+    for (const row of body.rows) {
+      const no = await nextSequence('customer');
+      created.push(
+        await prisma.customer.create({
+          data: {
+            no,
+            name: row.name,
+            phone: row.phone ?? null,
+            address: row.address ?? null,
+            openingBalance: row.openingBalance,
+            currentBalance: row.openingBalance,
+            balanceType: row.balanceType,
+          },
+        })
+      );
+    }
+    await recordAuditLog('Customer', 'IMPORT', req.auth!.id, null, {
+      importedCount: created.length,
+    }).catch(() => {});
+    res.status(201).json({ importedCount: created.length, items: created });
+  })
+);
+router.put(
+  '/customers/:id',
+  requirePermission('customers', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف العميل غير صالح' });
+    const body = parseBody(customerSchema, req, res);
+    if (!body) return;
+    const updated = await prisma.customer.update({
+      where: { id },
+      data: {
+        name: body.name,
+        email: body.email ?? null,
+        phone: body.phone ?? null,
+        address: body.address ?? null,
+        taxNumber: body.taxNumber ?? null,
+        commercialReg: body.commercialReg ?? null,
+        customerType: body.customerType ?? null,
+        isActive: body.isActive,
+        openingBalance: body.openingBalance,
+        balanceType: body.balanceType,
+      },
+    });
+    res.json(updated);
+  })
+);
+router.delete(
+  '/customers/:id',
+  requirePermission('customers', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف العميل غير صالح' });
+    const invCount = await prisma.invoiceSales.count({ where: { customerId: id } });
+    if (invCount > 0) return res.status(400).json({ error: 'لا يمكن حذف عميل مرتبط بفواتير مبيعات' });
+    await prisma.customer.delete({ where: { id } });
+    res.json({ ok: true });
+  })
+);
+
+// ==================== Suppliers ====================
+router.get(
+  '/suppliers',
+  requireAnyView([
+    'suppliers',
+    'purchase_invoice',
+    'purchase_return',
+    'reports_suppliers',
+  ]),
+  asyncHandler(async (_req, res) => {
+    res.json(await prisma.supplier.findMany({ orderBy: { id: 'desc' } }));
+  })
+);
+router.post(
+  '/suppliers',
+  requirePermission('suppliers', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(supplierSchema, req, res);
+    if (!body) return;
+    const no = await nextSequence('supplier');
+    const created = await prisma.supplier.create({
+      data: {
+        no,
+        name: body.name,
+        email: body.email ?? null,
+        phone: body.phone ?? null,
+        address: body.address ?? null,
+        commercialReg: body.commercialReg ?? null,
+        supplierType: body.supplierType ?? null,
+        isActive: body.isActive,
+        openingBalance: body.openingBalance,
+        balanceType: body.balanceType,
+        currentBalance: body.openingBalance,
+      },
+    });
+    res.status(201).json(created);
+  })
+);
+router.put(
+  '/suppliers/:id',
+  requirePermission('suppliers', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المورد غير صالح' });
+    const body = parseBody(supplierSchema, req, res);
+    if (!body) return;
+    const updated = await prisma.supplier.update({
+      where: { id },
+      data: {
+        name: body.name,
+        email: body.email ?? null,
+        phone: body.phone ?? null,
+        address: body.address ?? null,
+        commercialReg: body.commercialReg ?? null,
+        supplierType: body.supplierType ?? null,
+        isActive: body.isActive,
+        openingBalance: body.openingBalance,
+        balanceType: body.balanceType,
+      },
+    });
+    res.json(updated);
+  })
+);
+router.delete(
+  '/suppliers/:id',
+  requirePermission('suppliers', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المورد غير صالح' });
+    const invCount = await prisma.invoicePurchase.count({ where: { supplierId: id } });
+    if (invCount > 0) return res.status(400).json({ error: 'لا يمكن حذف مورد مرتبط بفواتير مشتريات' });
+    await prisma.supplier.delete({ where: { id } });
+    res.json({ ok: true });
+  })
+);
+
+// ==================== Products ====================
+router.get(
+  '/products',
+  requireAnyView([
+    'products',
+    'sales_invoice',
+    'sales_return',
+    'purchase_invoice',
+    'purchase_return',
+    'inventory_count',
+    'reports_products',
+  ]),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const products = await prisma.product.findMany({
+      include: {
+        category: true,
+        productStock: {
+          where: canAccessAllBranches(auth) ? {} : { warehouse: { branchId: auth.branchId } },
+          include: {
+            warehouse: true,
+            productUnits: { include: { unit: true } },
+          },
         },
       },
-    },
-    orderBy: { id: 'desc' },
-  });
-  res.json(products);
-});
-router.post('/products', async (req, res) => {
-  const no = req.body.no || (await nextSequence('product'));
-  const { name, barcode, categoryId, warehouseId, isStopped, notes, units } = req.body;
-  const product = await prisma.product.create({
-    data: {
-      no,
-      name,
-      barcode,
-      categoryId,
-      isStopped: Boolean(isStopped ?? false),
-      notes,
-    },
-  });
-  const stock = await prisma.productStock.create({
-    data: {
-      productId: product.id,
-      warehouseId: warehouseId || 1,
-      quantity: Number(req.body.initialQuantity || 0),
-    },
-  });
-  if (Array.isArray(units)) {
-    for (const u of units) {
+      orderBy: { id: 'desc' },
+    });
+    res.json(products);
+  })
+);
+router.post(
+  '/products',
+  requirePermission('products', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(productSchema, req, res);
+    if (!body) return;
+    const whBranchId = await resolveWarehouseBranchId(body.warehouseId);
+    if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+
+    const no = await nextSequence('product');
+    const product = await prisma.product.create({
+      data: {
+        no,
+        name: body.name,
+        barcode: body.barcode ?? null,
+        categoryId: body.categoryId,
+        isStopped: body.isStopped,
+        notes: body.notes ?? null,
+      },
+    });
+    const stock = await prisma.productStock.create({
+      data: {
+        productId: product.id,
+        warehouseId: body.warehouseId,
+        quantity: body.initialQuantity,
+      },
+    });
+    for (const u of body.units) {
       await prisma.productUnit.create({
         data: {
           productStockId: stock.id,
           unitId: u.unitId,
-          isBaseUnit: Boolean(u.isBaseUnit),
-          factor: Number(u.factor || 1),
-          salePrice: Number(u.salePrice || 0),
-          purchasePrice: Number(u.purchasePrice || 0),
-          costPrice: Number(u.costPrice || 0),
+          isBaseUnit: u.isBaseUnit,
+          factor: u.factor,
+          salePrice: u.salePrice,
+          purchasePrice: u.purchasePrice,
+          costPrice: u.costPrice,
         },
       });
     }
-  }
-  res.status(201).json(product);
-});
-router.delete('/products/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const movCount = await prisma.stockMovement.count({ where: { productId: id } });
-  if (movCount > 0) return res.status(400).json({ error: 'لا يمكن حذف منتج له حركات مخزنية' });
-  await prisma.productStock.deleteMany({ where: { productId: id } });
-  await prisma.product.delete({ where: { id } });
-  res.json({ ok: true });
-});
+    res.status(201).json(product);
+  })
+);
+router.delete(
+  '/products/:id',
+  requirePermission('products', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المنتج غير صالح' });
+    const stocks = await prisma.productStock.findMany({
+      where: { productId: id },
+      include: { warehouse: true },
+    });
+    for (const st of stocks) {
+      if (!(await enforceBranchAccess(req, res, st.warehouse.branchId))) return;
+    }
+    const movCount = await prisma.stockMovement.count({ where: { productId: id } });
+    if (movCount > 0) return res.status(400).json({ error: 'لا يمكن حذف منتج له حركات مخزنية' });
+    await prisma.productStock.deleteMany({ where: { productId: id } });
+    await prisma.product.delete({ where: { id } });
+    res.json({ ok: true });
+  })
+);
 
-// Sales Invoices
-router.get('/sales-invoices', async (_req, res) => {
-  res.json(
-    await prisma.invoiceSales.findMany({
-      include: { customer: true, currency: true, items: { include: { productStock: { include: { product: true } } } } },
-      orderBy: { id: 'desc' },
-    })
-  );
-});
-router.post('/sales-invoices', async (req, res) => {
-  const no = req.body.no || (await nextSequence('sales_invoice'));
-  const { customerId, paymentType, warehouseId, currencyId, note, items } = req.body;
-  const totalAmount = (items || []).reduce((s: number, i: any) => s + i.quantity * i.price, 0);
-  const discountTotal = (items || []).reduce((s: number, i: any) => s + (i.discount || 0), 0);
-  const taxable = Math.max(0, totalAmount - discountTotal);
-  const taxAmount = Number((taxable * 0.15).toFixed(2));
-  const netAmount = Number((taxable + taxAmount).toFixed(2));
-
-  const created = await prisma.invoiceSales.create({
-    data: {
-      no,
-      date: req.body.date ? new Date(req.body.date) : new Date(),
-      isCash: paymentType === 'cash',
-      paymentType: paymentType || 'cash',
-      status: 'draft',
-      customerId,
-      warehouseId: warehouseId || 1,
-      currencyId: currencyId || 1,
-      totalAmount,
-      discountTotal,
-      taxAmount,
-      netAmount,
-      note,
-      items: {
-        create: (items || []).map((i: any) => ({
-          productStockId: i.productStockId,
-          unitName: i.unitName,
-          factor: i.factor || 1,
-          quantity: i.quantity,
-          price: i.price,
-          discount: i.discount || 0,
-        })),
+// ==================== Sales Invoices ====================
+router.get(
+  '/sales-invoices',
+  requireAnyView(['sales_invoice', 'sales_return', 'reports_sales']),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const list = await prisma.invoiceSales.findMany({
+      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
+      include: {
+        customer: true,
+        currency: true,
+        items: { include: { productStock: { include: { product: true } } } },
       },
-    },
-    include: { items: true, customer: true },
-  });
-  res.status(201).json(created);
-});
-router.post('/sales-invoices/:id/post', async (req, res) => {
-  try {
-    res.json(await postSalesInvoice(Number(req.params.id)));
-  } catch (err: any) {
-    res.status(400).json({ error: err.message });
-  }
-});
-router.delete('/sales-invoices/:id', async (req, res) => {
-  const inv = await prisma.invoiceSales.findUnique({ where: { id: Number(req.params.id) } });
-  if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-  if (inv.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف فاتورة مرحلة' });
-  await prisma.invoiceSales.delete({ where: { id: inv.id } });
-  res.json({ ok: true });
-});
+      orderBy: { id: 'desc' },
+    });
+    res.json(list);
+  })
+);
+router.post(
+  '/sales-invoices',
+  requirePermission('sales_invoice', 'add'),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const body = parseBody(salesInvoiceSchema, req, res);
+    if (!body) return;
+    const whBranchId = await resolveWarehouseBranchId(body.warehouseId);
+    if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+    const effectiveBranchId = canAccessAllBranches(auth)
+      ? whBranchId ?? auth.branchId
+      : auth.branchId;
 
-// Purchase Invoices
-router.get('/purchase-invoices', async (_req, res) => {
-  res.json(
-    await prisma.invoicePurchase.findMany({
+    const no = await nextSequence('sales_invoice');
+    const totalAmount = body.items.reduce((s, i) => s + i.quantity * i.price, 0);
+    const discountTotal = body.items.reduce((s, i) => s + i.discount, 0);
+    const taxable = Math.max(0, totalAmount - discountTotal);
+    const taxAmount = Number((taxable * 0.15).toFixed(2));
+    const netAmount = Number((taxable + taxAmount).toFixed(2));
+
+    const created = await prisma.invoiceSales.create({
+      data: {
+        no,
+        date: body.date ? new Date(body.date) : new Date(),
+        isCash: body.paymentType === 'cash',
+        paymentType: body.paymentType,
+        status: 'draft',
+        customerId: body.customerId ?? null,
+        warehouseId: body.warehouseId,
+        branchId: effectiveBranchId,
+        userId: auth.id,
+        currencyId: body.currencyId,
+        totalAmount,
+        discountTotal,
+        taxAmount,
+        netAmount,
+        note: body.note ?? null,
+        items: {
+          create: body.items.map((i) => ({
+            productStockId: i.productStockId,
+            unitName: i.unitName,
+            factor: i.factor,
+            quantity: i.quantity,
+            price: i.price,
+            discount: i.discount,
+          })),
+        },
+      },
+      include: { items: true, customer: true },
+    });
+    res.status(201).json(created);
+  })
+);
+router.post(
+  '/sales-invoices/:id/post',
+  requirePermission('sales_invoice', 'post'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const inv = await prisma.invoiceSales.findUnique({ where: { id } });
+    if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+
+    try {
+      res.json(await postSalesInvoice(id, req.auth!.id));
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'تعذر ترحيل الفاتورة' });
+    }
+  })
+);
+router.delete(
+  '/sales-invoices/:id',
+  requirePermission('sales_invoice', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const inv = await prisma.invoiceSales.findUnique({ where: { id } });
+    if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    if (inv.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف فاتورة مرحلة' });
+    await prisma.invoiceSales.delete({ where: { id: inv.id } });
+    res.json({ ok: true });
+  })
+);
+
+// ==================== Purchase Invoices ====================
+router.get(
+  '/purchase-invoices',
+  requireAnyView(['purchase_invoice', 'purchase_return']),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const list = await prisma.invoicePurchase.findMany({
+      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
       include: { supplier: true, currency: true, items: { include: { product: true } } },
       orderBy: { id: 'desc' },
-    })
-  );
-});
-router.post('/purchase-invoices', async (req, res) => {
-  const invoiceNo = req.body.invoiceNo || (await nextSequence('purchase_invoice'));
-  const { supplierId, paymentType, warehouseId, currencyId, note, items } = req.body;
-  const totalAmount = (items || []).reduce((s: number, i: any) => s + i.quantity * i.price, 0);
-  const discountTotal = (items || []).reduce((s: number, i: any) => s + (i.discount || 0), 0);
-  const taxable = Math.max(0, totalAmount - discountTotal);
-  const taxAmount = Number((taxable * 0.15).toFixed(2));
-  const netAmount = Number((taxable + taxAmount).toFixed(2));
+    });
+    res.json(list);
+  })
+);
+router.post(
+  '/purchase-invoices',
+  requirePermission('purchase_invoice', 'add'),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const body = parseBody(purchaseInvoiceSchema, req, res);
+    if (!body) return;
+    const whBranchId = await resolveWarehouseBranchId(body.warehouseId);
+    if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+    const effectiveBranchId = canAccessAllBranches(auth)
+      ? whBranchId ?? auth.branchId
+      : auth.branchId;
 
-  const created = await prisma.invoicePurchase.create({
-    data: {
-      invoiceNo,
-      date: req.body.date ? new Date(req.body.date) : new Date(),
-      supplierId,
-      warehouseId: warehouseId || 1,
-      currencyId: currencyId || 1,
-      paymentType: paymentType || 'cash',
-      total: netAmount,
-      totalAmount,
-      discountTotal,
-      taxAmount,
-      netAmount,
-      note,
-      status: 'draft',
-      items: {
-        create: (items || []).map((i: any) => ({
-          productId: i.productId,
-          unitId: i.unitId,
-          productUnitId: i.productUnitId,
-          quantity: i.quantity,
-          price: i.price,
-          discount: i.discount || 0,
-          total: i.quantity * i.price - (i.discount || 0),
-          totalLineAmount: i.quantity * i.price - (i.discount || 0),
-        })),
+    const invoiceNo = await nextSequence('purchase_invoice');
+    const totalAmount = body.items.reduce((s, i) => s + i.quantity * i.price, 0);
+    const discountTotal = body.items.reduce((s, i) => s + i.discount, 0);
+    const taxable = Math.max(0, totalAmount - discountTotal);
+    const taxAmount = Number((taxable * 0.15).toFixed(2));
+    const netAmount = Number((taxable + taxAmount).toFixed(2));
+
+    const created = await prisma.invoicePurchase.create({
+      data: {
+        invoiceNo,
+        date: body.date ? new Date(body.date) : new Date(),
+        supplierId: body.supplierId,
+        warehouseId: body.warehouseId,
+        branchId: effectiveBranchId,
+        userId: auth.id,
+        currencyId: body.currencyId,
+        paymentType: body.paymentType,
+        total: netAmount,
+        totalAmount,
+        discountTotal,
+        taxAmount,
+        netAmount,
+        note: body.note ?? null,
+        status: 'draft',
+        items: {
+          create: body.items.map((i) => ({
+            productId: i.productId,
+            unitId: i.unitId ?? null,
+            productUnitId: i.productUnitId ?? null,
+            quantity: i.quantity,
+            price: i.price,
+            discount: i.discount,
+            total: Math.max(0, i.quantity * i.price - i.discount),
+            totalLineAmount: Math.max(0, i.quantity * i.price - i.discount),
+          })),
+        },
       },
-    },
-    include: { items: true, supplier: true },
-  });
-  res.status(201).json(created);
-});
-router.post('/purchase-invoices/:id/post', async (req, res) => {
-  try {
-    res.json(await postPurchaseInvoice(Number(req.params.id)));
-  } catch (err: any) {
-    res.status(400).json({ error: err.message });
-  }
-});
+      include: { items: true, supplier: true },
+    });
+    res.status(201).json(created);
+  })
+);
+router.post(
+  '/purchase-invoices/:id/post',
+  requirePermission('purchase_invoice', 'post'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const inv = await prisma.invoicePurchase.findUnique({ where: { id } });
+    if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
 
-// Chart of Accounts & Journal Entries & Financial Reports
-router.get('/accounts', async (_req, res) => {
-  res.json(await prisma.account.findMany({ orderBy: { code: 'asc' } }));
-});
-router.get('/journal-entries', async (_req, res) => {
-  res.json(
-    await prisma.journalEntry.findMany({
-      include: { lines: { include: { account: true } } },
-      orderBy: { id: 'desc' },
-    })
-  );
-});
-router.get('/reports/financial', async (_req, res) => {
-  const accounts = await prisma.account.findMany({
-    include: { journalLines: true },
-    orderBy: { code: 'asc' },
-  });
-  const trialBalance = accounts.map((a) => {
-    const debit = a.journalLines.reduce((s, l) => s + Number(l.debit), 0);
-    const credit = a.journalLines.reduce((s, l) => s + Number(l.credit), 0);
-    return { code: a.code, name: a.name, type: a.type, debit, credit, balance: debit - credit };
-  });
-  res.json({ trialBalance });
-});
-router.get('/audit-logs', async (_req, res) => {
-  res.json(await prisma.auditLog.findMany({ orderBy: { id: 'desc' }, take: 100 }));
-});
+    try {
+      res.json(await postPurchaseInvoice(id, req.auth!.id));
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || 'تعذر ترحيل الفاتورة' });
+    }
+  })
+);
+
+// ==================== Chart of Accounts, Journal Entries, Financial Reports, Audit Logs ====================
+router.get(
+  '/accounts',
+  requireAnyView(['chart_of_accounts', 'reports_financial']),
+  asyncHandler(async (_req, res) => {
+    res.json(await prisma.account.findMany({ orderBy: { code: 'asc' } }));
+  })
+);
+router.get(
+  '/journal-entries',
+  requireAnyView(['journal_entries', 'reports_financial']),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    res.json(
+      await prisma.journalEntry.findMany({
+        where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
+        include: { lines: { include: { account: true } } },
+        orderBy: { id: 'desc' },
+      })
+    );
+  })
+);
+router.get(
+  '/reports/financial',
+  requireAnyView([
+    'reports_financial',
+    'reports_sales',
+    'reports_customers',
+    'reports_suppliers',
+    'reports_products',
+  ]),
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const accounts = await prisma.account.findMany({
+      include: {
+        journalLines: {
+          where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
+        },
+      },
+      orderBy: { code: 'asc' },
+    });
+    const trialBalance = accounts.map((a) => {
+      const debit = a.journalLines.reduce((s, l) => s + Number(l.debit), 0);
+      const credit = a.journalLines.reduce((s, l) => s + Number(l.credit), 0);
+      return { code: a.code, name: a.name, type: a.type, debit, credit, balance: debit - credit };
+    });
+    res.json({ trialBalance });
+  })
+);
+router.get(
+  '/audit-logs',
+  requireAnyView(['settings_users', 'settings_general']),
+  asyncHandler(async (_req, res) => {
+    res.json(await prisma.auditLog.findMany({ orderBy: { id: 'desc' }, take: 100 }));
+  })
+);
 
 export default router;
+

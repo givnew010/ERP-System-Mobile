@@ -1,0 +1,663 @@
+﻿PHASE 1 — SECURITY & DATA PROTECTION
+
+ERP-System-Mobile — Sequential Implementation Prompt
+
+You are working on an EXISTING ERP Android project.
+
+Your task is to IMPLEMENT Phase 1 (Security & Data Protection) directly in the existing project, step by step, in a controlled and verifiable sequence.
+
+This is an implementation task, NOT a planning-only task.
+
+You must inspect the existing source code, modify the actual files, implement the required changes, and run the available tests and build checks.
+
+---
+
+1. PROJECT CONTEXT
+
+The project is an existing ERP application that may contain the following components:
+
+- Android application built with Kotlin.
+- Jetpack Compose and Material 3.
+- MVVM architecture.
+- Repository pattern.
+- ViewModel, StateFlow, and Coroutines.
+- Room database over SQLite.
+- Local Mode with an embedded Kotlin HTTP server.
+- External Mode connected to a Node.js / TypeScript / Express backend.
+- Prisma ORM and PostgreSQL in the external backend.
+- Retrofit and OkHttp for API communication.
+- JWT-based authentication where implemented.
+
+These are contextual hints, NOT guaranteed implementation details.
+
+You MUST inspect the actual repository and confirm the existing architecture, technologies, files, authentication flow, database schema, and current security mechanisms before changing anything.
+
+Do not assume that every component listed above exists.
+
+2. ABSOLUTE IMPLEMENTATION RULES
+
+Follow these rules throughout the entire task:
+
+1. Work on the EXISTING project. Never create a replacement application or a parallel implementation.
+2. Do not rewrite the architecture unless absolutely necessary.
+3. Do not remove Local Mode or External Mode.
+4. Preserve all existing ERP functionality.
+5. Preserve existing database records and user accounts.
+6. Never delete, recreate, or reset a database to simplify implementation.
+7. Do not introduce duplicate authentication, backup, encryption, or authorization systems.
+8. Reuse existing services, repositories, utilities, and components whenever possible.
+9. Do not rename database tables, columns, APIs, or important project identifiers without a verified migration plan.
+10. Do not introduce breaking API changes without updating all affected clients and documenting compatibility.
+11. Do not hardcode production passwords, JWT secrets, encryption keys, or other credentials.
+12. Never disable security checks to make tests pass.
+13. Never use insecure fallback mechanisms.
+14. Do not claim that a feature or test works unless you have actually verified it.
+15. If a required change could cause data loss or break existing functionality, stop that specific change, explain the risk, and propose a safe alternative.
+
+IMPORTANT:
+Do not merely generate a report or a list of recommendations. Implement the changes in the project.
+
+3. SEQUENTIAL EXECUTION PROTOCOL
+
+Execute the work in the following order.
+
+Each subphase must follow this cycle:
+
+A. Inspect the relevant existing implementation.
+
+B. Identify the exact files and dependencies involved.
+
+C. Explain briefly what needs to change and why.
+
+D. Implement the changes directly in the project.
+
+E. Run relevant tests, static checks, and build checks.
+
+F. Review the resulting code for regressions and security problems.
+
+G. Record completed work, changed files, and test results.
+
+H. Only then proceed to the next subphase.
+
+Do not skip a subphase silently.
+
+If a subphase cannot be completed because of missing information, incompatible architecture, or a serious risk:
+
+- Do not fabricate an implementation.
+- Do not introduce an insecure workaround.
+- Document the blocker.
+- Continue only with independent tasks that do not depend on the blocked change.
+
+Do not stop after producing the initial audit. Continue implementing every safely achievable task.
+
+---
+
+4. SUBPHASE 0 — PROJECT AUDIT
+
+Before changing code:
+
+1. Inspect the complete project structure.
+2. Identify Android modules and backend modules.
+3. Locate authentication and authorization implementations.
+4. Locate password storage and password verification code.
+5. Locate JWT generation and validation code.
+6. Locate Retrofit, OkHttp, and API configuration.
+7. Locate LocalAccountingApiServer or its actual equivalent.
+8. Locate Room entities, DAOs, database configuration, and migrations.
+9. Locate backup and restore implementations.
+10. Locate session storage and logout logic.
+11. Locate API routes, middleware, validation, and Prisma models if an external backend exists.
+12. Locate existing tests and build configurations.
+
+Create an internal implementation checklist based on the actual code.
+
+Identify:
+
+- Existing security mechanisms that are already correct.
+- Vulnerabilities that require correction.
+- Missing security features.
+- Potential backward-compatibility issues.
+- Changes that could affect existing user data.
+
+Do not duplicate features that are already implemented securely.
+
+After the audit, start Subphase 1.
+
+---
+
+5. SUBPHASE 1 — SECURE PASSWORD STORAGE
+
+Inspect all locations where passwords are:
+
+- Created.
+- Stored.
+- Updated.
+- Verified.
+- Imported.
+- Used during login.
+
+Implement secure password hashing.
+
+Requirements:
+
+1. Never store passwords in plaintext.
+2. Never use reversible encryption as a substitute for password hashing.
+3. Use a suitable password hashing algorithm:
+   - Argon2id where supported and practical.
+   - Otherwise use a properly configured PBKDF2 implementation or an appropriate existing secure alternative.
+   - For Node.js backend, use Argon2id or a securely configured bcrypt implementation.
+4. Use unique random salts.
+5. Use appropriate work factors and parameters.
+6. Store the algorithm and parameters required for future verification and migration.
+7. Compare password hashes using a secure verification method.
+
+Legacy account migration
+
+If existing accounts contain plaintext passwords or an outdated password format:
+
+- Do not lock existing users out.
+- Implement a safe migration strategy.
+- Verify legacy credentials only through a controlled migration path.
+- Rehash the password using the new secure algorithm after successful authentication.
+- Update the stored credential atomically.
+- Never expose the old password in logs, UI, API responses, or debugging output.
+
+If a safe migration cannot be implemented without additional information, document the blocker rather than deleting or resetting accounts.
+
+Verification
+
+Test:
+
+- New account password creation.
+- Successful login.
+- Incorrect password rejection.
+- Legacy account migration, if applicable.
+- Password update.
+- No plaintext password storage.
+
+Complete this subphase before proceeding.
+
+---
+
+6. SUBPHASE 2 — JWT AND AUTHENTICATION SECURITY
+
+Inspect the existing authentication system.
+
+If JWT is already implemented, improve it rather than creating a duplicate system.
+
+Requirements:
+
+1. Use a strong cryptographic signing secret or secure asymmetric signing keys.
+2. Never store production JWT secrets in source code.
+3. Load secrets from appropriate secure configuration or environment variables.
+4. Validate token signatures.
+5. Validate issuer and audience when configured.
+6. Validate expiration ("exp") and not-before ("nbf") where applicable.
+7. Reject malformed, expired, and invalid tokens.
+8. Use appropriate token lifetimes.
+9. Implement secure refresh-token handling only if the existing architecture supports it or it can be added safely.
+10. Never log JWTs or refresh tokens.
+11. Implement token revocation or session invalidation where supported by the current architecture.
+12. Clear local authentication state on logout.
+
+Do not invent a token refresh endpoint or change the API contract without updating all affected clients.
+
+Verification
+
+Test:
+
+- Valid token acceptance.
+- Invalid signature rejection.
+- Expired token rejection.
+- Missing token handling.
+- Logout behavior.
+- Refresh-token behavior, if implemented.
+
+---
+
+7. SUBPHASE 3 — API COMMUNICATION SECURITY
+
+Inspect Retrofit, OkHttp, API configuration, and authentication interceptors.
+
+Implement or improve:
+
+1. A secure authentication interceptor.
+2. Automatic attachment of the Bearer token to protected API requests.
+3. Exclusion of public authentication endpoints where necessary.
+4. Proper handling of HTTP 401 and 403 responses.
+5. Safe session expiration handling.
+6. Prevention of token leakage between unrelated requests.
+7. Safe error handling without exposing secrets or internal server details.
+
+Network security:
+
+- Require HTTPS for external production API connections.
+- Never install permissive TrustManagers.
+- Never disable TLS certificate validation.
+- Never use insecure hostname verifiers.
+- Do not use cleartext HTTP for external production connections.
+- Preserve any explicitly required local-development configuration without allowing it to become a production security bypass.
+
+If certificate pinning is appropriate for the existing deployment, evaluate it carefully and implement it only with a safe certificate rotation strategy.
+
+Verification
+
+Test:
+
+- Authenticated requests.
+- Public requests.
+- Unauthorized requests.
+- Expired sessions.
+- HTTPS configuration.
+- TLS validation behavior.
+
+---
+
+8. SUBPHASE 4 — ROLE-BASED ACCESS CONTROL (RBAC)
+
+Inspect the current user roles and permissions.
+
+Implement authorization checks on the server side, not only in the Android UI.
+
+For Local Mode:
+
+- Inspect the embedded HTTP server.
+- Protect sensitive routes.
+- Verify user permissions before executing sensitive operations.
+- Prevent unauthorized access to accounting, inventory, users, and administrative functions.
+
+For External Mode:
+
+- Inspect Express middleware and API routes.
+- Implement or improve authentication and authorization middleware.
+- Protect sensitive endpoints.
+- Verify permissions for each operation.
+- Prevent users from accessing data belonging to unauthorized branches or organizations.
+
+Important:
+
+- Do not assume that hiding a button is sufficient security.
+- Do not trust user IDs, role IDs, branch IDs, or permissions supplied by the client without server-side verification.
+- Preserve existing role and permission behavior unless a verified security flaw requires correction.
+- Do not introduce a new role system if a suitable one already exists.
+
+Verification
+
+Test:
+
+- Authorized user access.
+- Unauthorized user rejection.
+- Role-specific restrictions.
+- Branch or organization isolation.
+- Direct API requests that bypass the UI.
+
+---
+
+9. SUBPHASE 5 — SECURE BACKUP AND RESTORE
+
+Inspect existing SQLite/Room backup and restore code.
+
+Implement secure backup and restore without losing compatibility with existing data.
+
+A. Full SQLite Backup
+
+Requirements:
+
+1. Create a consistent SQLite backup.
+2. Handle WAL mode correctly.
+3. Do not simply copy the main database file while active writes may be occurring.
+4. Use a safe SQLite backup mechanism or a controlled checkpoint and database shutdown procedure.
+5. Ensure active database connections are handled safely.
+6. Verify the backup using SQLite integrity checks.
+7. Preserve database schema and version information.
+
+B. JSON Backup
+
+Requirements:
+
+1. Export supported business data in a structured JSON format.
+2. Include backup format version and schema version.
+3. Exclude passwords, password hashes, JWTs, refresh tokens, and other authentication secrets.
+4. Validate imported JSON before modifying the database.
+5. Handle missing, invalid, and unsupported fields safely.
+6. Preserve valid relationships and foreign keys.
+
+C. Backup Encryption
+
+If encrypted backup support is added:
+
+- Use authenticated encryption such as AES-256-GCM.
+- Generate a unique random nonce for every encryption operation.
+- Use a secure key derivation mechanism for user-provided passwords.
+- Never hardcode encryption keys.
+- Never store backup passwords in plaintext.
+- Clearly document how users recover encrypted backups.
+
+Do not silently claim that a backup is encrypted when it is not.
+
+D. Restore Safety
+
+Before restoring:
+
+1. Validate the backup format.
+2. Verify its integrity.
+3. Verify supported schema versions.
+4. Create a rollback copy of the current database.
+5. Prevent concurrent database writes during restore.
+6. Restore atomically where possible.
+7. Run SQLite integrity checks after restore.
+8. Verify critical tables and relationships.
+9. Reopen Room safely.
+10. Restore the previous database if the operation fails.
+
+Use Android Storage Access Framework (SAF) for user-selected backup locations.
+
+Do not request unnecessary broad storage permissions.
+
+Verification
+
+Test:
+
+- Full SQLite backup.
+- JSON export.
+- JSON import.
+- Invalid backup rejection.
+- Corrupted backup rejection.
+- Restore rollback.
+- WAL consistency.
+- Database integrity after restore.
+- Preservation of existing user data.
+
+---
+
+10. SUBPHASE 6 — BACKEND INPUT VALIDATION AND DATA ACCESS
+
+If an external backend exists, inspect its actual API implementation.
+
+Implement:
+
+1. Zod validation for incoming requests where Zod is already used or appropriate.
+2. Validation of request body, query parameters, and route parameters.
+3. Proper type and range validation.
+4. Request body size limits.
+5. Safe handling of malformed JSON.
+6. Parameterized database queries.
+7. Safe Prisma usage.
+8. Protection against SQL injection.
+9. Protection against mass assignment and unauthorized field updates.
+10. Consistent and safe API error responses.
+
+Never expose:
+
+- Database credentials.
+- Stack traces.
+- Internal file paths.
+- Password hashes.
+- JWT secrets.
+- Sensitive server configuration.
+
+Do not return raw internal exceptions to clients.
+
+For Local Mode, apply equivalent input validation and safe error handling to the embedded server.
+
+Verification
+
+Test:
+
+- Invalid request bodies.
+- Missing required fields.
+- Invalid IDs.
+- Out-of-range values.
+- Unauthorized field updates.
+- Malformed requests.
+- Safe error responses.
+
+---
+
+11. SUBPHASE 7 — SECURE SESSION AND LOCAL DATA HANDLING
+
+Inspect Android session storage and local authentication data.
+
+Implement appropriate secure storage.
+
+Requirements:
+
+1. Use Android Keystore-backed encryption where appropriate.
+2. Protect sensitive session information.
+3. Avoid storing passwords in SharedPreferences or plaintext files.
+4. Clear sensitive session data on logout.
+5. Prevent sensitive information from appearing in logs.
+6. Avoid exposing credentials in crash reports.
+7. Apply appropriate Android backup/data extraction rules to sensitive information.
+8. Preserve non-sensitive application preferences.
+
+Do not encrypt ordinary application settings unnecessarily.
+
+Do not introduce a storage migration that destroys existing sessions or user data without a controlled migration plan.
+
+Verification
+
+Test:
+
+- Login session persistence.
+- Logout cleanup.
+- Application restart.
+- Session expiration.
+- Secure storage behavior.
+
+---
+
+12. SUBPHASE 8 — SECURITY AUDIT LOGGING
+
+Inspect existing logging and auditing systems.
+
+Implement security-related audit events where appropriate:
+
+- Successful login.
+- Failed login.
+- Logout.
+- Password change.
+- Permission changes.
+- Suspicious authorization failures.
+- Backup and restore operations.
+- Important security configuration changes.
+
+Rules:
+
+- Never log passwords.
+- Never log password hashes.
+- Never log JWTs or refresh tokens.
+- Avoid logging unnecessary personal or financial information.
+- Prevent user-controlled input from injecting misleading log entries.
+- Do not expose audit logs to unauthorized users.
+
+Reuse the existing audit system if available.
+
+---
+
+13. SUBPHASE 9 — DATABASE AND MIGRATION SAFETY
+
+Inspect Room and Prisma migration systems.
+
+Requirements:
+
+1. Preserve existing user data.
+2. Do not reset the database.
+3. Do not use destructive migrations as a shortcut.
+4. Add versioned migrations where necessary.
+5. Verify foreign key constraints.
+6. Verify indexes and unique constraints.
+7. Preserve compatibility with existing installed application versions where possible.
+8. Document any unavoidable breaking migration.
+9. Test migrations against a copy of a realistic existing database.
+
+Never use destructive fallback migration behavior in production.
+
+---
+
+14. SUBPHASE 10 — SECURITY TESTING AND REGRESSION TESTING
+
+Run the tests that are available in the project.
+
+Add missing tests for the security features implemented in this phase.
+
+Required test areas:
+
+Authentication
+
+- Password hashing.
+- Password verification.
+- Legacy password migration.
+- JWT validation.
+- Session expiration.
+- Logout.
+
+Authorization
+
+- RBAC.
+- Unauthorized API requests.
+- Branch isolation.
+- Direct endpoint access.
+
+Backup and Restore
+
+- SQLite backup.
+- JSON export/import.
+- Backup encryption if implemented.
+- Corrupted backup handling.
+- Rollback.
+- Database integrity.
+
+API Security
+
+- Request validation.
+- Invalid input rejection.
+- Safe error handling.
+- SQL injection protection.
+- Token handling.
+
+Regression
+
+Verify that existing functionality still works:
+
+- Application startup.
+- Local Mode.
+- External Mode.
+- Login.
+- Dashboard.
+- Accounting operations.
+- Inventory operations.
+- Existing database access.
+- API connectivity.
+
+Run relevant Android build tasks and backend tests according to the actual project tooling.
+
+If a test cannot run because the environment lacks a required dependency or service, report that limitation honestly.
+
+Never mark an unexecuted test as passed.
+
+---
+
+15. REQUIRED EXECUTION ORDER
+
+Execute in this exact order:
+
+Order| Subphase
+0| Project Audit
+1| Secure Password Storage
+2| JWT and Authentication
+3| API Communication Security
+4| Role-Based Access Control
+5| Secure Backup and Restore
+6| Backend Input Validation
+7| Secure Session and Local Data
+8| Security Audit Logging
+9| Database and Migration Safety
+10| Security and Regression Testing
+
+Do not reorder these tasks without documenting a technical dependency that makes the original order unsafe.
+
+Do not skip completed or partially completed tasks without recording their status.
+
+---
+
+16. FINAL DELIVERABLES
+
+When implementation is complete, provide a detailed report containing:
+
+A. Implementation Summary
+
+- What was implemented.
+- What security problems were corrected.
+- What functionality was improved.
+
+B. Modified Files
+
+For every changed file, provide:
+
+- Full file path.
+- What changed.
+- Why it changed.
+
+C. New Files
+
+List any newly created files and their purpose.
+
+D. Database Changes
+
+- Room migrations.
+- Prisma migrations, if applicable.
+- Schema changes.
+- Backward compatibility details.
+- Data preservation verification.
+
+E. Security Improvements
+
+Summarize password, JWT, API, RBAC, backup, restore, session, and logging improvements.
+
+F. Test Results
+
+Use these exact statuses:
+
+- PASS — Executed successfully.
+- FAIL — Executed and failed.
+- NOT RUN — Not executed.
+- BLOCKED — Could not execute because of a documented dependency or limitation.
+
+Never report PASS without actual execution.
+
+G. Remaining Risks
+
+List every incomplete task, unresolved vulnerability, and technical limitation.
+
+H. Manual Verification Instructions
+
+Provide clear steps to verify the implemented features on an actual Android device and backend environment.
+
+I. Phase Completion Status
+
+Mark Phase 1 as:
+
+- COMPLETED only if all required, safely implementable tasks have been implemented and verified.
+- PARTIALLY COMPLETED if any required task remains incomplete.
+- BLOCKED if a critical issue prevents safe implementation.
+
+---
+
+17. FINAL CRITICAL INSTRUCTIONS
+
+- Start with Subphase 0.
+- Then implement Subphase 1.
+- Continue sequentially through all remaining subphases.
+- Do not stop after analysis or planning.
+- Modify the existing source files directly.
+- Run checks after each subphase.
+- Fix errors introduced by your changes before continuing.
+- Preserve the existing application architecture and all user data.
+- Do not remove existing features.
+- Do not create a new application.
+- Do not fabricate files, tests, APIs, or results.
+- Do not leave placeholder implementations for required security features.
+- If a feature already exists securely, verify it and record it instead of duplicating it.
+
+BEGIN NOW: Inspect the existing ERP-System-Mobile project, complete Subphase 0, and immediately proceed with implementation of Subphase 1. Continue sequentially until all safely achievable Phase 1 tasks are completed and verified.

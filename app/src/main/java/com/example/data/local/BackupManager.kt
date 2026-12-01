@@ -68,59 +68,82 @@ class BackupManager(
     private fun nowString(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
 
-    suspend fun exportToUri(uri: Uri, currentSettings: AppGeneralSettings): String =
-        withContext(Dispatchers.IO) {
-            val timestamp = nowString()
-            val currentDb = db
-            val dao = currentDb.dao()
-            val payload = currentDb.withTransaction {
-                FullBackupPayload(
-                    createdAt = timestamp,
-                    settings = currentSettings.copy(lastBackupAt = timestamp),
-                    branches = dao.getBranches(),
-                    warehouses = dao.getWarehouses(),
-                    categories = dao.getCategories(),
-                    units = dao.getUnits(),
-                    currencies = dao.getCurrencies(),
-                    users = dao.getUsers(),
-                    products = dao.getProducts(),
-                    productStocks = dao.getAllProductStocks(),
-                    productUnits = dao.getAllProductUnits(),
-                    customers = dao.getCustomers(),
-                    suppliers = dao.getSuppliers(),
-                    salesInvoices = dao.getSalesInvoices(),
-                    salesInvoiceItems = dao.getAllSalesInvoiceItems(),
-                    salesReturns = dao.getSalesReturns(),
-                    salesReturnItems = dao.getAllSalesReturnItems(),
-                    purchaseInvoices = dao.getPurchaseInvoices(),
-                    purchaseInvoiceItems = dao.getAllPurchaseInvoiceItems(),
-                    purchaseReturns = dao.getPurchaseReturns(),
-                    purchaseReturnItems = dao.getAllPurchaseReturnItems(),
-                    stockMovements = dao.getStockMovements(),
-                    inventoryAdjustments = dao.getInventoryAdjustments(),
-                    inventoryAdjustmentItems = dao.getAllInventoryAdjustmentItems(),
-                    accounts = dao.getAccounts(),
-                    journalEntries = dao.getJournalEntries(),
-                    journalLines = dao.getAllJournalLines(),
-                    auditLogs = dao.getAllAuditLogs(),
-                    sequences = dao.getAllSequences()
-                )
-            }
-            val json = adapter.toJson(payload)
-            val stream = context.contentResolver.openOutputStream(uri)
-                ?: throw IllegalStateException("تعذر فتح ملف النسخة الاحتياطية للحفظ")
-            stream.use { out ->
-                out.write(json.toByteArray(Charsets.UTF_8))
-                out.flush()
-            }
-            timestamp
+    suspend fun exportToUri(
+        uri: Uri,
+        currentSettings: AppGeneralSettings,
+        encryptionPassphrase: String? = null
+    ): String = withContext(Dispatchers.IO) {
+        val timestamp = nowString()
+        val currentDb = db
+        val dao = currentDb.dao()
+        val payload = currentDb.withTransaction {
+            FullBackupPayload(
+                createdAt = timestamp,
+                settings = currentSettings.copy(lastBackupAt = timestamp),
+                branches = dao.getBranches(),
+                warehouses = dao.getWarehouses(),
+                categories = dao.getCategories(),
+                units = dao.getUnits(),
+                currencies = dao.getCurrencies(),
+                users = dao.getUsers().map { it.copy(password = "") },
+                products = dao.getProducts(),
+                productStocks = dao.getAllProductStocks(),
+                productUnits = dao.getAllProductUnits(),
+                customers = dao.getCustomers(),
+                suppliers = dao.getSuppliers(),
+                salesInvoices = dao.getSalesInvoices(),
+                salesInvoiceItems = dao.getAllSalesInvoiceItems(),
+                salesReturns = dao.getSalesReturns(),
+                salesReturnItems = dao.getAllSalesReturnItems(),
+                purchaseInvoices = dao.getPurchaseInvoices(),
+                purchaseInvoiceItems = dao.getAllPurchaseInvoiceItems(),
+                purchaseReturns = dao.getPurchaseReturns(),
+                purchaseReturnItems = dao.getAllPurchaseReturnItems(),
+                stockMovements = dao.getStockMovements(),
+                inventoryAdjustments = dao.getInventoryAdjustments(),
+                inventoryAdjustmentItems = dao.getAllInventoryAdjustmentItems(),
+                accounts = dao.getAccounts(),
+                journalEntries = dao.getJournalEntries(),
+                journalLines = dao.getAllJournalLines(),
+                auditLogs = dao.getAllAuditLogs(),
+                sequences = dao.getAllSequences()
+            )
         }
+        val plainBytes = adapter.toJson(payload).toByteArray(Charsets.UTF_8)
+        val bytesToWrite = if (!encryptionPassphrase.isNullOrBlank()) {
+            BackupEncryptionHelper.encrypt(plainBytes, encryptionPassphrase)
+        } else {
+            plainBytes
+        }
+        val stream = context.contentResolver.openOutputStream(uri)
+            ?: throw IllegalStateException("تعذر فتح ملف النسخة الاحتياطية للحفظ")
+        stream.use { out ->
+            out.write(bytesToWrite)
+            out.flush()
+        }
+        dao.insertAuditLog(
+            AuditLogEntity(
+                tableName = "backup",
+                action = "BACKUP_CREATE",
+                userName = "النظام",
+                summary = com.example.security.AuditSanitizer.sanitize("تم إنشاء نسخة احتياطية JSON ($timestamp)"),
+                createdAt = timestamp
+            )
+        )
+        timestamp
+    }
 
-    suspend fun restoreFromUri(uri: Uri): FullBackupPayload =
+    suspend fun restoreFromUri(uri: Uri, decryptionPassphrase: String? = null): FullBackupPayload =
         withContext(Dispatchers.IO) {
             val stream = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("تعذر قراءة ملف النسخة الاحتياطية")
-            val json = stream.use { it.readBytes().toString(Charsets.UTF_8) }
+            val rawBytes = stream.use { it.readBytes() }
+            val plainBytes = if (BackupEncryptionHelper.isEncryptedPayload(rawBytes)) {
+                BackupEncryptionHelper.decrypt(rawBytes, decryptionPassphrase.orEmpty())
+            } else {
+                rawBytes
+            }
+            val json = plainBytes.toString(Charsets.UTF_8)
             val payload = runCatching { adapter.fromJson(json) }.getOrNull()
                 ?: throw IllegalArgumentException("ملف النسخة الاحتياطية غير صالح أو تالف")
 
@@ -134,13 +157,29 @@ class BackupManager(
             val currentDb = db
             val dao = currentDb.dao()
             currentDb.withTransaction {
+                val existingHashes = dao.getUsers().associate {
+                    it.username.lowercase(Locale.US) to it.password
+                }
+                val safeUsers = payload.users.map { imported ->
+                    val resolved = when {
+                        imported.password.isBlank() -> {
+                            existingHashes[imported.username.lowercase(Locale.US)]
+                                ?: com.example.security.PasswordHasher.lockedMarker()
+                        }
+                        com.example.security.PasswordHasher.isHashed(imported.password) ||
+                            com.example.security.PasswordHasher.isLocked(imported.password) -> imported.password
+                        else -> com.example.security.PasswordHasher.hashPassword(imported.password)
+                    }
+                    imported.copy(password = resolved)
+                }
+
                 currentDb.clearAllTables()
                 if (payload.branches.isNotEmpty()) dao.insertAllBranches(payload.branches)
                 if (payload.warehouses.isNotEmpty()) dao.insertAllWarehouses(payload.warehouses)
                 if (payload.categories.isNotEmpty()) dao.insertAllCategories(payload.categories)
                 if (payload.units.isNotEmpty()) dao.insertAllUnits(payload.units)
                 if (payload.currencies.isNotEmpty()) dao.insertAllCurrencies(payload.currencies)
-                if (payload.users.isNotEmpty()) dao.insertAllUsers(payload.users)
+                if (safeUsers.isNotEmpty()) dao.insertAllUsers(safeUsers)
                 if (payload.products.isNotEmpty()) dao.insertAllProducts(payload.products)
                 if (payload.productStocks.isNotEmpty()) dao.insertAllProductStocks(payload.productStocks)
                 if (payload.productUnits.isNotEmpty()) dao.insertAllProductUnits(payload.productUnits)
@@ -165,9 +204,11 @@ class BackupManager(
                 dao.insertAuditLog(
                     AuditLogEntity(
                         tableName = "backup",
-                        action = "RESTORE",
+                        action = "BACKUP_RESTORE",
                         userName = "النظام",
-                        summary = "تمت استعادة نسخة احتياطية بتاريخ ${payload.createdAt}",
+                        summary = com.example.security.AuditSanitizer.sanitize(
+                            "تمت استعادة نسخة احتياطية بتاريخ ${payload.createdAt}"
+                        ),
                         createdAt = nowString()
                     )
                 )

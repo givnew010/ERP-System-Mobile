@@ -90,6 +90,7 @@ model User {
   email                String                @unique
   password             String
   isActive             Boolean               @default(true)
+  tokenVersion         Int                   @default(1)
   userRoles            UserRole[]
   branch               Branch?               @relation(fields: [branchId], references: [id])
   branchId             Int?
@@ -577,6 +578,16 @@ model Sequence {
   id        Int    @id @default(autoincrement())
   name      String @unique
   currentNo Int    @default(0)
+}
+
+model RevokedToken {
+  id        Int      @id @default(autoincrement())
+  jti       String   @unique
+  userId    Int
+  expiresAt DateTime
+  revokedAt DateTime @default(now())
+
+  @@index([expiresAt])
 }
 
 enum AccountType {

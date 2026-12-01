@@ -2,6 +2,8 @@ package com.example.data.server
 
 import com.example.data.local.*
 import com.example.data.network.*
+import com.example.security.AuditSanitizer
+import com.example.security.PasswordHasher
 import com.example.ui.defaultAccountantPermissions
 import com.example.ui.defaultAllPermissions
 import com.squareup.moshi.Moshi
@@ -86,13 +88,13 @@ class AccountingEngine(private val db: AppDatabase) {
         adjustment = peekNextNo("adjustment")
     )
 
-    suspend fun audit(table: String, action: String, summary: String, userName: String = "خالد المنصور") {
+    suspend fun audit(table: String, action: String, summary: String, userName: String = "النظام") {
         dao.insertAuditLog(
             AuditLogEntity(
-                tableName = table,
-                action = action,
-                userName = userName,
-                summary = summary,
+                tableName = AuditSanitizer.sanitize(table, 64),
+                action = AuditSanitizer.sanitize(action, 48),
+                userName = AuditSanitizer.sanitize(userName, 80).ifBlank { "النظام" },
+                summary = AuditSanitizer.sanitize(summary, 280),
                 createdAt = nowTimestamp()
             )
         )
@@ -144,14 +146,14 @@ class AccountingEngine(private val db: AppDatabase) {
         dao.insertCurrency(CurrencyEntity(no = 2, code = "USD", name = "دولار أمريكي", symbol = "$", decimalPlaces = 2, exchangeRate = 3.75, isDefault = false))
         dao.insertCurrency(CurrencyEntity(no = 3, code = "EUR", name = "يورو", symbol = "€", decimalPlaces = 2, exchangeRate = 4.05, isDefault = false))
 
-        // Users
+        // Users (hashed via PBKDF2-SHA256 with unique random salts)
         dao.insertUser(
             UserEntity(
                 no = 1,
                 username = "admin",
                 name = "خالد المنصور",
                 email = "admin@almizan.sa",
-                password = "admin123",
+                password = PasswordHasher.hashPassword("admin123"),
                 roleName = "مدير النظام",
                 isActive = true,
                 branchId = branchId,
@@ -164,7 +166,7 @@ class AccountingEngine(private val db: AppDatabase) {
                 username = "accountant",
                 name = "سارة القحطاني",
                 email = "sara@almizan.sa",
-                password = "123456",
+                password = PasswordHasher.hashPassword("123456"),
                 roleName = "محاسب أول",
                 isActive = true,
                 branchId = branchId,
@@ -531,6 +533,7 @@ class AccountingEngine(private val db: AppDatabase) {
         val taxAmount = ((taxable * 0.15) * 100).toLong() / 100.0
         val netAmount = ((taxable + taxAmount) * 100).toLong() / 100.0
 
+        val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
         val entity = InvoiceSalesEntity(
             id = dto.id,
             no = no,
@@ -540,6 +543,7 @@ class AccountingEngine(private val db: AppDatabase) {
             customerId = dto.customerId,
             warehouseId = dto.warehouseId,
             currencyId = dto.currencyId,
+            branchId = whBranchId,
             totalAmount = totalAmount,
             discountTotal = discountTotal,
             taxAmount = taxAmount,
@@ -608,7 +612,8 @@ class AccountingEngine(private val db: AppDatabase) {
             taxAmount = inv.taxAmount,
             netAmount = inv.netAmount,
             note = inv.note,
-            items = items
+            items = items,
+            branchId = inv.branchId
         )
     }
 
@@ -852,6 +857,7 @@ class AccountingEngine(private val db: AppDatabase) {
         val taxAmount = ((taxable * 0.15) * 100).toLong() / 100.0
         val netAmount = ((taxable + taxAmount) * 100).toLong() / 100.0
 
+        val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
         val entity = InvoicePurchaseEntity(
             id = dto.id,
             invoiceNo = no,
@@ -859,6 +865,7 @@ class AccountingEngine(private val db: AppDatabase) {
             supplierId = dto.supplierId,
             warehouseId = dto.warehouseId,
             currencyId = dto.currencyId,
+            branchId = whBranchId,
             paymentType = dto.paymentType,
             status = "draft",
             totalAmount = totalAmount,
@@ -925,7 +932,8 @@ class AccountingEngine(private val db: AppDatabase) {
             taxAmount = inv.taxAmount,
             netAmount = inv.netAmount,
             note = inv.note,
-            items = items
+            items = items,
+            branchId = inv.branchId
         )
     }
 

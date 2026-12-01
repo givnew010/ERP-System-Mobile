@@ -64,7 +64,8 @@ data class UserEntity(
     val roleName: String = "",
     val isActive: Boolean = true,
     val branchId: Int? = null,
-    val permissionsJson: String = ""
+    val permissionsJson: String = "",
+    val tokenVersion: Int = 1
 )
 
 @Entity(tableName = "products")
@@ -359,4 +360,16 @@ data class AuditLogEntity(
 data class SequenceEntity(
     @PrimaryKey val name: String,
     val currentNo: Int
+)
+
+@Entity(
+    tableName = "revoked_tokens",
+    indices = [Index(value = ["jti"], unique = true)]
+)
+data class RevokedTokenEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val jti: String,
+    val userId: Int,
+    val expiresAtEpochSec: Long,
+    val revokedAt: String
 )

@@ -1,5 +1,5 @@
 import { PrismaClient, AccountType, NormalBalance, SystemAccountKey } from '@prisma/client';
-import bcrypt from 'bcryptjs';
+import { hashPassword } from '../src/utils/password';
 
 const prisma = new PrismaClient();
 
@@ -62,7 +62,7 @@ async function main() {
     create: { name: 'مدير النظام' },
   });
 
-  const passwordHash = await bcrypt.hash('admin123', 10);
+  const passwordHash = await hashPassword('admin123');
   const adminUser = await prisma.user.upsert({
     where: { username: 'admin' },
     update: {},

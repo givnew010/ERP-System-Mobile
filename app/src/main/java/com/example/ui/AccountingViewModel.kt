@@ -61,7 +61,7 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope, SharingStarted.WhileSubscribed(5000), "local"
     )
     val customUrl: StateFlow<String> = repository.customUrlFlow.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), "http://10.0.2.2:3000/api/v1/"
+        viewModelScope, SharingStarted.WhileSubscribed(5000), AccountingRepository.DEFAULT_EXTERNAL_API_URL
     )
     val generalSettings: StateFlow<AppGeneralSettings> = repository.generalSettingsFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, AppGeneralSettings()
@@ -73,6 +73,36 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             repository.generalSettingsFlow.collect { settings ->
                 PrintHelper.updateCompanyProfile(settings)
+            }
+        }
+        viewModelScope.launch {
+            repository.sessionExpiredFlow.collect { msg ->
+                _uiState.update { AccountingUiState(currentUser = null, error = msg) }
+            }
+        }
+        viewModelScope.launch {
+            repository.forbiddenFlow.collect { msg ->
+                _uiState.update { it.copy(isLoading = false, isRefreshing = false, error = msg, message = null) }
+            }
+        }
+        viewModelScope.launch {
+            val saved = repository.restoreSessionIfValid()
+            if (saved != null) {
+                val activeUser = runCatching { repository.api().getMe() }.getOrElse { null } ?: saved.user
+                if (repository.currentAuthToken() != null) {
+                    val initialSection = if (activeUser.canView(AppSection.DASHBOARD)) {
+                        AppSection.DASHBOARD
+                    } else {
+                        AppSection.entries.firstOrNull { activeUser.canView(it) } ?: AppSection.DASHBOARD
+                    }
+                    _uiState.update {
+                        it.copy(
+                            currentUser = activeUser,
+                            activeSection = initialSection
+                        )
+                    }
+                    runCatching { fetchAndPublishAll() }
+                }
             }
         }
     }
@@ -102,6 +132,7 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
                 val resp = repository.api().login(LoginRequest(username.trim(), password))
+                repository.persistSession(resp.token, resp.user, resp.expiresAt)
                 val initialSection = if (resp.user.canView(AppSection.DASHBOARD)) {
                     AppSection.DASHBOARD
                 } else {
@@ -123,10 +154,14 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun logout() {
-        _uiState.update { AccountingUiState(currentUser = null) }
+        viewModelScope.launch {
+            repository.logoutCurrentSession()
+            _uiState.update { AccountingUiState(currentUser = null) }
+        }
     }
 
     fun refreshNextNumbers() {
+        if (repository.currentAuthToken() == null) return
         viewModelScope.launch {
             runCatching { repository.api().getNextNumbers() }
                 .onSuccess { next -> _uiState.update { it.copy(nextNumbers = next) } }
@@ -139,7 +174,37 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             runCatching {
                 fetchAndPublishAll()
             }.onFailure { t ->
-                _uiState.update { it.copy(isRefreshing = false, error = repository.parseError(t)) }
+                handleApiFailure(t, refreshing = true)
+            }
+        }
+    }
+
+    private fun UserDto?.canViewAny(vararg sections: AppSection): Boolean {
+        val user = this ?: return false
+        return sections.any { user.canView(it) }
+    }
+
+    private suspend fun <T> safeFetch(allowed: Boolean, fallback: T, call: suspend () -> T): T {
+        if (!allowed) return fallback
+        return try {
+            call()
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() == 403) fallback else throw e
+        }
+    }
+
+    private fun handleApiFailure(t: Throwable, refreshing: Boolean = false) {
+        val isUnauthorized = t is retrofit2.HttpException && t.code() == 401
+        val errMsg = repository.parseError(t)
+        _uiState.update { cur ->
+            if (isUnauthorized) {
+                AccountingUiState(currentUser = null, error = errMsg)
+            } else {
+                cur.copy(
+                    isLoading = false,
+                    isRefreshing = if (refreshing) false else cur.isRefreshing,
+                    error = errMsg
+                )
             }
         }
     }
@@ -149,26 +214,126 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         directive: SelectionDirective? = null
     ) {
         val api = repository.api()
-        val summary = api.getDashboardSummary()
+        val user = _uiState.value.currentUser
         val nextNumbers = api.getNextNumbers()
-        val branches = api.getBranches()
-        val warehouses = api.getWarehouses()
-        val categories = api.getCategories()
-        val units = api.getUnits()
-        val currencies = api.getCurrencies()
-        val users = api.getUsers()
-        val products = api.getProducts()
-        val customers = api.getCustomers()
-        val suppliers = api.getSuppliers()
-        val sales = api.getSalesInvoices()
-        val salesRet = api.getSalesReturns()
-        val purchases = api.getPurchaseInvoices()
-        val purchaseRet = api.getPurchaseReturns()
-        val adjustments = api.getInventoryAdjustments()
-        val movements = api.getStockMovements()
-        val financial = api.getFinancialReport()
-        val journals = api.getJournalEntries()
-        val audits = api.getAuditLogs()
+        val summary = safeFetch(user.canViewAny(AppSection.DASHBOARD), null) { api.getDashboardSummary() }
+        val branches = safeFetch(
+            user.canViewAny(
+                AppSection.SETTINGS_BRANCHES,
+                AppSection.SETTINGS_WAREHOUSES,
+                AppSection.SETTINGS_GENERAL,
+                AppSection.SETTINGS_USERS
+            ),
+            emptyList()
+        ) { api.getBranches() }
+        val warehouses = safeFetch(
+            user.canViewAny(
+                AppSection.SETTINGS_WAREHOUSES,
+                AppSection.SALES_INVOICE,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PRODUCTS,
+                AppSection.INVENTORY_COUNT,
+                AppSection.SETTINGS_GENERAL
+            ),
+            emptyList()
+        ) { api.getWarehouses() }
+        val categories = safeFetch(
+            user.canViewAny(AppSection.CATEGORIES, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS),
+            emptyList()
+        ) { api.getCategories() }
+        val units = safeFetch(
+            user.canViewAny(AppSection.UNITS, AppSection.PRODUCTS),
+            emptyList()
+        ) { api.getUnits() }
+        val currencies = safeFetch(
+            user.canViewAny(
+                AppSection.SETTINGS_CURRENCIES,
+                AppSection.SALES_INVOICE,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.PURCHASE_RETURN,
+                AppSection.SETTINGS_GENERAL
+            ),
+            emptyList()
+        ) { api.getCurrencies() }
+        val users = safeFetch(user.canViewAny(AppSection.SETTINGS_USERS), emptyList()) { api.getUsers() }
+        val products = safeFetch(
+            user.canViewAny(
+                AppSection.PRODUCTS,
+                AppSection.SALES_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PURCHASE_RETURN,
+                AppSection.INVENTORY_COUNT,
+                AppSection.REPORTS_PRODUCTS
+            ),
+            emptyList()
+        ) { api.getProducts() }
+        val customers = safeFetch(
+            user.canViewAny(
+                AppSection.CUSTOMERS,
+                AppSection.SALES_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.REPORTS_CUSTOMERS,
+                AppSection.REPORTS_SALES
+            ),
+            emptyList()
+        ) { api.getCustomers() }
+        val suppliers = safeFetch(
+            user.canViewAny(
+                AppSection.SUPPLIERS,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PURCHASE_RETURN,
+                AppSection.REPORTS_SUPPLIERS
+            ),
+            emptyList()
+        ) { api.getSuppliers() }
+        val sales = safeFetch(
+            user.canViewAny(AppSection.SALES_INVOICE, AppSection.SALES_RETURN, AppSection.REPORTS_SALES),
+            emptyList()
+        ) { api.getSalesInvoices() }
+        val salesRet = safeFetch(
+            user.canViewAny(AppSection.SALES_RETURN, AppSection.REPORTS_SALES),
+            emptyList()
+        ) { api.getSalesReturns() }
+        val purchases = safeFetch(
+            user.canViewAny(AppSection.PURCHASE_INVOICE, AppSection.PURCHASE_RETURN),
+            emptyList()
+        ) { api.getPurchaseInvoices() }
+        val purchaseRet = safeFetch(
+            user.canViewAny(AppSection.PURCHASE_RETURN),
+            emptyList()
+        ) { api.getPurchaseReturns() }
+        val adjustments = safeFetch(
+            user.canViewAny(AppSection.INVENTORY_COUNT, AppSection.REPORTS_PRODUCTS),
+            emptyList()
+        ) { api.getInventoryAdjustments() }
+        val movements = safeFetch(
+            user.canViewAny(AppSection.INVENTORY_COUNT, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS),
+            emptyList()
+        ) { api.getStockMovements() }
+
+        val canFullReport = user.canViewAny(
+            AppSection.REPORTS_FINANCIAL,
+            AppSection.REPORTS_SALES,
+            AppSection.REPORTS_CUSTOMERS,
+            AppSection.REPORTS_SUPPLIERS,
+            AppSection.REPORTS_PRODUCTS
+        )
+        val financial = safeFetch(canFullReport, null) { api.getFinancialReport() }
+        val chartAccounts = if (financial != null) {
+            financial.trialBalance
+        } else {
+            safeFetch(user.canViewAny(AppSection.CHART_OF_ACCOUNTS), emptyList()) { api.getAccounts() }
+        }
+        val journals = safeFetch(
+            user.canViewAny(AppSection.JOURNAL_ENTRIES, AppSection.REPORTS_FINANCIAL),
+            emptyList()
+        ) { api.getJournalEntries() }
+        val audits = safeFetch(
+            user.canViewAny(AppSection.SETTINGS_USERS, AppSection.SETTINGS_GENERAL),
+            emptyList()
+        ) { api.getAuditLogs() }
 
         _uiState.update { cur ->
             val refreshedUser = cur.currentUser?.let { active ->
@@ -197,7 +362,7 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 purchaseReturns = purchaseRet,
                 adjustments = adjustments,
                 stockMovements = movements,
-                accounts = financial.trialBalance,
+                accounts = chartAccounts,
                 financialReport = financial,
                 journalEntries = journals,
                 auditLogs = audits
@@ -215,7 +380,7 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 val directive = block(repository.api())
                 fetchAndPublishAll(successMsg = successMsg, directive = directive)
             }.onFailure { t ->
-                _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
+                handleApiFailure(t)
             }
         }
     }
@@ -406,9 +571,24 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateApiConfig(mode: String, url: String) {
         viewModelScope.launch {
-            repository.setApiConfig(mode, url)
-            _uiState.update { it.copy(message = "تم تحديث إعدادات الاتصال بالخادم") }
-            refreshAll()
+            runCatching {
+                val actor = _uiState.value.currentUser?.username ?: "system"
+                repository.setApiConfig(mode, url, actor)
+            }.onSuccess {
+                if (repository.currentAuthToken() == null) {
+                    _uiState.update {
+                        AccountingUiState(
+                            currentUser = null,
+                            message = "تم تحديث إعدادات الاتصال بالخادم، يرجى تسجيل الدخول"
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(message = "تم تحديث إعدادات الاتصال بالخادم") }
+                    refreshAll()
+                }
+            }.onFailure { t ->
+                _uiState.update { it.copy(error = repository.parseError(t)) }
+            }
         }
     }
 

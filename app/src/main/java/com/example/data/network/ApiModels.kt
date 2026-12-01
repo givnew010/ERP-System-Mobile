@@ -30,7 +30,11 @@ data class UserDto(
 )
 
 @JsonClass(generateAdapter = true)
-data class LoginResponse(val token: String, val user: UserDto)
+data class LoginResponse(
+    val token: String,
+    val user: UserDto,
+    val expiresAt: Long? = null
+)
 
 @JsonClass(generateAdapter = true)
 data class UserCreateRequest(
@@ -204,7 +208,8 @@ data class SalesInvoiceDto(
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
     val note: String? = null,
-    val items: List<InvoiceItemDto> = emptyList()
+    val items: List<InvoiceItemDto> = emptyList(),
+    val branchId: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -243,7 +248,8 @@ data class PurchaseInvoiceDto(
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
     val note: String? = null,
-    val items: List<InvoiceItemDto> = emptyList()
+    val items: List<InvoiceItemDto> = emptyList(),
+    val branchId: Int? = null
 )
 
 @JsonClass(generateAdapter = true)

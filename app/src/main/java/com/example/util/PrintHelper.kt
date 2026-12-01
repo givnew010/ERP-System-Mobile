@@ -16,8 +16,23 @@ object PrintHelper {
     fun updateCompanyProfile(settings: AppGeneralSettings) {
         companyProfile = settings
     }
+
+    internal fun escapeHtml(raw: String): String = buildString(raw.length + 16) {
+        for (ch in raw) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#x27;")
+                else -> append(ch)
+            }
+        }
+    }
+
     fun printHtml(context: Context, jobName: String, htmlContent: String) {
         val webView = WebView(context)
+        webView.settings.javaScriptEnabled = false
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
@@ -55,16 +70,29 @@ object PrintHelper {
             "cash" -> "نقداً"
             "credit" -> "آجل"
             "transfer" -> "تحويل بنكي"
-            else -> paymentType
+            else -> escapeHtml(paymentType)
         }
         val statusAr = if (status == "posted") "مرحّلة" else "مسودة"
+        val safeCompany = escapeHtml(companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" })
+        val safeTitle = escapeHtml(title)
+        val safeTax = escapeHtml(companyProfile.taxNumber)
+        val safeContact = escapeHtml(
+            listOf(companyProfile.companyPhone, companyProfile.companyAddress)
+                .filter { it.isNotBlank() }
+                .joinToString(" • ")
+        )
+        val safeDate = escapeHtml(date)
+        val safePartyLabel = escapeHtml(partyLabel)
+        val safePartyName = escapeHtml(partyName)
+        val safeNote = note?.takeIf { it.isNotBlank() }?.let { escapeHtml(it) }
+
         val rowsHtml = items.mapIndexed { idx, it ->
             val lineNet = (it.quantity * it.price) - it.discount
             """
             <tr>
               <td>${idx + 1}</td>
-              <td>${it.productName}</td>
-              <td>${it.unitName}</td>
+              <td>${escapeHtml(it.productName)}</td>
+              <td>${escapeHtml(it.unitName)}</td>
               <td>${fmt(it.quantity)}</td>
               <td>${fmt(it.price)}</td>
               <td>${fmt(it.discount)}</td>
@@ -94,21 +122,21 @@ object PrintHelper {
         <body>
           <div class="header">
             <div>
-              <div class="brand">${companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" }}</div>
-              <div>$title</div>
-              ${if (companyProfile.taxNumber.isNotBlank()) "<div class=\"meta\">الرقم الضريبي: <b>${companyProfile.taxNumber}</b></div>" else ""}
-              ${if (companyProfile.companyPhone.isNotBlank() || companyProfile.companyAddress.isNotBlank()) "<div class=\"meta\">${listOf(companyProfile.companyPhone, companyProfile.companyAddress).filter { it.isNotBlank() }.joinToString(" • ")}</div>" else ""}
+              <div class="brand">$safeCompany</div>
+              <div>$safeTitle</div>
+              ${if (safeTax.isNotBlank()) "<div class=\"meta\">الرقم الضريبي: <b>$safeTax</b></div>" else ""}
+              ${if (safeContact.isNotBlank()) "<div class=\"meta\">$safeContact</div>" else ""}
             </div>
             <div class="meta">
               <div>رقم المستند: <b>#$invoiceNo</b></div>
-              <div>التاريخ: <b>$date</b></div>
+              <div>التاريخ: <b>$safeDate</b></div>
               <div>الحالة: <b>$statusAr</b></div>
             </div>
           </div>
           <div class="meta">
-            <div>$partyLabel: <b>$partyName</b></div>
+            <div>$safePartyLabel: <b>$safePartyName</b></div>
             <div>طريقة الدفع: <b>$payAr</b></div>
-            ${if (!note.isNullOrBlank()) "<div>ملاحظات: $note</div>" else ""}
+            ${if (safeNote != null) "<div>ملاحظات: $safeNote</div>" else ""}
           </div>
           <table>
             <thead>
@@ -128,10 +156,12 @@ object PrintHelper {
     }
 
     fun buildReportHtml(title: String, headers: List<String>, rows: List<List<String>>): String {
-        val th = headers.joinToString("") { "<th>$it</th>" }
+        val th = headers.joinToString("") { "<th>${escapeHtml(it)}</th>" }
         val tr = rows.joinToString("\n") { row ->
-            "<tr>" + row.joinToString("") { "<td>$it</td>" } + "</tr>"
+            "<tr>" + row.joinToString("") { "<td>${escapeHtml(it)}</td>" } + "</tr>"
         }
+        val safeCompany = escapeHtml(companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" })
+        val safeTitle = escapeHtml(title)
         return """
         <!DOCTYPE html>
         <html dir="rtl" lang="ar">
@@ -146,7 +176,7 @@ object PrintHelper {
         </style>
         </head>
         <body>
-          <h2>${companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" }} - $title</h2>
+          <h2>$safeCompany - $safeTitle</h2>
           <table><thead><tr>$th</tr></thead><tbody>$tr</tbody></table>
         </body>
         </html>

@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.example.BuildConfig
+import com.example.security.AuditSanitizer
+import com.example.security.PasswordHasher
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -54,10 +56,11 @@ class JsonBackupManager(
         destinationUri: Uri,
         currentSettings: AppGeneralSettings,
         suggestedFileName: String = generateBackupFileName(),
+        encryptionPassphrase: String? = null,
         onProgress: (String) -> Unit = {},
         faultHook: (String) -> Unit = {}
     ): JsonBackupResult = withContext(Dispatchers.IO) {
-        onProgress("جارٍ قراءة جميع الجداول (27 جدولاً) من قاعدة البيانات...")
+        onProgress("جارٍ قراءة جميع الجداول (27 جدولاً) من قاعدة البيانات مع تجريد كلمات المرور...")
         val db = AppDatabase.getInstance(context)
         val dao = db.dao()
         val displayCreatedAt = nowDisplayString()
@@ -70,7 +73,8 @@ class JsonBackupManager(
                 categories = dao.getCategories(),
                 units = dao.getUnits(),
                 currencies = dao.getCurrencies(),
-                users = dao.getUsers(),
+                // Never export password hashes or plaintext secrets to JSON backups
+                users = dao.getUsers().map { it.copy(password = "") },
                 products = dao.getProducts(),
                 product_stock = dao.getAllProductStocks(),
                 product_units = dao.getAllProductUnits(),
@@ -112,14 +116,20 @@ class JsonBackupManager(
         )
 
         val jsonText = envelopeAdapter.toJson(envelope)
-        val jsonBytes = jsonText.toByteArray(StandardCharsets.UTF_8)
+        val plainBytes = jsonText.toByteArray(StandardCharsets.UTF_8)
+        val outputBytes = if (!encryptionPassphrase.isNullOrBlank()) {
+            onProgress("جارٍ تشفير النسخة الاحتياطية بخوارزمية AES-256-GCM...")
+            BackupEncryptionHelper.encrypt(plainBytes, encryptionPassphrase)
+        } else {
+            plainBytes
+        }
         faultHook("after_json_serialize")
 
         onProgress("جارٍ حفظ ملف JSON في الوجهة المختارة...")
         val outStream = context.contentResolver.openOutputStream(destinationUri)
             ?: throw IllegalStateException("تعذر فتح مسار حفظ ملف JSON")
         outStream.use { out ->
-            out.write(jsonBytes)
+            out.write(outputBytes)
             out.flush()
         }
         faultHook("after_json_write")
@@ -128,9 +138,21 @@ class JsonBackupManager(
         val verifyStream = context.contentResolver.openInputStream(destinationUri)
             ?: throw IllegalStateException("تعذر إعادة قراءة ملف JSON للتحقق من حفظه")
         val (writtenBytes, writtenSha) = verifyStream.use { sqliteBackupManager.computeSha256(it) }
-        if (writtenBytes <= 0L || writtenBytes != jsonBytes.size.toLong()) {
+        if (writtenBytes <= 0L || writtenBytes != outputBytes.size.toLong()) {
             throw IllegalStateException("فشل التحقق من اكتمال كتابة ملف JSON")
         }
+
+        dao.insertAuditLog(
+            AuditLogEntity(
+                tableName = "backup_json",
+                action = "BACKUP_CREATE",
+                userName = "النظام",
+                summary = AuditSanitizer.sanitize(
+                    "تصدير نسخة JSON${if (!encryptionPassphrase.isNullOrBlank()) " مشفرة" else ""} (${tables.totalRecordCount()} سجل)"
+                ),
+                createdAt = displayCreatedAt
+            )
+        )
 
         JsonBackupResult(
             fileName = sqliteBackupManager.resolveUriDisplayName(destinationUri, suggestedFileName),
@@ -143,7 +165,7 @@ class JsonBackupManager(
         )
     }
 
-    suspend fun inspectJsonUri(uri: Uri): JsonBackupInspection = withContext(Dispatchers.IO) {
+    suspend fun inspectJsonUri(uri: Uri, decryptionPassphrase: String? = null): JsonBackupInspection = withContext(Dispatchers.IO) {
         val displayName = sqliteBackupManager.resolveUriDisplayName(uri, "backup.json")
         try {
             val stream = context.contentResolver.openInputStream(uri)
@@ -166,8 +188,33 @@ class JsonBackupManager(
             if (rawBytes.isEmpty()) {
                 throw IllegalArgumentException("ملف JSON فارغ")
             }
-            val sha256 = sha256OfString(String(rawBytes, StandardCharsets.UTF_8))
-            inspectJsonString(String(rawBytes, StandardCharsets.UTF_8), displayName, rawBytes.size.toLong(), sha256)
+            val plainBytes = if (BackupEncryptionHelper.isEncryptedPayload(rawBytes)) {
+                if (decryptionPassphrase.isNullOrBlank()) {
+                    return@withContext JsonBackupInspection(
+                        displayName = displayName,
+                        fileSizeBytes = rawBytes.size.toLong(),
+                        sha256 = "",
+                        backupFormatVersion = 0,
+                        application = EXPECTED_APPLICATION,
+                        database = AppDatabase.DATABASE_LOGICAL_NAME,
+                        databaseVersion = AppDatabase.DATABASE_VERSION,
+                        createdAt = "",
+                        totalRecords = 0,
+                        tableCounts = emptyMap(),
+                        isLegacyFormat = false,
+                        isValid = false,
+                        requiresPassphrase = true,
+                        errorMessage = "هذه النسخة الاحتياطية مشفرة؛ يرجى إدخال كلمة مرور فك التشفير",
+                        envelope = null
+                    )
+                }
+                BackupEncryptionHelper.decrypt(rawBytes, decryptionPassphrase)
+            } else {
+                rawBytes
+            }
+            val plainText = String(plainBytes, StandardCharsets.UTF_8)
+            val sha256 = sha256OfString(plainText)
+            inspectJsonString(plainText, displayName, plainBytes.size.toLong(), sha256)
         } catch (t: Throwable) {
             JsonBackupInspection(
                 displayName = displayName,
@@ -182,6 +229,7 @@ class JsonBackupManager(
                 tableCounts = emptyMap(),
                 isLegacyFormat = false,
                 isValid = false,
+                requiresPassphrase = false,
                 errorMessage = t.message ?: "ملف JSON غير صالح أو تالف",
                 envelope = null
             )
@@ -442,6 +490,24 @@ class JsonBackupManager(
             val result = db.withTransaction {
                 if (strategy == JsonImportStrategy.FULL_RESTORE) {
                     onProgress("جارٍ استبدال قاعدة البيانات بالبيانات المستوردة ضمن معاملة واحدة...")
+                    // Preserve existing local credential hashes keyed by username for stripped backups
+                    val existingHashesByUsername = dao.getUsers().associate {
+                        it.username.lowercase(Locale.US) to it.password
+                    }
+                    val normalizedUsers = t.users.map { imported ->
+                        val resolvedPassword = when {
+                            imported.password.isBlank() -> {
+                                existingHashesByUsername[imported.username.lowercase(Locale.US)]
+                                    ?: PasswordHasher.lockedMarker()
+                            }
+                            PasswordHasher.isHashed(imported.password) || PasswordHasher.isLocked(imported.password) -> {
+                                imported.password
+                            }
+                            else -> PasswordHasher.hashPassword(imported.password)
+                        }
+                        imported.copy(password = resolvedPassword)
+                    }
+
                     db.clearAllTables()
                     if (t.branches.isNotEmpty()) dao.insertAllBranches(t.branches)
                     if (t.warehouses.isNotEmpty()) dao.insertAllWarehouses(t.warehouses)
@@ -450,7 +516,7 @@ class JsonBackupManager(
                     if (t.currencies.isNotEmpty()) dao.insertAllCurrencies(t.currencies)
                     if (t.accounts.isNotEmpty()) dao.insertAllAccounts(t.accounts)
                     if (t.sequences.isNotEmpty()) dao.insertAllSequences(t.sequences)
-                    if (t.users.isNotEmpty()) dao.insertAllUsers(t.users)
+                    if (normalizedUsers.isNotEmpty()) dao.insertAllUsers(normalizedUsers)
                     if (t.products.isNotEmpty()) dao.insertAllProducts(t.products)
                     if (t.product_stock.isNotEmpty()) dao.insertAllProductStocks(t.product_stock)
                     if (t.product_units.isNotEmpty()) dao.insertAllProductUnits(t.product_units)
@@ -476,9 +542,11 @@ class JsonBackupManager(
                     dao.insertAuditLog(
                         AuditLogEntity(
                             tableName = "backup_json",
-                            action = "JSON_FULL_RESTORE",
+                            action = "BACKUP_RESTORE",
                             userName = "النظام",
-                            summary = "استعادة كاملة من JSON بتاريخ ${envelope.createdAt} (${t.totalRecordCount()} سجل)",
+                            summary = AuditSanitizer.sanitize(
+                                "استعادة كاملة من JSON بتاريخ ${envelope.createdAt} (${t.totalRecordCount()} سجل)"
+                            ),
                             createdAt = nowDisplayString()
                         )
                     )
@@ -563,8 +631,21 @@ class JsonBackupManager(
         val existingUsernames = existingUsers.map { it.username.lowercase(Locale.US) }.toMutableSet()
         t.users.forEach { item ->
             val uname = item.username.lowercase(Locale.US)
-            if (item.id in existingUserIds || uname in existingUsernames) skipped++
-            else if (dao.insertIgnoreUser(item) > 0) { existingUserIds += item.id; existingUsernames += uname; inserted++ } else skipped++
+            if (item.id in existingUserIds || uname in existingUsernames) {
+                skipped++
+            } else {
+                val safePwd = when {
+                    item.password.isBlank() -> PasswordHasher.lockedMarker()
+                    PasswordHasher.isHashed(item.password) || PasswordHasher.isLocked(item.password) -> item.password
+                    else -> PasswordHasher.hashPassword(item.password)
+                }
+                val safeUser = item.copy(password = safePwd)
+                if (dao.insertIgnoreUser(safeUser) > 0) {
+                    existingUserIds += item.id
+                    existingUsernames += uname
+                    inserted++
+                } else skipped++
+            }
         }
 
         val existingProdIds = dao.getProducts().map { it.id }.toMutableSet()

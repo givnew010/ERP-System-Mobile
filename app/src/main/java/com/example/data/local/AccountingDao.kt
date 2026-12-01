@@ -90,6 +90,9 @@ interface AccountingDao {
     @Query("SELECT * FROM users ORDER BY id DESC")
     suspend fun getUsers(): List<UserEntity>
 
+    @Query("SELECT * FROM users WHERE id = :id LIMIT 1")
+    suspend fun getUserById(id: Int): UserEntity?
+
     @Query("SELECT * FROM users WHERE username = :username LIMIT 1")
     suspend fun getUserByUsername(username: String): UserEntity?
 
@@ -356,6 +359,16 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAuditLog(item: AuditLogEntity): Long
+
+    // JWT Revocation
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRevokedToken(item: RevokedTokenEntity): Long
+
+    @Query("SELECT COUNT(*) FROM revoked_tokens WHERE jti = :jti")
+    suspend fun countRevokedTokenByJti(jti: String): Int
+
+    @Query("DELETE FROM revoked_tokens WHERE expiresAtEpochSec < :nowEpochSec")
+    suspend fun purgeExpiredRevokedTokens(nowEpochSec: Long)
 
     // Backup & Restore helpers
     @Query("SELECT * FROM sequences")

@@ -121,7 +121,7 @@ class SqliteBackupManager(
 
         runCatching {
             val sqlite = db.openHelper.readableDatabase
-            sqlite.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','sqlite_sequence','room_master_table')").use { c ->
+            sqlite.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','sqlite_sequence','room_master_table','revoked_tokens')").use { c ->
                 if (c.moveToFirst()) tableCount = c.getInt(0)
             }
             sqlite.query("PRAGMA user_version").use { c ->
@@ -214,6 +214,7 @@ class SqliteBackupManager(
             val foundTables = mutableSetOf<String>()
             var usersColumns = emptySet<String>()
             var accountsColumns = emptySet<String>()
+            var hasRevokedTokensTable = false
 
             SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { sqlite ->
                 sqlite.rawQuery("PRAGMA integrity_check", null).use { c ->
@@ -245,12 +246,18 @@ class SqliteBackupManager(
                 }
 
                 sqlite.rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','sqlite_sequence','room_master_table')",
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','sqlite_sequence','room_master_table','revoked_tokens')",
                     null
                 ).use { c ->
                     while (c.moveToNext()) {
                         foundTables += c.getString(0).orEmpty()
                     }
+                }
+                sqlite.rawQuery(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='revoked_tokens'",
+                    null
+                ).use { c ->
+                    if (c.moveToFirst()) hasRevokedTokensTable = c.getInt(0) > 0
                 }
 
                 if ("users" in foundTables) {
@@ -312,7 +319,8 @@ class SqliteBackupManager(
                 "password" in usersColumns &&
                 "code" in accountsColumns &&
                 "systemKey" in accountsColumns &&
-                (version == 1 || "permissionsJson" in usersColumns)
+                (version == 1 || "permissionsJson" in usersColumns) &&
+                (version < 3 || ("tokenVersion" in usersColumns && hasRevokedTokensTable))
 
             if (!hasRequiredColumns) {
                 return SqliteBackupInspection(
@@ -483,6 +491,21 @@ class SqliteBackupManager(
                 throw IllegalStateException("تعذر التحقق من اكتمال كتابة ملف النسخة الاحتياطية في الوجهة المحددة")
             }
 
+            val createdTs = nowDisplayString()
+            runCatching {
+                AppDatabase.getInstance(context).dao().insertAuditLog(
+                    AuditLogEntity(
+                        tableName = "backup_sqlite",
+                        action = "BACKUP_CREATE",
+                        userName = "النظام",
+                        summary = com.example.security.AuditSanitizer.sanitize(
+                            "إنشاء نسخة SQLite كاملة ($safeName • ${inspection.tableCount} جدول)"
+                        ),
+                        createdAt = createdTs
+                    )
+                )
+            }
+
             SqliteBackupResult(
                 fileName = resolveUriDisplayName(destinationUri, safeName),
                 uriString = destinationUri.toString(),
@@ -491,7 +514,7 @@ class SqliteBackupManager(
                 databaseVersion = inspection.databaseVersion,
                 tableCount = inspection.tableCount,
                 integrityMessage = inspection.integrityMessage,
-                createdAt = nowDisplayString()
+                createdAt = createdTs
             )
         } finally {
             if (stagedSnapshot.exists()) {
@@ -560,14 +583,7 @@ class SqliteBackupManager(
         dbDir.mkdirs()
         checkAvailableSpace(dbDir, inspection.fileSizeBytes * 2)
 
-        val previousVersion = runCatching {
-            val currentDb = AppDatabase.getInstance(context)
-            var v = AppDatabase.DATABASE_VERSION
-            currentDb.openHelper.readableDatabase.query("PRAGMA user_version").use { c ->
-                if (c.moveToFirst()) v = c.getInt(0)
-            }
-            v
-        }.getOrDefault(AppDatabase.DATABASE_VERSION)
+        val previousVersion = inspection.databaseVersion
 
         onProgress("جارٍ إنشاء نسخة أمان تلقائية لقاعدة البيانات الحالية...")
         stopServer()
@@ -610,7 +626,7 @@ class SqliteBackupManager(
                 sq.query("PRAGMA user_version").use { c ->
                     if (c.moveToFirst()) postVersion = c.getInt(0)
                 }
-                sq.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','sqlite_sequence','room_master_table')").use { c ->
+                sq.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT IN ('android_metadata','sqlite_sequence','room_master_table','revoked_tokens')").use { c ->
                     if (c.moveToFirst()) postTableCount = c.getInt(0)
                 }
             }
@@ -623,6 +639,20 @@ class SqliteBackupManager(
             val users = dao.getUsers()
             require(accounts.isNotEmpty() && users.isNotEmpty()) {
                 "قاعدة البيانات المستعادة لا تحتوي على الحسابات أو المستخدمين الأساسيين"
+            }
+            val restoredTs = nowDisplayString()
+            runCatching {
+                dao.insertAuditLog(
+                    AuditLogEntity(
+                        tableName = "backup_sqlite",
+                        action = "BACKUP_RESTORE",
+                        userName = "النظام",
+                        summary = com.example.security.AuditSanitizer.sanitize(
+                            "استعادة نسخة SQLite كاملة ($displayName • v$postVersion)"
+                        ),
+                        createdAt = restoredTs
+                    )
+                )
             }
             faultHook("after_room_reopen")
 

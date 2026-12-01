@@ -77,7 +77,7 @@ class BackupRestoreTest {
             target.usableSpace
         }
     ): Pair<LocalAccountingApiServer, BackupRestoreRepository> {
-        val server = LocalAccountingApiServer { AppDatabase.getInstance(context) }
+        val server = LocalAccountingApiServer(dbProvider = { AppDatabase.getInstance(context) })
         activeServer = server
         val settingsState = MutableStateFlow(AppGeneralSettings(companyName = "شركة اختبار النسخ الاحتياطي"))
         val historyState = MutableStateFlow("")
@@ -101,17 +101,44 @@ class BackupRestoreTest {
         return db
     }
 
-    private fun httpGet(urlString: String): Pair<Int, String> {
+    private fun httpGet(urlString: String, bearerToken: String? = null): Pair<Int, String> {
         val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 5000
             readTimeout = 5000
+            if (!bearerToken.isNullOrBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearerToken")
+            }
         }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         conn.disconnect()
         return code to body
+    }
+
+    private fun httpLogin(
+        baseUrl: String,
+        username: String = "admin",
+        password: String = "admin123"
+    ): String {
+        val conn = (URL("${baseUrl}auth/login").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 5000
+            readTimeout = 5000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        val payload = JSONObject()
+            .put("username", username)
+            .put("password", password)
+            .toString()
+        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        conn.disconnect()
+        assertEquals("Expected login HTTP 200", 200, code)
+        return JSONObject(body).getString("token")
     }
 
     private suspend fun insertTestCustomer(
@@ -432,7 +459,7 @@ class BackupRestoreTest {
         val zeroInspect = repo.inspectSqliteBackup(Uri.fromFile(zeroDb))
         assertFalse(zeroInspect.isCompatible)
 
-        // Compatible Version 1 (before permissionsJson column was added in v2) -> should validate & migrate to v2 on restore
+        // Compatible Version 1 (before permissionsJson in v2 and tokenVersion/revoked_tokens in v3) -> should validate & migrate to v3 on restore
         val v1Db = File(tempDir, "legacy_v1.db")
         validSnapshot.copyTo(v1Db, overwrite = true)
         SQLiteDatabase.openDatabase(v1Db.absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { sq ->
@@ -444,6 +471,7 @@ class BackupRestoreTest {
             )
             sq.execSQL("DROP TABLE users")
             sq.execSQL("ALTER TABLE users_v1 RENAME TO users")
+            sq.execSQL("DROP TABLE IF EXISTS revoked_tokens")
             sq.version = 1
         }
         val v1Inspect = repo.inspectSqliteBackup(Uri.fromFile(v1Db))
@@ -451,7 +479,7 @@ class BackupRestoreTest {
         assertTrue(v1Inspect.requiresMigration)
 
         val restoreV1 = repo.restoreSqliteBackup(v1Inspect)
-        assertEquals(1, restoreV1.previousVersion.let { 1 }) // verify restoredVersion migrated to v2
+        assertEquals(1, restoreV1.previousVersion)
         assertEquals(AppDatabase.DATABASE_VERSION, restoreV1.restoredVersion)
         assertTrue(AppDatabase.getInstance(context).dao().getUsers().isNotEmpty())
     }
@@ -468,7 +496,8 @@ class BackupRestoreTest {
         // Server should automatically come back after backup and serve mutated customer
         assertTrue(server.isRunning.value)
         insertTestCustomer(AppDatabase.getInstance(context), "عميل API مؤقت")
-        val (codeBefore, bodyBefore) = httpGet("${server.baseUrl}customers")
+        val tokenBefore = httpLogin(server.baseUrl)
+        val (codeBefore, bodyBefore) = httpGet("${server.baseUrl}customers", tokenBefore)
         assertEquals(200, codeBefore)
         assertTrue(bodyBefore.contains("عميل API مؤقت"))
 
@@ -478,7 +507,8 @@ class BackupRestoreTest {
 
         assertTrue(restoreResult.serverRestarted)
         assertTrue(server.isRunning.value)
-        val (codeAfter, bodyAfter) = httpGet("${server.baseUrl}customers")
+        val tokenAfter = httpLogin(server.baseUrl)
+        val (codeAfter, bodyAfter) = httpGet("${server.baseUrl}customers", tokenAfter)
         assertEquals(200, codeAfter)
         assertTrue(bodyAfter.contains("عميل API قبل الاستعادة"))
         assertFalse(bodyAfter.contains("عميل API مؤقت"))
@@ -647,7 +677,8 @@ class BackupRestoreTest {
         )
         engine.postSalesInvoice(newInv.id)
 
-        val (statusCode, summaryBody) = httpGet("${server.baseUrl}dashboard/summary")
+        val token = httpLogin(server.baseUrl)
+        val (statusCode, summaryBody) = httpGet("${server.baseUrl}dashboard/summary", token)
         assertEquals(200, statusCode)
         val summaryJson = JSONObject(summaryBody)
         assertEquals(beforeCount + 1, summaryJson.getInt("postedSalesCount"))
