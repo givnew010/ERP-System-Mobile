@@ -323,9 +323,24 @@ interface AccountingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertInventoryAdjustmentItem(item: InventoryAdjustmentItemEntity): Long
 
+    @Query("SELECT COUNT(*) FROM sales_returns WHERE customerId = :customerId")
+    suspend fun countSalesReturnsByCustomer(customerId: Int): Int
+
+    @Query("SELECT * FROM invoice_sales WHERE customerId = :customerId ORDER BY id DESC")
+    suspend fun getSalesInvoicesByCustomer(customerId: Int): List<InvoiceSalesEntity>
+
+    @Query("SELECT * FROM invoice_purchases WHERE supplierId = :supplierId ORDER BY id DESC")
+    suspend fun getPurchaseInvoicesBySupplier(supplierId: Int): List<InvoicePurchaseEntity>
+
     // Accounts, Journal Entries, Audit Logs
     @Query("SELECT * FROM accounts ORDER BY code ASC")
     suspend fun getAccounts(): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
+    suspend fun getAccountById(id: Int): AccountEntity?
+
+    @Query("SELECT * FROM accounts WHERE code = :code LIMIT 1")
+    suspend fun getAccountByCode(code: String): AccountEntity?
 
     @Query("SELECT * FROM accounts WHERE systemKey = :key LIMIT 1")
     suspend fun getAccountBySystemKey(key: String): AccountEntity?
@@ -333,17 +348,44 @@ interface AccountingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAccount(item: AccountEntity): Long
 
+    @Update
+    suspend fun updateAccount(item: AccountEntity)
+
+    @Query("DELETE FROM accounts WHERE id = :id")
+    suspend fun deleteAccount(id: Int)
+
+    @Query("SELECT COUNT(*) FROM journal_lines WHERE accountId = :accountId")
+    suspend fun countJournalLinesByAccount(accountId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM accounts WHERE parentId = :parentId")
+    suspend fun countChildAccounts(parentId: Int): Int
+
     @Query("SELECT * FROM journal_entries ORDER BY id DESC")
     suspend fun getJournalEntries(): List<JournalEntryEntity>
 
+    @Query("SELECT * FROM journal_entries WHERE id = :id LIMIT 1")
+    suspend fun getJournalEntryById(id: Int): JournalEntryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertJournalEntry(item: JournalEntryEntity): Long
+
+    @Update
+    suspend fun updateJournalEntry(item: JournalEntryEntity)
+
+    @Query("DELETE FROM journal_entries WHERE id = :id")
+    suspend fun deleteJournalEntry(id: Int)
 
     @Query("SELECT * FROM journal_lines")
     suspend fun getAllJournalLines(): List<JournalLineEntity>
 
     @Query("SELECT * FROM journal_lines WHERE journalEntryId = :entryId")
     suspend fun getJournalLinesByEntry(entryId: Int): List<JournalLineEntity>
+
+    @Query("DELETE FROM journal_lines WHERE journalEntryId = :entryId")
+    suspend fun deleteJournalLinesByEntry(entryId: Int)
+
+    @Query("SELECT * FROM journal_lines WHERE accountId = :accountId ORDER BY id ASC")
+    suspend fun getJournalLinesByAccount(accountId: Int): List<JournalLineEntity>
 
     @Query("SELECT * FROM journal_lines WHERE customerId = :customerId ORDER BY id DESC")
     suspend fun getJournalLinesByCustomer(customerId: Int): List<JournalLineEntity>
@@ -353,6 +395,143 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertJournalLine(item: JournalLineEntity): Long
+
+    // Fiscal Years & Financial Periods
+    @Query("SELECT * FROM fiscal_years ORDER BY startDate DESC, id DESC")
+    suspend fun getFiscalYears(): List<FiscalYearEntity>
+
+    @Query("SELECT * FROM fiscal_years WHERE id = :id LIMIT 1")
+    suspend fun getFiscalYearById(id: Int): FiscalYearEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFiscalYear(item: FiscalYearEntity): Long
+
+    @Update
+    suspend fun updateFiscalYear(item: FiscalYearEntity)
+
+    @Query("SELECT * FROM financial_periods ORDER BY startDate ASC, periodNumber ASC")
+    suspend fun getFinancialPeriods(): List<FinancialPeriodEntity>
+
+    @Query("SELECT * FROM financial_periods WHERE fiscalYearId = :fiscalYearId ORDER BY periodNumber ASC, startDate ASC")
+    suspend fun getFinancialPeriodsByYear(fiscalYearId: Int): List<FinancialPeriodEntity>
+
+    @Query("SELECT * FROM financial_periods WHERE id = :id LIMIT 1")
+    suspend fun getFinancialPeriodById(id: Int): FinancialPeriodEntity?
+
+    @Query("SELECT * FROM financial_periods WHERE startDate <= :date AND endDate >= :date ORDER BY id ASC LIMIT 1")
+    suspend fun findFinancialPeriodForDate(date: String): FinancialPeriodEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFinancialPeriod(item: FinancialPeriodEntity): Long
+
+    @Update
+    suspend fun updateFinancialPeriod(item: FinancialPeriodEntity)
+
+    // Receipt Vouchers
+    @Query("SELECT * FROM receipt_vouchers ORDER BY id DESC")
+    suspend fun getReceiptVouchers(): List<ReceiptVoucherEntity>
+
+    @Query("SELECT * FROM receipt_vouchers WHERE id = :id LIMIT 1")
+    suspend fun getReceiptVoucherById(id: Int): ReceiptVoucherEntity?
+
+    @Query("SELECT * FROM receipt_vouchers WHERE customerId = :customerId ORDER BY id DESC")
+    suspend fun getReceiptVouchersByCustomer(customerId: Int): List<ReceiptVoucherEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReceiptVoucher(item: ReceiptVoucherEntity): Long
+
+    @Update
+    suspend fun updateReceiptVoucher(item: ReceiptVoucherEntity)
+
+    @Query("DELETE FROM receipt_vouchers WHERE id = :id")
+    suspend fun deleteReceiptVoucher(id: Int)
+
+    @Query("SELECT * FROM receipt_voucher_allocations")
+    suspend fun getAllReceiptVoucherAllocations(): List<ReceiptVoucherAllocationEntity>
+
+    @Query("SELECT * FROM receipt_voucher_allocations WHERE voucherId = :voucherId")
+    suspend fun getReceiptVoucherAllocations(voucherId: Int): List<ReceiptVoucherAllocationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReceiptVoucherAllocation(item: ReceiptVoucherAllocationEntity): Long
+
+    @Query("DELETE FROM receipt_voucher_allocations WHERE voucherId = :voucherId")
+    suspend fun deleteReceiptVoucherAllocations(voucherId: Int)
+
+    // Payment Vouchers
+    @Query("SELECT * FROM payment_vouchers ORDER BY id DESC")
+    suspend fun getPaymentVouchers(): List<PaymentVoucherEntity>
+
+    @Query("SELECT * FROM payment_vouchers WHERE id = :id LIMIT 1")
+    suspend fun getPaymentVoucherById(id: Int): PaymentVoucherEntity?
+
+    @Query("SELECT * FROM payment_vouchers WHERE supplierId = :supplierId ORDER BY id DESC")
+    suspend fun getPaymentVouchersBySupplier(supplierId: Int): List<PaymentVoucherEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPaymentVoucher(item: PaymentVoucherEntity): Long
+
+    @Update
+    suspend fun updatePaymentVoucher(item: PaymentVoucherEntity)
+
+    @Query("DELETE FROM payment_vouchers WHERE id = :id")
+    suspend fun deletePaymentVoucher(id: Int)
+
+    @Query("SELECT * FROM payment_voucher_allocations")
+    suspend fun getAllPaymentVoucherAllocations(): List<PaymentVoucherAllocationEntity>
+
+    @Query("SELECT * FROM payment_voucher_allocations WHERE voucherId = :voucherId")
+    suspend fun getPaymentVoucherAllocations(voucherId: Int): List<PaymentVoucherAllocationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPaymentVoucherAllocation(item: PaymentVoucherAllocationEntity): Long
+
+    @Query("DELETE FROM payment_voucher_allocations WHERE voucherId = :voucherId")
+    suspend fun deletePaymentVoucherAllocations(voucherId: Int)
+
+    // Expenses
+    @Query("SELECT * FROM expenses ORDER BY id DESC")
+    suspend fun getExpenses(): List<ExpenseEntity>
+
+    @Query("SELECT * FROM expenses WHERE id = :id LIMIT 1")
+    suspend fun getExpenseById(id: Int): ExpenseEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExpense(item: ExpenseEntity): Long
+
+    @Update
+    suspend fun updateExpense(item: ExpenseEntity)
+
+    @Query("DELETE FROM expenses WHERE id = :id")
+    suspend fun deleteExpense(id: Int)
+
+    // Opening Balance Batches
+    @Query("SELECT * FROM opening_balance_batches ORDER BY id DESC")
+    suspend fun getOpeningBalanceBatches(): List<OpeningBalanceBatchEntity>
+
+    @Query("SELECT * FROM opening_balance_batches WHERE id = :id LIMIT 1")
+    suspend fun getOpeningBalanceBatchById(id: Int): OpeningBalanceBatchEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOpeningBalanceBatch(item: OpeningBalanceBatchEntity): Long
+
+    @Update
+    suspend fun updateOpeningBalanceBatch(item: OpeningBalanceBatchEntity)
+
+    @Query("DELETE FROM opening_balance_batches WHERE id = :id")
+    suspend fun deleteOpeningBalanceBatch(id: Int)
+
+    @Query("SELECT * FROM opening_balance_lines")
+    suspend fun getAllOpeningBalanceLines(): List<OpeningBalanceLineEntity>
+
+    @Query("SELECT * FROM opening_balance_lines WHERE batchId = :batchId")
+    suspend fun getOpeningBalanceLines(batchId: Int): List<OpeningBalanceLineEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOpeningBalanceLine(item: OpeningBalanceLineEntity): Long
+
+    @Query("DELETE FROM opening_balance_lines WHERE batchId = :batchId")
+    suspend fun deleteOpeningBalanceLines(batchId: Int)
 
     @Query("SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100")
     suspend fun getAuditLogs(): List<AuditLogEntity>
@@ -468,6 +647,33 @@ interface AccountingDao {
     suspend fun insertAllJournalLines(items: List<JournalLineEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllFiscalYears(items: List<FiscalYearEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllFinancialPeriods(items: List<FinancialPeriodEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllReceiptVouchers(items: List<ReceiptVoucherEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllReceiptVoucherAllocations(items: List<ReceiptVoucherAllocationEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllPaymentVouchers(items: List<PaymentVoucherEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllPaymentVoucherAllocations(items: List<PaymentVoucherAllocationEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllExpenses(items: List<ExpenseEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllOpeningBalanceBatches(items: List<OpeningBalanceBatchEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllOpeningBalanceLines(items: List<OpeningBalanceLineEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAllAuditLogs(items: List<AuditLogEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -548,6 +754,33 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnoreJournalLine(item: JournalLineEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreFiscalYear(item: FiscalYearEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreFinancialPeriod(item: FinancialPeriodEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreReceiptVoucher(item: ReceiptVoucherEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreReceiptVoucherAllocation(item: ReceiptVoucherAllocationEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnorePaymentVoucher(item: PaymentVoucherEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnorePaymentVoucherAllocation(item: PaymentVoucherAllocationEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreExpense(item: ExpenseEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreOpeningBalanceBatch(item: OpeningBalanceBatchEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreOpeningBalanceLine(item: OpeningBalanceLineEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnoreAuditLog(item: AuditLogEntity): Long

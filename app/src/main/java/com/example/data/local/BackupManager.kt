@@ -54,6 +54,15 @@ data class FullBackupPayload(
     val accounts: List<AccountEntity> = emptyList(),
     val journalEntries: List<JournalEntryEntity> = emptyList(),
     val journalLines: List<JournalLineEntity> = emptyList(),
+    val fiscalYears: List<FiscalYearEntity> = emptyList(),
+    val financialPeriods: List<FinancialPeriodEntity> = emptyList(),
+    val receiptVouchers: List<ReceiptVoucherEntity> = emptyList(),
+    val receiptVoucherAllocations: List<ReceiptVoucherAllocationEntity> = emptyList(),
+    val paymentVouchers: List<PaymentVoucherEntity> = emptyList(),
+    val paymentVoucherAllocations: List<PaymentVoucherAllocationEntity> = emptyList(),
+    val expenses: List<ExpenseEntity> = emptyList(),
+    val openingBalanceBatches: List<OpeningBalanceBatchEntity> = emptyList(),
+    val openingBalanceLines: List<OpeningBalanceLineEntity> = emptyList(),
     val auditLogs: List<AuditLogEntity> = emptyList(),
     val sequences: List<SequenceEntity> = emptyList()
 )
@@ -105,6 +114,15 @@ class BackupManager(
                 accounts = dao.getAccounts(),
                 journalEntries = dao.getJournalEntries(),
                 journalLines = dao.getAllJournalLines(),
+                fiscalYears = dao.getFiscalYears(),
+                financialPeriods = dao.getFinancialPeriods(),
+                receiptVouchers = dao.getReceiptVouchers(),
+                receiptVoucherAllocations = dao.getAllReceiptVoucherAllocations(),
+                paymentVouchers = dao.getPaymentVouchers(),
+                paymentVoucherAllocations = dao.getAllPaymentVoucherAllocations(),
+                expenses = dao.getExpenses(),
+                openingBalanceBatches = dao.getOpeningBalanceBatches(),
+                openingBalanceLines = dao.getAllOpeningBalanceLines(),
                 auditLogs = dao.getAllAuditLogs(),
                 sequences = dao.getAllSequences()
             )
@@ -199,6 +217,15 @@ class BackupManager(
                 if (payload.accounts.isNotEmpty()) dao.insertAllAccounts(payload.accounts)
                 if (payload.journalEntries.isNotEmpty()) dao.insertAllJournalEntries(payload.journalEntries)
                 if (payload.journalLines.isNotEmpty()) dao.insertAllJournalLines(payload.journalLines)
+                if (payload.fiscalYears.isNotEmpty()) dao.insertAllFiscalYears(payload.fiscalYears)
+                if (payload.financialPeriods.isNotEmpty()) dao.insertAllFinancialPeriods(payload.financialPeriods)
+                if (payload.receiptVouchers.isNotEmpty()) dao.insertAllReceiptVouchers(payload.receiptVouchers)
+                if (payload.receiptVoucherAllocations.isNotEmpty()) dao.insertAllReceiptVoucherAllocations(payload.receiptVoucherAllocations)
+                if (payload.paymentVouchers.isNotEmpty()) dao.insertAllPaymentVouchers(payload.paymentVouchers)
+                if (payload.paymentVoucherAllocations.isNotEmpty()) dao.insertAllPaymentVoucherAllocations(payload.paymentVoucherAllocations)
+                if (payload.expenses.isNotEmpty()) dao.insertAllExpenses(payload.expenses)
+                if (payload.openingBalanceBatches.isNotEmpty()) dao.insertAllOpeningBalanceBatches(payload.openingBalanceBatches)
+                if (payload.openingBalanceLines.isNotEmpty()) dao.insertAllOpeningBalanceLines(payload.openingBalanceLines)
                 if (payload.auditLogs.isNotEmpty()) dao.insertAllAuditLogs(payload.auditLogs)
                 if (payload.sequences.isNotEmpty()) dao.insertAllSequences(payload.sequences)
                 dao.insertAuditLog(

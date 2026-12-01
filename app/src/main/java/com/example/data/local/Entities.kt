@@ -149,11 +149,15 @@ data class InvoiceSalesEntity(
     val customerId: Int? = null,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
     val branchId: Int? = 1,
     val totalAmount: Double = 0.0,
     val discountTotal: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null
 )
 
@@ -180,11 +184,14 @@ data class SalesReturnEntity(
     val customerId: Int,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
     val paymentType: String = "cash",
     val status: String = "draft",
     val totalAmount: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null
 )
 
@@ -210,6 +217,7 @@ data class InvoicePurchaseEntity(
     val supplierId: Int,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
     val branchId: Int? = 1,
     val paymentType: String = "cash",
     val status: String = "draft",
@@ -217,6 +225,9 @@ data class InvoicePurchaseEntity(
     val discountTotal: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null
 )
 
@@ -244,11 +255,14 @@ data class PurchaseReturnEntity(
     val supplierId: Int,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
     val paymentType: String = "cash",
     val status: String = "draft",
     val totalAmount: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null
 )
 
@@ -324,11 +338,21 @@ data class AccountEntity(
 @Entity(tableName = "journal_entries")
 data class JournalEntryEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val entryNo: Int = 0,
     val date: String,
     val description: String,
+    val referenceNo: String? = null,
     val sourceType: String,
     val sourceId: Int,
-    val status: String = "posted"
+    val status: String = "posted", // draft | posted | reversed
+    val financialPeriodId: Int? = null,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val createdBy: String? = null,
+    val branchId: Int? = null,
+    val reversalOfId: Int? = null,
+    val reversedById: Int? = null,
+    val postedAt: String? = null
 )
 
 @Entity(tableName = "journal_lines")
@@ -340,9 +364,174 @@ data class JournalLineEntity(
     val accountName: String,
     val debit: Double = 0.0,
     val credit: Double = 0.0,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val foreignDebit: Double = 0.0,
+    val foreignCredit: Double = 0.0,
     val customerId: Int? = null,
     val supplierId: Int? = null,
     val invoiceNo: Int? = null,
+    val note: String? = null
+)
+
+@Entity(tableName = "fiscal_years")
+data class FiscalYearEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val code: String,
+    val name: String,
+    val startDate: String,
+    val endDate: String,
+    val status: String = "open", // open | closed
+    val isDefault: Boolean = false,
+    val closedAt: String? = null,
+    val closedBy: String? = null,
+    val closingJournalEntryId: Int? = null
+)
+
+@Entity(tableName = "financial_periods")
+data class FinancialPeriodEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val fiscalYearId: Int,
+    val periodNumber: Int,
+    val name: String,
+    val periodType: String = "MONTHLY", // MONTHLY | QUARTERLY | CUSTOM
+    val startDate: String,
+    val endDate: String,
+    val status: String = "open", // open | closed
+    val closedAt: String? = null,
+    val closedBy: String? = null,
+    val reopenedAt: String? = null,
+    val reopenedBy: String? = null,
+    val reopenReason: String? = null
+)
+
+@Entity(tableName = "receipt_vouchers")
+data class ReceiptVoucherEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val date: String,
+    val customerId: Int,
+    val cashAccountId: Int,
+    val paymentMethod: String = "cash", // cash | transfer | cheque
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val amount: Double = 0.0,
+    val baseAmount: Double = 0.0,
+    val isAdvance: Boolean = false,
+    val referenceNo: String? = null,
+    val note: String? = null,
+    val status: String = "draft", // draft | posted | reversed
+    val branchId: Int? = 1,
+    val financialPeriodId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null
+)
+
+@Entity(tableName = "receipt_voucher_allocations")
+data class ReceiptVoucherAllocationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val voucherId: Int,
+    val salesInvoiceId: Int,
+    val allocatedAmount: Double = 0.0,
+    val allocatedBaseAmount: Double = 0.0
+)
+
+@Entity(tableName = "payment_vouchers")
+data class PaymentVoucherEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val date: String,
+    val voucherType: String = "SUPPLIER", // SUPPLIER | EXPENSE | OTHER
+    val supplierId: Int? = null,
+    val payeeName: String? = null,
+    val cashAccountId: Int,
+    val targetAccountId: Int? = null,
+    val expenseId: Int? = null,
+    val paymentMethod: String = "cash", // cash | transfer | cheque
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val amount: Double = 0.0,
+    val baseAmount: Double = 0.0,
+    val isAdvance: Boolean = false,
+    val referenceNo: String? = null,
+    val note: String? = null,
+    val status: String = "draft", // draft | posted | reversed
+    val branchId: Int? = 1,
+    val financialPeriodId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null
+)
+
+@Entity(tableName = "payment_voucher_allocations")
+data class PaymentVoucherAllocationEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val voucherId: Int,
+    val purchaseInvoiceId: Int,
+    val allocatedAmount: Double = 0.0,
+    val allocatedBaseAmount: Double = 0.0
+)
+
+@Entity(tableName = "expenses")
+data class ExpenseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val date: String,
+    val expenseAccountId: Int,
+    val categoryName: String = "",
+    val payeeName: String? = null,
+    val paymentMode: String = "PAID", // PAID | UNPAID
+    val cashAccountId: Int? = null,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val amount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val referenceNo: String? = null,
+    val note: String? = null,
+    val status: String = "draft", // draft | posted | reversed
+    val branchId: Int? = 1,
+    val financialPeriodId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null
+)
+
+@Entity(tableName = "opening_balance_batches")
+data class OpeningBalanceBatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val effectiveDate: String,
+    val fiscalYearId: Int? = null,
+    val financialPeriodId: Int? = null,
+    val autoOffsetEquity: Boolean = true,
+    val note: String? = null,
+    val status: String = "draft", // draft | posted | reversed
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null
+)
+
+@Entity(tableName = "opening_balance_lines")
+data class OpeningBalanceLineEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val batchId: Int,
+    val targetType: String = "ACCOUNT", // ACCOUNT | CUSTOMER | SUPPLIER | CASH_BANK
+    val accountId: Int,
+    val customerId: Int? = null,
+    val supplierId: Int? = null,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val debitForeign: Double = 0.0,
+    val creditForeign: Double = 0.0,
+    val debitBase: Double = 0.0,
+    val creditBase: Double = 0.0,
     val note: String? = null
 )
 

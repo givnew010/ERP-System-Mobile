@@ -45,7 +45,17 @@ data class AccountingUiState(
     val stockMovements: List<StockMovementDto> = emptyList(),
     val accounts: List<AccountDto> = emptyList(),
     val journalEntries: List<JournalEntryDto> = emptyList(),
+    val receiptVouchers: List<ReceiptVoucherDto> = emptyList(),
+    val paymentVouchers: List<PaymentVoucherDto> = emptyList(),
+    val expenses: List<ExpenseDto> = emptyList(),
+    val openingBalances: List<OpeningBalanceBatchDto> = emptyList(),
+    val fiscalYears: List<FiscalYearDto> = emptyList(),
     val financialReport: FinancialReportDto? = null,
+    val accountLedger: AccountLedgerDto? = null,
+    val periodClosePreview: PeriodClosePreviewDto? = null,
+    val agingCustomerReport: AgingReportDto? = null,
+    val agingSupplierReport: AgingReportDto? = null,
+    val cashBankSummary: CashBankSummaryDto? = null,
     val auditLogs: List<AuditLogDto> = emptyList(),
     val statementLines: List<JournalLineDto> = emptyList(),
     val statementTitle: String? = null
@@ -252,6 +262,11 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 AppSection.PURCHASE_INVOICE,
                 AppSection.SALES_RETURN,
                 AppSection.PURCHASE_RETURN,
+                AppSection.RECEIPT_VOUCHERS,
+                AppSection.PAYMENT_VOUCHERS,
+                AppSection.EXPENSES,
+                AppSection.JOURNAL_ENTRIES,
+                AppSection.OPENING_BALANCES,
                 AppSection.SETTINGS_GENERAL
             ),
             emptyList()
@@ -274,8 +289,11 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 AppSection.CUSTOMERS,
                 AppSection.SALES_INVOICE,
                 AppSection.SALES_RETURN,
+                AppSection.RECEIPT_VOUCHERS,
+                AppSection.OPENING_BALANCES,
                 AppSection.REPORTS_CUSTOMERS,
-                AppSection.REPORTS_SALES
+                AppSection.REPORTS_SALES,
+                AppSection.REPORTS_AGING
             ),
             emptyList()
         ) { api.getCustomers() }
@@ -284,12 +302,21 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 AppSection.SUPPLIERS,
                 AppSection.PURCHASE_INVOICE,
                 AppSection.PURCHASE_RETURN,
-                AppSection.REPORTS_SUPPLIERS
+                AppSection.PAYMENT_VOUCHERS,
+                AppSection.OPENING_BALANCES,
+                AppSection.REPORTS_SUPPLIERS,
+                AppSection.REPORTS_AGING
             ),
             emptyList()
         ) { api.getSuppliers() }
         val sales = safeFetch(
-            user.canViewAny(AppSection.SALES_INVOICE, AppSection.SALES_RETURN, AppSection.REPORTS_SALES),
+            user.canViewAny(
+                AppSection.SALES_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.RECEIPT_VOUCHERS,
+                AppSection.REPORTS_SALES,
+                AppSection.REPORTS_AGING
+            ),
             emptyList()
         ) { api.getSalesInvoices() }
         val salesRet = safeFetch(
@@ -297,7 +324,12 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             emptyList()
         ) { api.getSalesReturns() }
         val purchases = safeFetch(
-            user.canViewAny(AppSection.PURCHASE_INVOICE, AppSection.PURCHASE_RETURN),
+            user.canViewAny(
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PURCHASE_RETURN,
+                AppSection.PAYMENT_VOUCHERS,
+                AppSection.REPORTS_AGING
+            ),
             emptyList()
         ) { api.getPurchaseInvoices() }
         val purchaseRet = safeFetch(
@@ -318,18 +350,59 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             AppSection.REPORTS_SALES,
             AppSection.REPORTS_CUSTOMERS,
             AppSection.REPORTS_SUPPLIERS,
-            AppSection.REPORTS_PRODUCTS
+            AppSection.REPORTS_PRODUCTS,
+            AppSection.REPORTS_AGING
         )
         val financial = safeFetch(canFullReport, null) { api.getFinancialReport() }
-        val chartAccounts = if (financial != null) {
-            financial.trialBalance
-        } else {
-            safeFetch(user.canViewAny(AppSection.CHART_OF_ACCOUNTS), emptyList()) { api.getAccounts() }
-        }
+        val chartAccounts = safeFetch(
+            user.canViewAny(
+                AppSection.CHART_OF_ACCOUNTS,
+                AppSection.JOURNAL_ENTRIES,
+                AppSection.RECEIPT_VOUCHERS,
+                AppSection.PAYMENT_VOUCHERS,
+                AppSection.EXPENSES,
+                AppSection.OPENING_BALANCES,
+                AppSection.REPORTS_FINANCIAL,
+                AppSection.REPORTS_AGING
+            ),
+            financial?.trialBalance ?: emptyList()
+        ) { api.getAccounts() }
         val journals = safeFetch(
-            user.canViewAny(AppSection.JOURNAL_ENTRIES, AppSection.REPORTS_FINANCIAL),
+            user.canViewAny(AppSection.JOURNAL_ENTRIES, AppSection.REPORTS_FINANCIAL, AppSection.FISCAL_PERIODS),
             emptyList()
         ) { api.getJournalEntries() }
+        val receiptVouchers = safeFetch(
+            user.canViewAny(AppSection.RECEIPT_VOUCHERS, AppSection.CUSTOMERS, AppSection.REPORTS_CUSTOMERS),
+            emptyList()
+        ) { api.getReceiptVouchers() }
+        val paymentVouchers = safeFetch(
+            user.canViewAny(AppSection.PAYMENT_VOUCHERS, AppSection.SUPPLIERS, AppSection.REPORTS_SUPPLIERS),
+            emptyList()
+        ) { api.getPaymentVouchers() }
+        val expenses = safeFetch(
+            user.canViewAny(AppSection.EXPENSES, AppSection.PAYMENT_VOUCHERS, AppSection.REPORTS_FINANCIAL),
+            emptyList()
+        ) { api.getExpenses() }
+        val openingBalances = safeFetch(
+            user.canViewAny(AppSection.OPENING_BALANCES),
+            emptyList()
+        ) { api.getOpeningBalances() }
+        val fiscalYears = safeFetch(
+            user.canViewAny(AppSection.FISCAL_PERIODS, AppSection.OPENING_BALANCES, AppSection.JOURNAL_ENTRIES),
+            emptyList()
+        ) { api.getFiscalYears() }
+        val agingCustomers = safeFetch(
+            user.canViewAny(AppSection.REPORTS_AGING, AppSection.REPORTS_CUSTOMERS),
+            null
+        ) { api.getAgingReport("customer", null) }
+        val agingSuppliers = safeFetch(
+            user.canViewAny(AppSection.REPORTS_AGING, AppSection.REPORTS_SUPPLIERS),
+            null
+        ) { api.getAgingReport("supplier", null) }
+        val cashBankSummary = safeFetch(
+            user.canViewAny(AppSection.REPORTS_AGING, AppSection.REPORTS_FINANCIAL),
+            null
+        ) { api.getCashBankSummary(null, null) }
         val audits = safeFetch(
             user.canViewAny(AppSection.SETTINGS_USERS, AppSection.SETTINGS_GENERAL),
             emptyList()
@@ -365,6 +438,14 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 accounts = chartAccounts,
                 financialReport = financial,
                 journalEntries = journals,
+                receiptVouchers = receiptVouchers,
+                paymentVouchers = paymentVouchers,
+                expenses = expenses,
+                openingBalances = openingBalances,
+                fiscalYears = fiscalYears,
+                agingCustomerReport = agingCustomers,
+                agingSupplierReport = agingSuppliers,
+                cashBankSummary = cashBankSummary,
                 auditLogs = audits
             )
         }
@@ -627,6 +708,236 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 fetchAndPublishAll(successMsg = "تمت استعادة النسخة الاحتياطية بنجاح")
             }.onFailure { t ->
                 _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
+            }
+        }
+    }
+
+    // Chart of Accounts & Account Ledger
+    fun saveAccount(req: AccountSaveRequest) = execWithSelection(
+        if (req.id > 0) "تم تحديث الحساب بنجاح" else "تم إنشاء الحساب بنجاح"
+    ) { api ->
+        val saved = if (req.id > 0) api.updateAccount(req.id, req) else api.createAccount(req)
+        SelectionDirective(AppSection.CHART_OF_ACCOUNTS, targetId = saved.id)
+    }
+
+    fun toggleAccountActive(id: Int) = execWithSelection("تم تحديث حالة الحساب") { api ->
+        val updated = api.toggleAccountActive(id)
+        SelectionDirective(AppSection.CHART_OF_ACCOUNTS, targetId = updated.id)
+    }
+
+    fun deleteAccount(id: Int) = execWithSelection("تم حذف الحساب") { api ->
+        api.deleteAccount(id)
+        SelectionDirective(AppSection.CHART_OF_ACCOUNTS, isDelete = true)
+    }
+
+    fun loadAccountLedger(accountId: Int, fromDate: String? = null, toDate: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getAccountLedger(
+                    id = accountId,
+                    fromDate = fromDate?.takeIf { it.isNotBlank() },
+                    toDate = toDate?.takeIf { it.isNotBlank() }
+                )
+            }.onSuccess { ledger ->
+                _uiState.update { it.copy(isLoading = false, accountLedger = ledger) }
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
+    }
+
+    fun dismissAccountLedger() = _uiState.update { it.copy(accountLedger = null) }
+
+    // Manual Journal Entries
+    fun saveJournalEntry(req: JournalEntrySaveRequest) = execWithSelection(
+        if (req.id > 0) "تم تحديث مسودة القيد" else "تم حفظ القيد كمسودة"
+    ) { api ->
+        val saved = if (req.id > 0) api.updateJournalEntry(req.id, req) else api.createJournalEntry(req)
+        SelectionDirective(AppSection.JOURNAL_ENTRIES, targetId = saved.id)
+    }
+
+    fun postJournalEntry(id: Int) = execWithSelection("تم ترحيل قيد اليومية وتحديث الأرصدة") { api ->
+        val posted = api.postJournalEntry(id)
+        SelectionDirective(AppSection.JOURNAL_ENTRIES, targetId = posted.id)
+    }
+
+    fun reverseJournalEntry(id: Int, req: ReversalRequest = ReversalRequest()) =
+        execWithSelection("تم عكس القيد وإصدار قيد عكسي مرحّل") { api ->
+            val reversed = api.reverseJournalEntry(id, req)
+            SelectionDirective(AppSection.JOURNAL_ENTRIES, targetId = reversed.id)
+        }
+
+    fun deleteJournalEntry(id: Int) = execWithSelection("تم حذف مسودة القيد") { api ->
+        api.deleteJournalEntry(id)
+        SelectionDirective(AppSection.JOURNAL_ENTRIES, isDelete = true)
+    }
+
+    // Customer Receipt Vouchers
+    fun saveReceiptVoucher(dto: ReceiptVoucherDto) = execWithSelection(
+        if (dto.id > 0) "تم تحديث سند القبض" else "تم حفظ سند القبض كمسودة"
+    ) { api ->
+        val saved = if (dto.id > 0) api.updateReceiptVoucher(dto.id, dto) else api.createReceiptVoucher(dto)
+        SelectionDirective(AppSection.RECEIPT_VOUCHERS, targetId = saved.id)
+    }
+
+    fun postReceiptVoucher(id: Int) = execWithSelection("تم ترحيل سند القبض وتحديث حساب العميل والصندوق") { api ->
+        val posted = api.postReceiptVoucher(id)
+        SelectionDirective(AppSection.RECEIPT_VOUCHERS, targetId = posted.id)
+    }
+
+    fun reverseReceiptVoucher(id: Int, req: ReversalRequest = ReversalRequest()) =
+        execWithSelection("تم عكس سند القبض وتحديث الأرصدة") { api ->
+            val reversed = api.reverseReceiptVoucher(id, req)
+            SelectionDirective(AppSection.RECEIPT_VOUCHERS, targetId = reversed.id)
+        }
+
+    fun deleteReceiptVoucher(id: Int) = execWithSelection("تم حذف سند القبض") { api ->
+        api.deleteReceiptVoucher(id)
+        SelectionDirective(AppSection.RECEIPT_VOUCHERS, isDelete = true)
+    }
+
+    // Supplier & General Payment Vouchers
+    fun savePaymentVoucher(dto: PaymentVoucherDto) = execWithSelection(
+        if (dto.id > 0) "تم تحديث سند الصرف" else "تم حفظ سند الصرف كمسودة"
+    ) { api ->
+        val saved = if (dto.id > 0) api.updatePaymentVoucher(dto.id, dto) else api.createPaymentVoucher(dto)
+        SelectionDirective(AppSection.PAYMENT_VOUCHERS, targetId = saved.id)
+    }
+
+    fun postPaymentVoucher(id: Int) = execWithSelection("تم ترحيل سند الصرف وتحديث الأرصدة") { api ->
+        val posted = api.postPaymentVoucher(id)
+        SelectionDirective(AppSection.PAYMENT_VOUCHERS, targetId = posted.id)
+    }
+
+    fun reversePaymentVoucher(id: Int, req: ReversalRequest = ReversalRequest()) =
+        execWithSelection("تم عكس سند الصرف وتحديث الأرصدة") { api ->
+            val reversed = api.reversePaymentVoucher(id, req)
+            SelectionDirective(AppSection.PAYMENT_VOUCHERS, targetId = reversed.id)
+        }
+
+    fun deletePaymentVoucher(id: Int) = execWithSelection("تم حذف سند الصرف") { api ->
+        api.deletePaymentVoucher(id)
+        SelectionDirective(AppSection.PAYMENT_VOUCHERS, isDelete = true)
+    }
+
+    // Expenses
+    fun saveExpense(dto: ExpenseDto) = execWithSelection(
+        if (dto.id > 0) "تم تحديث المصروف" else "تم حفظ المصروف كمسودة"
+    ) { api ->
+        val saved = if (dto.id > 0) api.updateExpense(dto.id, dto) else api.createExpense(dto)
+        SelectionDirective(AppSection.EXPENSES, targetId = saved.id)
+    }
+
+    fun postExpense(id: Int) = execWithSelection("تم ترحيل المصروف وإصدار القيد المحاسبي") { api ->
+        val posted = api.postExpense(id)
+        SelectionDirective(AppSection.EXPENSES, targetId = posted.id)
+    }
+
+    fun reverseExpense(id: Int, req: ReversalRequest = ReversalRequest()) =
+        execWithSelection("تم عكس المصروف وإصدار القيد العكسي") { api ->
+            val reversed = api.reverseExpense(id, req)
+            SelectionDirective(AppSection.EXPENSES, targetId = reversed.id)
+        }
+
+    fun deleteExpense(id: Int) = execWithSelection("تم حذف المصروف") { api ->
+        api.deleteExpense(id)
+        SelectionDirective(AppSection.EXPENSES, isDelete = true)
+    }
+
+    // Opening Balances
+    fun saveOpeningBalance(dto: OpeningBalanceBatchDto) = execWithSelection(
+        if (dto.id > 0) "تم تحديث دفعة الأرصدة الافتتاحية" else "تم حفظ دفعة الأرصدة الافتتاحية كمسودة"
+    ) { api ->
+        val saved = if (dto.id > 0) api.updateOpeningBalance(dto.id, dto) else api.createOpeningBalance(dto)
+        SelectionDirective(AppSection.OPENING_BALANCES, targetId = saved.id)
+    }
+
+    fun postOpeningBalance(id: Int) = execWithSelection("تم ترحيل الأرصدة الافتتاحية وتحديث الحسابات") { api ->
+        val posted = api.postOpeningBalance(id)
+        SelectionDirective(AppSection.OPENING_BALANCES, targetId = posted.id)
+    }
+
+    fun reverseOpeningBalance(id: Int, req: ReversalRequest = ReversalRequest()) =
+        execWithSelection("تم عكس دفعة الأرصدة الافتتاحية") { api ->
+            val reversed = api.reverseOpeningBalance(id, req)
+            SelectionDirective(AppSection.OPENING_BALANCES, targetId = reversed.id)
+        }
+
+    fun deleteOpeningBalance(id: Int) = execWithSelection("تم حذف دفعة الأرصدة الافتتاحية") { api ->
+        api.deleteOpeningBalance(id)
+        SelectionDirective(AppSection.OPENING_BALANCES, isDelete = true)
+    }
+
+    // Fiscal Years & Financial Periods
+    fun createFiscalYear(req: FiscalYearCreateRequest) = execWithSelection("تم إنشاء السنة المالية وفتراتها بنجاح") { api ->
+        val created = api.createFiscalYear(req)
+        SelectionDirective(AppSection.FISCAL_PERIODS, targetId = created.id)
+    }
+
+    fun loadPeriodClosePreview(periodId: Int) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getPeriodClosePreview(periodId)
+            }.onSuccess { preview ->
+                _uiState.update { it.copy(isLoading = false, periodClosePreview = preview) }
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
+    }
+
+    fun dismissPeriodClosePreview() = _uiState.update { it.copy(periodClosePreview = null) }
+
+    fun closePeriod(periodId: Int) = execWithSelection("تم إغلاق الفترة المالية بنجاح") { api ->
+        api.closeFinancialPeriod(periodId)
+        _uiState.update { it.copy(periodClosePreview = null) }
+        SelectionDirective(AppSection.FISCAL_PERIODS)
+    }
+
+    fun reopenPeriod(periodId: Int, reason: String) = execWithSelection("تم إعادة فتح الفترة المالية وتسجيل السبب") { api ->
+        api.reopenFinancialPeriod(periodId, ReopenPeriodRequest(reason))
+        SelectionDirective(AppSection.FISCAL_PERIODS)
+    }
+
+    fun closeFiscalYear(fiscalYearId: Int) = execWithSelection("تم إقفال السنة المالية وترحيل صافي الربح للأرباح المبقاة") { api ->
+        val closed = api.closeFiscalYear(fiscalYearId)
+        SelectionDirective(AppSection.FISCAL_PERIODS, targetId = closed.id)
+    }
+
+    // Aging & Cash/Bank Reports
+    fun loadAgingReport(type: String, asOfDate: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getAgingReport(type, asOfDate?.takeIf { it.isNotBlank() })
+            }.onSuccess { report ->
+                _uiState.update {
+                    if (type.equals("supplier", true)) {
+                        it.copy(isLoading = false, agingSupplierReport = report)
+                    } else {
+                        it.copy(isLoading = false, agingCustomerReport = report)
+                    }
+                }
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
+    }
+
+    fun loadCashBankSummary(fromDate: String? = null, toDate: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getCashBankSummary(
+                    fromDate?.takeIf { it.isNotBlank() },
+                    toDate?.takeIf { it.isNotBlank() }
+                )
+            }.onSuccess { summary ->
+                _uiState.update { it.copy(isLoading = false, cashBankSummary = summary) }
+            }.onFailure { t ->
+                handleApiFailure(t)
             }
         }
     }

@@ -257,13 +257,19 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                     AppSection.UNITS -> UnitsScreen(state, vm)
                                     AppSection.PRODUCTS -> ProductsScreen(state, vm)
                                     AppSection.INVENTORY_COUNT -> InventoryCountScreen(state, vm)
-                                    AppSection.CHART_OF_ACCOUNTS -> ChartOfAccountsScreen(state)
-                                    AppSection.JOURNAL_ENTRIES -> JournalEntriesScreen(state)
+                                    AppSection.CHART_OF_ACCOUNTS -> ChartOfAccountsScreen(state, vm)
+                                    AppSection.JOURNAL_ENTRIES -> JournalEntriesScreen(state, vm)
+                                    AppSection.RECEIPT_VOUCHERS -> ReceiptVouchersScreen(state, vm)
+                                    AppSection.PAYMENT_VOUCHERS -> PaymentVouchersScreen(state, vm)
+                                    AppSection.EXPENSES -> ExpensesScreen(state, vm)
+                                    AppSection.OPENING_BALANCES -> OpeningBalancesScreen(state, vm)
+                                    AppSection.FISCAL_PERIODS -> FiscalPeriodsScreen(state, vm)
                                     AppSection.REPORTS_SALES,
                                     AppSection.REPORTS_PRODUCTS,
                                     AppSection.REPORTS_SUPPLIERS,
                                     AppSection.REPORTS_CUSTOMERS,
-                                    AppSection.REPORTS_FINANCIAL -> ReportsScreen(state, state.activeSection)
+                                    AppSection.REPORTS_FINANCIAL,
+                                    AppSection.REPORTS_AGING -> ReportsScreen(state, vm, state.activeSection)
                                     AppSection.SETTINGS_USERS,
                                     AppSection.SETTINGS_CURRENCIES,
                                     AppSection.SETTINGS_BRANCHES,

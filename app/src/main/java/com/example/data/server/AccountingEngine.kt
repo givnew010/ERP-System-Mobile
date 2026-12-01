@@ -1,21 +1,24 @@
 package com.example.data.server
 
+import androidx.room.withTransaction
 import com.example.data.local.*
 import com.example.data.network.*
 import com.example.security.AuditSanitizer
 import com.example.security.PasswordHasher
 import com.example.ui.defaultAccountantPermissions
 import com.example.ui.defaultAllPermissions
+import com.example.util.MoneyMath
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-class AccountingEngine(private val db: AppDatabase) {
-    private val dao = db.dao()
+class AccountingEngine(internal val db: AppDatabase) {
+    internal val dao = db.dao()
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val permListType = Types.newParameterizedType(List::class.java, SectionPermissionDto::class.java)
     private val permAdapter = moshi.adapter<List<SectionPermissionDto>>(permListType)
@@ -30,10 +33,10 @@ class AccountingEngine(private val db: AppDatabase) {
         return runCatching { permAdapter.fromJson(json) }.getOrNull().orEmpty().ifEmpty { defaultAllPermissions() }
     }
 
-    private fun today(): String =
+    internal fun today(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
-    private fun nowTimestamp(): String =
+    internal fun nowTimestamp(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
 
     private suspend fun currentMaxNo(name: String): Int? = when (name) {
@@ -51,6 +54,11 @@ class AccountingEngine(private val db: AppDatabase) {
         "purchase_invoice" -> dao.getPurchaseInvoices().maxOfOrNull { it.invoiceNo }
         "purchase_return" -> dao.getPurchaseReturns().maxOfOrNull { it.invoiceNo }
         "adjustment" -> dao.getInventoryAdjustments().maxOfOrNull { it.no }
+        "journal_entry" -> dao.getJournalEntries().maxOfOrNull { maxOf(it.entryNo, it.id) }
+        "receipt_voucher" -> dao.getReceiptVouchers().maxOfOrNull { it.no }
+        "payment_voucher" -> dao.getPaymentVouchers().maxOfOrNull { it.no }
+        "expense" -> dao.getExpenses().maxOfOrNull { it.no }
+        "opening_batch" -> dao.getOpeningBalanceBatches().maxOfOrNull { it.no }
         else -> dao.getSequence(name)?.currentNo
     }
 
@@ -61,8 +69,10 @@ class AccountingEngine(private val db: AppDatabase) {
     }
 
     suspend fun peekNextNo(name: String, startAt: Int = defaultStartNo(name)): Int {
-        val lastSaved = currentMaxNo(name)
-        return if (lastSaved != null) lastSaved + 1 else startAt
+        val seqSaved = dao.getSequence(name)?.currentNo
+        val maxExisting = currentMaxNo(name)
+        val best = listOfNotNull(seqSaved, maxExisting).maxOrNull()
+        return if (best != null) best + 1 else startAt
     }
 
     suspend fun nextSeq(name: String, startAt: Int = defaultStartNo(name)): Int {
@@ -85,7 +95,12 @@ class AccountingEngine(private val db: AppDatabase) {
         salesReturn = peekNextNo("sales_return"),
         purchaseInvoice = peekNextNo("purchase_invoice"),
         purchaseReturn = peekNextNo("purchase_return"),
-        adjustment = peekNextNo("adjustment")
+        adjustment = peekNextNo("adjustment"),
+        journalEntry = peekNextNo("journal_entry"),
+        receiptVoucher = peekNextNo("receipt_voucher"),
+        paymentVoucher = peekNextNo("payment_voucher"),
+        expense = peekNextNo("expense"),
+        openingBatch = peekNextNo("opening_batch")
     )
 
     suspend fun audit(table: String, action: String, summary: String, userName: String = "النظام") {
@@ -100,8 +115,140 @@ class AccountingEngine(private val db: AppDatabase) {
         )
     }
 
+    suspend fun requireOpenPeriod(date: String): FinancialPeriodEntity {
+        val normalizedDate = date.trim().take(10)
+        if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(normalizedDate)) {
+            throw IllegalStateException("صيغة التاريخ غير صالحة (المطلوب YYYY-MM-DD)")
+        }
+        val period = dao.findFinancialPeriodForDate(normalizedDate)
+            ?: throw IllegalStateException("لا توجد فترة مالية تغطي التاريخ $normalizedDate؛ يرجى إنشاء سنة/فترة مالية مفتوحة أولاً")
+        if (period.status != "open") {
+            throw IllegalStateException("الفترة المالية (${period.name}) مغلقة؛ لا يمكن ترحيل أو تعديل قيود في هذا التاريخ")
+        }
+        val fy = dao.getFiscalYearById(period.fiscalYearId)
+        if (fy != null && fy.status != "open") {
+            throw IllegalStateException("السنة المالية (${fy.name}) مقفلة؛ لا يمكن تنفيذ قيود فيها")
+        }
+        return period
+    }
+
+    suspend fun resolveCurrencyAndRate(currencyId: Int, requestedRate: Double?): Pair<CurrencyEntity, Double> {
+        val currencies = dao.getCurrencies()
+        val curr = currencies.firstOrNull { it.id == currencyId }
+            ?: currencies.firstOrNull { it.isDefault }
+            ?: CurrencyEntity(id = 1, no = 1, code = "SAR", name = "ريال سعودي", symbol = "ر.س", decimalPlaces = 2, exchangeRate = 1.0, isDefault = true)
+        val rate = when {
+            requestedRate != null && requestedRate > 0.0 -> MoneyMath.roundFx(requestedRate)
+            requestedRate != null && requestedRate <= 0.0 -> throw IllegalStateException("سعر الصرف يجب أن يكون أكبر من صفر")
+            curr.isDefault -> 1.0
+            else -> MoneyMath.roundFx(if (curr.exchangeRate > 0.0) curr.exchangeRate else 1.0)
+        }
+        if (curr.isDefault && abs(rate - 1.0) > 0.0001) {
+            throw IllegalStateException("سعر صرف العملة الأساسية يجب أن يساوي 1.0")
+        }
+        return curr to rate
+    }
+
+    suspend fun ensurePhase2Defaults() {
+        val accounts = dao.getAccounts()
+        if (accounts.isEmpty()) return
+
+        val byCode = accounts.associateBy { it.code }
+        val a2000 = byCode["2000"]?.id
+        val a3000 = byCode["3000"]?.id
+        val a4000 = byCode["4000"]?.id
+        val a5000 = byCode["5000"]?.id
+
+        suspend fun ensureAcc(
+            code: String,
+            name: String,
+            type: String,
+            normalBalance: String,
+            systemKey: String? = null,
+            parentId: Int? = null,
+            isSystem: Boolean = true,
+            isLeaf: Boolean = true
+        ): AccountEntity {
+            val existing = dao.getAccountByCode(code) ?: systemKey?.let { dao.getAccountBySystemKey(it) }
+            if (existing != null) return existing
+            val id = dao.insertAccount(
+                AccountEntity(
+                    code = code,
+                    name = name,
+                    type = type,
+                    normalBalance = normalBalance,
+                    systemKey = systemKey,
+                    parentId = parentId,
+                    isSystem = isSystem,
+                    isLeaf = isLeaf,
+                    isActive = true
+                )
+            ).toInt()
+            return dao.getAccountById(id)!!
+        }
+
+        ensureAcc("2102", "مصاريف مستحقة الدفع", "LIABILITY", "CREDIT", "ACCRUED_EXPENSES", a2000, isSystem = true, isLeaf = true)
+        ensureAcc("3201", "أرباح فروقات العملة", "REVENUE", "CREDIT", "FX_GAIN", a3000, isSystem = true, isLeaf = true)
+        ensureAcc("4201", "خسائر فروقات العملة", "EXPENSE", "DEBIT", "FX_LOSS", a4000, isSystem = true, isLeaf = true)
+        ensureAcc("5103", "تسوية الأرصدة الافتتاحية", "EQUITY", "CREDIT", "OPENING_EQUITY", a5000, isSystem = true, isLeaf = true)
+        val a4300 = ensureAcc("4300", "المصاريف التشغيلية والعمومية", "EXPENSE", "DEBIT", null, a4000, isSystem = true, isLeaf = false)
+        ensureAcc("4301", "رواتب وأجور", "EXPENSE", "DEBIT", null, a4300.id, isSystem = false, isLeaf = true)
+        ensureAcc("4302", "إيجار ومرافق", "EXPENSE", "DEBIT", null, a4300.id, isSystem = false, isLeaf = true)
+        ensureAcc("4303", "كهرباء واتصالات", "EXPENSE", "DEBIT", null, a4300.id, isSystem = false, isLeaf = true)
+        ensureAcc("4304", "تسويق وضيافة", "EXPENSE", "DEBIT", null, a4300.id, isSystem = false, isLeaf = true)
+        ensureAcc("4305", "مصاريف عمومية أخرى", "EXPENSE", "DEBIT", null, a4300.id, isSystem = false, isLeaf = true)
+
+        // Ensure open fiscal year & monthly periods exist for current calendar year (and 2026 for test fixtures)
+        val years = dao.getFiscalYears()
+        val currentYearInt = Calendar.getInstance().get(Calendar.YEAR)
+        val targetYears = linkedSetOf(2026, currentYearInt)
+        for (yr in targetYears) {
+            if (years.none { it.startDate.startsWith("$yr-") }) {
+                val fyId = dao.insertFiscalYear(
+                    FiscalYearEntity(
+                        code = "FY-$yr",
+                        name = "السنة المالية $yr",
+                        startDate = "$yr-01-01",
+                        endDate = "$yr-12-31",
+                        status = "open",
+                        isDefault = (yr == currentYearInt)
+                    )
+                ).toInt()
+                createMonthlyPeriodsInternal(fyId, yr)
+            }
+        }
+    }
+
+    private suspend fun createMonthlyPeriodsInternal(fiscalYearId: Int, year: Int) {
+        val monthNames = listOf(
+            "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+            "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
+        )
+        val cal = Calendar.getInstance()
+        for (m in 1..12) {
+            cal.set(year, m - 1, 1)
+            val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val mm = m.toString().padStart(2, '0')
+            val ddEnd = maxDay.toString().padStart(2, '0')
+            dao.insertFinancialPeriod(
+                FinancialPeriodEntity(
+                    fiscalYearId = fiscalYearId,
+                    periodNumber = m,
+                    name = "${monthNames[m - 1]} $year",
+                    periodType = "MONTHLY",
+                    startDate = "$year-$mm-01",
+                    endDate = "$year-$mm-$ddEnd",
+                    status = "open"
+                )
+            )
+        }
+    }
+
     suspend fun ensureSeeded() {
-        if (dao.getAccounts().isNotEmpty()) return
+        if (dao.getAccounts().isNotEmpty()) {
+            ensurePhase2Defaults()
+            return
+        }
 
         // Branches & Warehouses
         val branchId = dao.insertBranch(
@@ -302,16 +449,25 @@ class AccountingEngine(private val db: AppDatabase) {
         val (p2Id, s2Id) = seedProduct(1002, "قارئ باركود لاسلكي 2D", "6281001002", cat1, 40.0, 320.0, 210.0, 10.0, 3000.0, 2000.0)
         seedProduct(1003, "رول ورق حراري 80مم (شدة 10)", "6281001003", cat2, 120.0, 55.0, 36.0, 10.0, 520.0, 340.0)
 
+        // Ensure Phase 2 system accounts & open fiscal periods exist BEFORE seeding initial posted invoices
+        ensurePhase2Defaults()
+
         // Opening Capital Entry
         val cashAcc = dao.getAccountBySystemKey("CASH")!!
         val capAcc = dao.getAccounts().first { it.code == "5101" }
         val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
+        val openingPeriod = dao.findFinancialPeriodForDate(today())
         val jeInit = dao.insertJournalEntry(
             JournalEntryEntity(
+                entryNo = nextSeq("journal_entry"),
                 date = today(),
                 description = "قيد الأرصدة الافتتاحية ورأس المال",
                 sourceType = "OPENING",
-                sourceId = 1
+                sourceId = 1,
+                status = "posted",
+                financialPeriodId = openingPeriod?.id,
+                createdBy = "النظام",
+                postedAt = nowTimestamp()
             )
         ).toInt()
         dao.insertJournalLine(JournalLineEntity(journalEntryId = jeInit, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 50000.0, credit = 0.0, note = "رصيد افتتاحي للصندوق"))
@@ -378,24 +534,31 @@ class AccountingEngine(private val db: AppDatabase) {
         val stocks = dao.getAllProductStocks()
         val pUnits = dao.getAllProductUnits()
 
-        val inventoryVal = stocks.sumOf { st ->
+        val inventoryVal = MoneyMath.sum(stocks.map { st ->
             val u = pUnits.firstOrNull { it.productStockId == st.id && it.isBaseUnit }
                 ?: pUnits.firstOrNull { it.productStockId == st.id }
-            st.quantity * (u?.costPrice ?: 0.0)
-        }
+            MoneyMath.multiply(st.quantity, u?.costPrice ?: 0.0)
+        })
+        val postedJeIds = dao.getJournalEntries()
+            .filter { it.status == "posted" || it.status == "reversed" }
+            .map { it.id }
+            .toSet()
         val cashAcc = dao.getAccountBySystemKey("CASH")
         val cashBal = if (cashAcc != null) {
-            val lines = dao.getAllJournalLines().filter { it.accountId == cashAcc.id }
-            lines.sumOf { it.debit - it.credit }
+            val lines = dao.getAllJournalLines().filter { it.accountId == cashAcc.id && it.journalEntryId in postedJeIds }
+            MoneyMath.subtract(
+                MoneyMath.sum(lines.map { it.debit }),
+                MoneyMath.sum(lines.map { it.credit })
+            )
         } else 0.0
 
         return DashboardSummaryDto(
-            totalSales = sales.sumOf { it.netAmount },
+            totalSales = MoneyMath.sum(sales.map { if (it.baseNetAmount > 0.0) it.baseNetAmount else it.netAmount }),
             postedSalesCount = sales.size,
-            totalPurchases = purchases.sumOf { it.netAmount },
+            totalPurchases = MoneyMath.sum(purchases.map { if (it.baseNetAmount > 0.0) it.baseNetAmount else it.netAmount }),
             postedPurchasesCount = purchases.size,
-            totalSalesReturns = sReturns.sumOf { it.netAmount },
-            totalPurchaseReturns = pReturns.sumOf { it.netAmount },
+            totalSalesReturns = MoneyMath.sum(sReturns.map { if (it.baseNetAmount > 0.0) it.baseNetAmount else it.netAmount }),
+            totalPurchaseReturns = MoneyMath.sum(pReturns.map { if (it.baseNetAmount > 0.0) it.baseNetAmount else it.netAmount }),
             inventoryValue = inventoryVal,
             cashBalance = cashBal,
             productsCount = dao.getProducts().size,
@@ -520,70 +683,83 @@ class AccountingEngine(private val db: AppDatabase) {
     suspend fun saveSalesInvoice(dto: SalesInvoiceDto): SalesInvoiceDto {
         if (dto.id > 0) {
             val existing = dao.getSalesInvoiceById(dto.id)
-            if (existing?.status == "posted") throw IllegalStateException("لا يمكن تعديل فاتورة مبيعات مرحلة")
+            if (existing?.status == "posted" || existing?.status == "reversed") {
+                throw IllegalStateException("لا يمكن تعديل فاتورة مبيعات مرحلة")
+            }
         }
+        val dateStr = dto.date.ifBlank { today() }
+        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
         val no = if (dto.id > 0) {
             dao.getSalesInvoiceById(dto.id)?.no ?: if (dto.no > 0) dto.no else nextSeq("sales_invoice", 101)
         } else {
             if (dto.no > 0) dto.no else nextSeq("sales_invoice", 101)
         }
-        val totalAmount = dto.items.sumOf { it.quantity * it.price }
-        val discountTotal = dto.items.sumOf { it.discount }
-        val taxable = (totalAmount - discountTotal).coerceAtLeast(0.0)
-        val taxAmount = ((taxable * 0.15) * 100).toLong() / 100.0
-        val netAmount = ((taxable + taxAmount) * 100).toLong() / 100.0
-
-        val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
-        val entity = InvoiceSalesEntity(
-            id = dto.id,
-            no = no,
-            date = dto.date.ifBlank { today() },
-            paymentType = dto.paymentType,
-            status = "draft",
-            customerId = dto.customerId,
-            warehouseId = dto.warehouseId,
-            currencyId = dto.currencyId,
-            branchId = whBranchId,
-            totalAmount = totalAmount,
-            discountTotal = discountTotal,
-            taxAmount = taxAmount,
-            netAmount = netAmount,
-            note = dto.note
+        val totals = MoneyMath.computeInvoiceTotals(
+            dto.items.map { Triple(it.quantity, it.price, it.discount) },
+            decimals = curr.decimalPlaces.coerceIn(0, 4)
         )
-        val invId = if (dto.id > 0) {
-            dao.updateSalesInvoice(entity)
-            dao.deleteSalesInvoiceItems(dto.id)
-            dto.id
-        } else {
-            dao.insertSalesInvoice(entity).toInt()
-        }
+        val baseNet = MoneyMath.toBase(totals.netAmount, fxRate)
+        val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+        val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
 
-        for (item in dto.items) {
-            val stockId = if (item.productStockId > 0) item.productStockId else {
-                dao.getStock(item.productId, dto.warehouseId)?.id
-                    ?: dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = dto.warehouseId, quantity = 0.0)).toInt()
-            }
-            dao.insertSalesInvoiceItem(
-                InvoiceSalesItemEntity(
-                    invoiceId = invId,
-                    productStockId = stockId,
-                    productId = item.productId,
-                    productName = item.productName,
-                    unitName = item.unitName.ifBlank { "حبة" },
-                    factor = if (item.factor > 0) item.factor else 1.0,
-                    quantity = item.quantity,
-                    price = item.price,
-                    discount = item.discount
-                )
+        val invId = db.withTransaction {
+            val entity = InvoiceSalesEntity(
+                id = dto.id,
+                no = no,
+                date = dateStr,
+                paymentType = dto.paymentType,
+                status = "draft",
+                customerId = dto.customerId,
+                warehouseId = dto.warehouseId,
+                currencyId = curr.id,
+                exchangeRate = fxRate,
+                branchId = whBranchId,
+                totalAmount = totals.totalAmount,
+                discountTotal = totals.discountTotal,
+                taxAmount = totals.taxAmount,
+                netAmount = totals.netAmount,
+                baseNetAmount = baseNet,
+                paidAmount = 0.0,
+                financialPeriodId = periodId,
+                note = dto.note
             )
+            val id = if (dto.id > 0) {
+                dao.updateSalesInvoice(entity)
+                dao.deleteSalesInvoiceItems(dto.id)
+                dto.id
+            } else {
+                dao.insertSalesInvoice(entity).toInt()
+            }
+
+            for (item in dto.items) {
+                val stockId = if (item.productStockId > 0) item.productStockId else {
+                    dao.getStock(item.productId, dto.warehouseId)?.id
+                        ?: dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = dto.warehouseId, quantity = 0.0)).toInt()
+                }
+                dao.insertSalesInvoiceItem(
+                    InvoiceSalesItemEntity(
+                        invoiceId = id,
+                        productStockId = stockId,
+                        productId = item.productId,
+                        productName = item.productName,
+                        unitName = item.unitName.ifBlank { "حبة" },
+                        factor = if (item.factor > 0) item.factor else 1.0,
+                        quantity = item.quantity,
+                        price = item.price,
+                        discount = item.discount
+                    )
+                )
+            }
+            audit("InvoiceSales", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ فاتورة مبيعات رقم $no")
+            id
         }
-        audit("InvoiceSales", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ فاتورة مبيعات رقم $no")
         return getSalesInvoiceDto(invId)
     }
 
     suspend fun getSalesInvoiceDto(id: Int): SalesInvoiceDto {
         val inv = dao.getSalesInvoiceById(id) ?: throw IllegalStateException("الفاتورة غير موجودة")
         val cust = inv.customerId?.let { dao.getCustomerById(it) }
+        val curr = dao.getCurrencies().firstOrNull { it.id == inv.currencyId }
         val items = dao.getSalesInvoiceItems(inv.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -597,6 +773,10 @@ class AccountingEngine(private val db: AppDatabase) {
                 discount = it.discount
             )
         }
+        val baseNet = if (inv.baseNetAmount > 0.0) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
+        val remaining = if (inv.paymentType == "credit" && inv.status == "posted") {
+            MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
+        } else 0.0
         return SalesInvoiceDto(
             id = inv.id,
             no = inv.no,
@@ -607,10 +787,16 @@ class AccountingEngine(private val db: AppDatabase) {
             customerName = cust?.name ?: "عميل نقدي",
             warehouseId = inv.warehouseId,
             currencyId = inv.currencyId,
+            currencyCode = curr?.code ?: "SAR",
+            exchangeRate = inv.exchangeRate,
             totalAmount = inv.totalAmount,
             discountTotal = inv.discountTotal,
             taxAmount = inv.taxAmount,
             netAmount = inv.netAmount,
+            baseNetAmount = baseNet,
+            paidAmount = inv.paidAmount,
+            remainingAmount = remaining,
+            financialPeriodId = inv.financialPeriodId,
             note = inv.note,
             items = items,
             branchId = inv.branchId
@@ -618,134 +804,216 @@ class AccountingEngine(private val db: AppDatabase) {
     }
 
     suspend fun postSalesInvoice(invoiceId: Int): SalesInvoiceDto {
-        val inv = dao.getSalesInvoiceById(invoiceId) ?: throw IllegalStateException("فاتورة المبيعات غير موجودة")
-        if (inv.status == "posted") throw IllegalStateException("الفاتورة مرحلة مسبقاً")
-        val items = dao.getSalesInvoiceItems(inv.id)
-        if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
+        db.withTransaction {
+            val inv = dao.getSalesInvoiceById(invoiceId) ?: throw IllegalStateException("فاتورة المبيعات غير موجودة")
+            if (inv.status == "posted") throw IllegalStateException("الفاتورة مرحلة مسبقاً")
+            val items = dao.getSalesInvoiceItems(inv.id)
+            if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
+            val period = requireOpenPeriod(inv.date)
+            val (curr, fxRate) = resolveCurrencyAndRate(inv.currencyId, inv.exchangeRate)
+            val isForeign = !curr.isDefault
 
-        var totalCost = 0.0
-        for (item in items) {
-            val baseQty = item.quantity * item.factor
-            val stock = dao.getProductStockById(item.productStockId)
-                ?: dao.getStock(item.productId, inv.warehouseId)
-                ?: continue
-            val beforeQty = stock.quantity
-            val afterQty = beforeQty - baseQty
-            dao.updateProductStock(stock.copy(quantity = afterQty))
+            var totalCost = 0.0
+            for (item in items) {
+                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
+                val stock = dao.getProductStockById(item.productStockId)
+                    ?: dao.getStock(item.productId, inv.warehouseId)
+                    ?: continue
+                val beforeQty = stock.quantity
+                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 4)
+                dao.updateProductStock(stock.copy(quantity = afterQty))
 
-            val baseUnit = dao.getProductUnitsByStock(stock.id).firstOrNull { it.isBaseUnit }
-            val unitCost = baseUnit?.costPrice ?: 0.0
-            val lineCost = unitCost * baseQty
-            totalCost += lineCost
+                val baseUnit = dao.getProductUnitsByStock(stock.id).firstOrNull { it.isBaseUnit }
+                val unitCost = baseUnit?.costPrice ?: 0.0
+                val lineCost = MoneyMath.multiply(unitCost, baseQty)
+                totalCost = MoneyMath.add(totalCost, lineCost)
 
-            dao.insertStockMovement(
-                StockMovementEntity(
-                    productId = stock.productId,
-                    warehouseId = stock.warehouseId,
+                dao.insertStockMovement(
+                    StockMovementEntity(
+                        productId = stock.productId,
+                        warehouseId = stock.warehouseId,
+                        date = inv.date,
+                        movementType = "SALE_OUT",
+                        referenceType = "INVOICE_SALES",
+                        referenceId = inv.id,
+                        quantityBaseOut = baseQty,
+                        beforeQtyBase = beforeQty,
+                        afterQtyBase = afterQty,
+                        unitCostBase = unitCost,
+                        totalCost = lineCost,
+                        note = "ترحيل فاتورة مبيعات #${inv.no}"
+                    )
+                )
+            }
+
+            val subtotalForeign = MoneyMath.subtract(inv.totalAmount, inv.discountTotal).coerceAtLeast(0.0)
+            val baseNet = MoneyMath.toBase(inv.netAmount, fxRate)
+            val baseTax = MoneyMath.toBase(inv.taxAmount, fxRate)
+            var baseRev = MoneyMath.toBase(subtotalForeign, fxRate)
+            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseRev, baseTax))
+            if (!MoneyMath.isZero(diff)) {
+                baseRev = MoneyMath.add(baseRev, diff)
+            }
+
+            if (inv.paymentType == "credit" && inv.customerId != null) {
+                val cust = dao.getCustomerById(inv.customerId)
+                if (cust != null) {
+                    dao.updateCustomer(cust.copy(currentBalance = MoneyMath.add(cust.currentBalance, baseNet)))
+                }
+            }
+
+            val debitKey = when (inv.paymentType) {
+                "cash" -> "CASH"
+                "transfer" -> "BANK"
+                else -> "AR"
+            }
+            val debitAcc = dao.getAccountBySystemKey(debitKey)!!
+            val revAcc = dao.getAccountBySystemKey("REVENUE")!!
+            val taxOutAcc = dao.getAccountBySystemKey("TAX_OUTPUT")!!
+            val cogsAcc = dao.getAccountBySystemKey("COGS")!!
+            val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
+
+            val jeId = dao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNo = nextSeq("journal_entry"),
                     date = inv.date,
-                    movementType = "SALE_OUT",
-                    referenceType = "INVOICE_SALES",
-                    referenceId = inv.id,
-                    quantityBaseOut = baseQty,
-                    beforeQtyBase = beforeQty,
-                    afterQtyBase = afterQty,
-                    unitCostBase = unitCost,
-                    totalCost = lineCost,
-                    note = "ترحيل فاتورة مبيعات #${inv.no}"
+                    description = "قيد ترحيل فاتورة مبيعات رقم ${inv.no}",
+                    sourceType = "INVOICE_SALES",
+                    sourceId = inv.id,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    branchId = inv.branchId,
+                    createdBy = "النظام",
+                    postedAt = nowTimestamp()
+                )
+            ).toInt()
+
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = debitAcc.id, accountCode = debitAcc.code, accountName = debitAcc.name,
+                    debit = baseNet, credit = 0.0,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = if (isForeign) inv.netAmount else 0.0, foreignCredit = 0.0,
+                    customerId = inv.customerId, invoiceNo = inv.no, note = "فاتورة مبيعات #${inv.no}"
                 )
             )
-        }
-
-        if (inv.paymentType == "credit" && inv.customerId != null) {
-            val cust = dao.getCustomerById(inv.customerId)
-            if (cust != null) {
-                dao.updateCustomer(cust.copy(currentBalance = cust.currentBalance + inv.netAmount))
-            }
-        }
-
-        val debitKey = when (inv.paymentType) {
-            "cash" -> "CASH"
-            "transfer" -> "BANK"
-            else -> "AR"
-        }
-        val debitAcc = dao.getAccountBySystemKey(debitKey)!!
-        val revAcc = dao.getAccountBySystemKey("REVENUE")!!
-        val taxOutAcc = dao.getAccountBySystemKey("TAX_OUTPUT")!!
-        val cogsAcc = dao.getAccountBySystemKey("COGS")!!
-        val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
-
-        val jeId = dao.insertJournalEntry(
-            JournalEntryEntity(
-                date = inv.date,
-                description = "قيد ترحيل فاتورة مبيعات رقم ${inv.no}",
-                sourceType = "INVOICE_SALES",
-                sourceId = inv.id
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = revAcc.id, accountCode = revAcc.code, accountName = revAcc.name,
+                    debit = 0.0, credit = baseRev,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = 0.0, foreignCredit = if (isForeign) subtotalForeign else 0.0,
+                    invoiceNo = inv.no, note = "إيراد مبيعات #${inv.no}"
+                )
             )
-        ).toInt()
+            if (MoneyMath.isPositive(baseTax)) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name,
+                        debit = 0.0, credit = baseTax,
+                        currencyId = curr.id, exchangeRate = fxRate,
+                        foreignDebit = 0.0, foreignCredit = if (isForeign) inv.taxAmount else 0.0,
+                        invoiceNo = inv.no, note = "ضريبة قيمة مضافة"
+                    )
+                )
+            }
+            if (MoneyMath.isPositive(totalCost)) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = cogsAcc.id, accountCode = cogsAcc.code, accountName = cogsAcc.name,
+                        debit = totalCost, credit = 0.0, invoiceNo = inv.no, note = "تكلفة المبيعات"
+                    )
+                )
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
+                        debit = 0.0, credit = totalCost, invoiceNo = inv.no, note = "صرف مخزون"
+                    )
+                )
+            }
 
-        val subtotal = (inv.totalAmount - inv.discountTotal).coerceAtLeast(0.0)
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = debitAcc.id, accountCode = debitAcc.code, accountName = debitAcc.name, debit = inv.netAmount, credit = 0.0, customerId = inv.customerId, invoiceNo = inv.no, note = "فاتورة مبيعات #${inv.no}"))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = revAcc.id, accountCode = revAcc.code, accountName = revAcc.name, debit = 0.0, credit = subtotal, invoiceNo = inv.no, note = "إيراد مبيعات #${inv.no}"))
-        if (inv.taxAmount > 0) {
-            dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = inv.taxAmount, invoiceNo = inv.no, note = "ضريبة قيمة مضافة"))
+            val paidAmt = if (inv.paymentType == "credit") 0.0 else inv.netAmount
+            dao.updateSalesInvoice(
+                inv.copy(
+                    status = "posted",
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    baseNetAmount = baseNet,
+                    paidAmount = paidAmt,
+                    financialPeriodId = period.id
+                )
+            )
+            audit("InvoiceSales", "POST", "ترحيل فاتورة مبيعات رقم ${inv.no} بقيمة $baseNet")
         }
-        if (totalCost > 0) {
-            dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = cogsAcc.id, accountCode = cogsAcc.code, accountName = cogsAcc.name, debit = totalCost, credit = 0.0, invoiceNo = inv.no, note = "تكلفة المبيعات"))
-            dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 0.0, credit = totalCost, invoiceNo = inv.no, note = "صرف مخزون"))
-        }
-
-        dao.updateSalesInvoice(inv.copy(status = "posted"))
-        audit("InvoiceSales", "POST", "ترحيل فاتورة مبيعات رقم ${inv.no} بقيمة ${inv.netAmount}")
-        return getSalesInvoiceDto(inv.id)
+        return getSalesInvoiceDto(invoiceId)
     }
 
     suspend fun saveSalesReturn(dto: SalesReturnDto): SalesReturnDto {
+        if (dto.id > 0) {
+            val existing = dao.getSalesReturnById(dto.id)
+            if (existing?.status == "posted" || existing?.status == "reversed") {
+                throw IllegalStateException("لا يمكن تعديل مردود مبيعات مرحل")
+            }
+        }
+        val dateStr = dto.date.ifBlank { today() }
+        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
         val no = if (dto.id > 0) {
             dao.getSalesReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
         } else {
             if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
         }
-        val totalAmount = dto.items.sumOf { (it.quantity * it.price) - it.discount }
-        val taxAmount = ((totalAmount * 0.15) * 100).toLong() / 100.0
-        val netAmount = ((totalAmount + taxAmount) * 100).toLong() / 100.0
-        val entity = SalesReturnEntity(
-            id = dto.id,
-            invoiceNo = no,
-            date = dto.date.ifBlank { today() },
-            saleId = dto.saleId,
-            customerId = dto.customerId,
-            warehouseId = dto.warehouseId,
-            currencyId = dto.currencyId,
-            paymentType = dto.paymentType,
-            status = "draft",
-            totalAmount = totalAmount,
-            taxAmount = taxAmount,
-            netAmount = netAmount,
-            note = dto.note
+        val totals = MoneyMath.computeInvoiceTotals(
+            dto.items.map { Triple(it.quantity, it.price, it.discount) },
+            decimals = curr.decimalPlaces.coerceIn(0, 4)
         )
-        val id = if (dto.id > 0) {
-            dao.updateSalesReturn(entity)
-            dao.deleteSalesReturnItems(dto.id)
-            dto.id
-        } else {
-            dao.insertSalesReturn(entity).toInt()
-        }
-        for (it in dto.items) {
-            dao.insertSalesReturnItem(
-                SalesReturnItemEntity(
-                    salesReturnId = id,
-                    productId = it.productId,
-                    productStockId = it.productStockId,
-                    productName = it.productName,
-                    unitName = it.unitName.ifBlank { "حبة" },
-                    factor = if (it.factor > 0) it.factor else 1.0,
-                    quantity = it.quantity,
-                    price = it.price,
-                    total = it.quantity * it.price
-                )
+        val baseNet = MoneyMath.toBase(totals.netAmount, fxRate)
+        val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+        val id = db.withTransaction {
+            val entity = SalesReturnEntity(
+                id = dto.id,
+                invoiceNo = no,
+                date = dateStr,
+                saleId = dto.saleId,
+                customerId = dto.customerId,
+                warehouseId = dto.warehouseId,
+                currencyId = curr.id,
+                exchangeRate = fxRate,
+                paymentType = dto.paymentType,
+                status = "draft",
+                totalAmount = totals.taxableAmount,
+                taxAmount = totals.taxAmount,
+                netAmount = totals.netAmount,
+                baseNetAmount = baseNet,
+                financialPeriodId = periodId,
+                note = dto.note
             )
+            val savedId = if (dto.id > 0) {
+                dao.updateSalesReturn(entity)
+                dao.deleteSalesReturnItems(dto.id)
+                dto.id
+            } else {
+                dao.insertSalesReturn(entity).toInt()
+            }
+            for (it in dto.items) {
+                dao.insertSalesReturnItem(
+                    SalesReturnItemEntity(
+                        salesReturnId = savedId,
+                        productId = it.productId,
+                        productStockId = it.productStockId,
+                        productName = it.productName,
+                        unitName = it.unitName.ifBlank { "حبة" },
+                        factor = if (it.factor > 0) it.factor else 1.0,
+                        quantity = it.quantity,
+                        price = it.price,
+                        total = MoneyMath.multiply(it.quantity, it.price)
+                    )
+                )
+            }
+            audit("SalesReturn", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ مردود مبيعات رقم $no")
+            savedId
         }
-        audit("SalesReturn", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ مردود مبيعات رقم $no")
         return getSalesReturnDto(id)
     }
 
@@ -753,6 +1021,7 @@ class AccountingEngine(private val db: AppDatabase) {
         val sr = dao.getSalesReturnById(id) ?: throw IllegalStateException("مردود المبيعات غير موجود")
         val cust = dao.getCustomerById(sr.customerId)
         val refInv = dao.getSalesInvoiceById(sr.saleId)
+        val curr = dao.getCurrencies().firstOrNull { it.id == sr.currencyId }
         val items = dao.getSalesReturnItems(sr.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -765,6 +1034,7 @@ class AccountingEngine(private val db: AppDatabase) {
                 price = it.price
             )
         }
+        val baseNet = if (sr.baseNetAmount > 0.0) sr.baseNetAmount else MoneyMath.toBase(sr.netAmount, sr.exchangeRate)
         return SalesReturnDto(
             id = sr.id,
             invoiceNo = sr.invoiceNo,
@@ -775,135 +1045,203 @@ class AccountingEngine(private val db: AppDatabase) {
             customerName = cust?.name ?: "",
             warehouseId = sr.warehouseId,
             currencyId = sr.currencyId,
+            currencyCode = curr?.code ?: "SAR",
+            exchangeRate = sr.exchangeRate,
             paymentType = sr.paymentType,
             status = sr.status,
             totalAmount = sr.totalAmount,
             taxAmount = sr.taxAmount,
             netAmount = sr.netAmount,
+            baseNetAmount = baseNet,
+            financialPeriodId = sr.financialPeriodId,
             note = sr.note,
             items = items
         )
     }
 
     suspend fun postSalesReturn(id: Int): SalesReturnDto {
-        val sr = dao.getSalesReturnById(id) ?: throw IllegalStateException("مردود المبيعات غير موجود")
-        if (sr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
-        val items = dao.getSalesReturnItems(sr.id)
-        for (item in items) {
-            val baseQty = item.quantity * item.factor
-            val stock = dao.getStock(item.productId, sr.warehouseId)
-                ?: dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = sr.warehouseId, quantity = 0.0)).let {
-                    dao.getProductStockById(it.toInt())!!
+        db.withTransaction {
+            val sr = dao.getSalesReturnById(id) ?: throw IllegalStateException("مردود المبيعات غير موجود")
+            if (sr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+            val period = requireOpenPeriod(sr.date)
+            val (curr, fxRate) = resolveCurrencyAndRate(sr.currencyId, sr.exchangeRate)
+            val isForeign = !curr.isDefault
+
+            val items = dao.getSalesReturnItems(sr.id)
+            for (item in items) {
+                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
+                val stock = dao.getStock(item.productId, sr.warehouseId)
+                    ?: dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = sr.warehouseId, quantity = 0.0)).let {
+                        dao.getProductStockById(it.toInt())!!
+                    }
+                val beforeQty = stock.quantity
+                val afterQty = MoneyMath.add(beforeQty, baseQty, 4)
+                dao.updateProductStock(stock.copy(quantity = afterQty))
+                dao.insertStockMovement(
+                    StockMovementEntity(
+                        productId = item.productId,
+                        warehouseId = sr.warehouseId,
+                        date = sr.date,
+                        movementType = "SALES_RETURN_IN",
+                        referenceType = "SALES_RETURN",
+                        referenceId = sr.id,
+                        quantityBaseIn = baseQty,
+                        beforeQtyBase = beforeQty,
+                        afterQtyBase = afterQty,
+                        note = "ترحيل مردود مبيعات #${sr.invoiceNo}"
+                    )
+                )
+            }
+            val baseNet = MoneyMath.toBase(sr.netAmount, fxRate)
+            val baseTax = MoneyMath.toBase(sr.taxAmount, fxRate)
+            var baseTotal = MoneyMath.toBase(sr.totalAmount, fxRate)
+            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseTotal, baseTax))
+            if (!MoneyMath.isZero(diff)) {
+                baseTotal = MoneyMath.add(baseTotal, diff)
+            }
+
+            if (sr.paymentType == "credit") {
+                dao.getCustomerById(sr.customerId)?.let { c ->
+                    dao.updateCustomer(c.copy(currentBalance = MoneyMath.subtract(c.currentBalance, baseNet)))
                 }
-            val beforeQty = stock.quantity
-            val afterQty = beforeQty + baseQty
-            dao.updateProductStock(stock.copy(quantity = afterQty))
-            dao.insertStockMovement(
-                StockMovementEntity(
-                    productId = item.productId,
-                    warehouseId = sr.warehouseId,
+            }
+            val creditKey = when (sr.paymentType) {
+                "cash" -> "CASH"
+                "transfer" -> "BANK"
+                else -> "AR"
+            }
+            val creditAcc = dao.getAccountBySystemKey(creditKey)!!
+            val srAcc = dao.getAccountBySystemKey("SALES_RETURN")!!
+            val taxOutAcc = dao.getAccountBySystemKey("TAX_OUTPUT")!!
+
+            val jeId = dao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNo = nextSeq("journal_entry"),
                     date = sr.date,
-                    movementType = "SALES_RETURN_IN",
-                    referenceType = "SALES_RETURN",
-                    referenceId = sr.id,
-                    quantityBaseIn = baseQty,
-                    beforeQtyBase = beforeQty,
-                    afterQtyBase = afterQty,
-                    note = "ترحيل مردود مبيعات #${sr.invoiceNo}"
+                    description = "ترحيل مردود مبيعات #${sr.invoiceNo}",
+                    sourceType = "SALES_RETURN",
+                    sourceId = sr.id,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    createdBy = "النظام",
+                    postedAt = nowTimestamp()
+                )
+            ).toInt()
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = srAcc.id, accountCode = srAcc.code, accountName = srAcc.name,
+                    debit = baseTotal, credit = 0.0,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = if (isForeign) sr.totalAmount else 0.0, foreignCredit = 0.0,
+                    invoiceNo = sr.invoiceNo, note = "مردود مبيعات"
                 )
             )
-        }
-        if (sr.paymentType == "credit") {
-            dao.getCustomerById(sr.customerId)?.let { c ->
-                dao.updateCustomer(c.copy(currentBalance = c.currentBalance - sr.netAmount))
+            if (MoneyMath.isPositive(baseTax)) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name,
+                        debit = baseTax, credit = 0.0,
+                        currencyId = curr.id, exchangeRate = fxRate,
+                        foreignDebit = if (isForeign) sr.taxAmount else 0.0, foreignCredit = 0.0,
+                        invoiceNo = sr.invoiceNo, note = "عكس ضريبة المخرجات"
+                    )
+                )
             }
-        }
-        val creditKey = when (sr.paymentType) {
-            "cash" -> "CASH"
-            "transfer" -> "BANK"
-            else -> "AR"
-        }
-        val creditAcc = dao.getAccountBySystemKey(creditKey)!!
-        val srAcc = dao.getAccountBySystemKey("SALES_RETURN")!!
-        val taxOutAcc = dao.getAccountBySystemKey("TAX_OUTPUT")!!
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = creditAcc.id, accountCode = creditAcc.code, accountName = creditAcc.name,
+                    debit = 0.0, credit = baseNet,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = 0.0, foreignCredit = if (isForeign) sr.netAmount else 0.0,
+                    customerId = sr.customerId, invoiceNo = sr.invoiceNo, note = "تسوية مردود مبيعات"
+                )
+            )
 
-        val jeId = dao.insertJournalEntry(
-            JournalEntryEntity(date = sr.date, description = "ترحيل مردود مبيعات #${sr.invoiceNo}", sourceType = "SALES_RETURN", sourceId = sr.id)
-        ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = srAcc.id, accountCode = srAcc.code, accountName = srAcc.name, debit = sr.totalAmount, credit = 0.0, invoiceNo = sr.invoiceNo, note = "مردود مبيعات"))
-        if (sr.taxAmount > 0) {
-            dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = sr.taxAmount, credit = 0.0, invoiceNo = sr.invoiceNo, note = "عكس ضريبة المخرجات"))
+            dao.updateSalesReturn(sr.copy(status = "posted", currencyId = curr.id, exchangeRate = fxRate, baseNetAmount = baseNet, financialPeriodId = period.id))
+            audit("SalesReturn", "POST", "ترحيل مردود مبيعات #${sr.invoiceNo}")
         }
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = creditAcc.id, accountCode = creditAcc.code, accountName = creditAcc.name, debit = 0.0, credit = sr.netAmount, customerId = sr.customerId, invoiceNo = sr.invoiceNo, note = "تسوية مردود مبيعات"))
-
-        dao.updateSalesReturn(sr.copy(status = "posted"))
-        audit("SalesReturn", "POST", "ترحيل مردود مبيعات #${sr.invoiceNo}")
-        return getSalesReturnDto(sr.id)
+        return getSalesReturnDto(id)
     }
 
     suspend fun savePurchaseInvoice(dto: PurchaseInvoiceDto): PurchaseInvoiceDto {
         if (dto.id > 0) {
             val existing = dao.getPurchaseInvoiceById(dto.id)
-            if (existing?.status == "posted") throw IllegalStateException("لا يمكن تعديل فاتورة مشتريات مرحلة")
+            if (existing?.status == "posted" || existing?.status == "reversed") {
+                throw IllegalStateException("لا يمكن تعديل فاتورة مشتريات مرحلة")
+            }
         }
+        val dateStr = dto.date.ifBlank { today() }
+        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
         val no = if (dto.id > 0) {
             dao.getPurchaseInvoiceById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_invoice", 101)
         } else {
             if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_invoice", 101)
         }
-        val totalAmount = dto.items.sumOf { it.quantity * it.price }
-        val discountTotal = dto.items.sumOf { it.discount }
-        val taxable = (totalAmount - discountTotal).coerceAtLeast(0.0)
-        val taxAmount = ((taxable * 0.15) * 100).toLong() / 100.0
-        val netAmount = ((taxable + taxAmount) * 100).toLong() / 100.0
-
-        val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
-        val entity = InvoicePurchaseEntity(
-            id = dto.id,
-            invoiceNo = no,
-            date = dto.date.ifBlank { today() },
-            supplierId = dto.supplierId,
-            warehouseId = dto.warehouseId,
-            currencyId = dto.currencyId,
-            branchId = whBranchId,
-            paymentType = dto.paymentType,
-            status = "draft",
-            totalAmount = totalAmount,
-            discountTotal = discountTotal,
-            taxAmount = taxAmount,
-            netAmount = netAmount,
-            note = dto.note
+        val totals = MoneyMath.computeInvoiceTotals(
+            dto.items.map { Triple(it.quantity, it.price, it.discount) },
+            decimals = curr.decimalPlaces.coerceIn(0, 4)
         )
-        val id = if (dto.id > 0) {
-            dao.updatePurchaseInvoice(entity)
-            dao.deletePurchaseInvoiceItems(dto.id)
-            dto.id
-        } else {
-            dao.insertPurchaseInvoice(entity).toInt()
-        }
-        for (it in dto.items) {
-            dao.insertPurchaseInvoiceItem(
-                InvoicePurchaseItemEntity(
-                    invoiceId = id,
-                    productId = it.productId,
-                    productUnitId = it.productUnitId,
-                    productName = it.productName,
-                    unitName = it.unitName.ifBlank { "حبة" },
-                    factor = if (it.factor > 0) it.factor else 1.0,
-                    quantity = it.quantity,
-                    price = it.price,
-                    discount = it.discount,
-                    total = it.quantity * it.price - it.discount
-                )
+        val baseNet = MoneyMath.toBase(totals.netAmount, fxRate)
+        val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+        val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
+
+        val id = db.withTransaction {
+            val entity = InvoicePurchaseEntity(
+                id = dto.id,
+                invoiceNo = no,
+                date = dateStr,
+                supplierId = dto.supplierId,
+                warehouseId = dto.warehouseId,
+                currencyId = curr.id,
+                exchangeRate = fxRate,
+                branchId = whBranchId,
+                paymentType = dto.paymentType,
+                status = "draft",
+                totalAmount = totals.totalAmount,
+                discountTotal = totals.discountTotal,
+                taxAmount = totals.taxAmount,
+                netAmount = totals.netAmount,
+                baseNetAmount = baseNet,
+                paidAmount = 0.0,
+                financialPeriodId = periodId,
+                note = dto.note
             )
+            val savedId = if (dto.id > 0) {
+                dao.updatePurchaseInvoice(entity)
+                dao.deletePurchaseInvoiceItems(dto.id)
+                dto.id
+            } else {
+                dao.insertPurchaseInvoice(entity).toInt()
+            }
+            for (it in dto.items) {
+                val lineNet = MoneyMath.subtract(MoneyMath.multiply(it.quantity, it.price), it.discount)
+                dao.insertPurchaseInvoiceItem(
+                    InvoicePurchaseItemEntity(
+                        invoiceId = savedId,
+                        productId = it.productId,
+                        productUnitId = it.productUnitId,
+                        productName = it.productName,
+                        unitName = it.unitName.ifBlank { "حبة" },
+                        factor = if (it.factor > 0) it.factor else 1.0,
+                        quantity = it.quantity,
+                        price = it.price,
+                        discount = it.discount,
+                        total = lineNet
+                    )
+                )
+            }
+            audit("InvoicePurchase", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ فاتورة مشتريات #$no")
+            savedId
         }
-        audit("InvoicePurchase", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ فاتورة مشتريات #$no")
         return getPurchaseInvoiceDto(id)
     }
 
     suspend fun getPurchaseInvoiceDto(id: Int): PurchaseInvoiceDto {
         val inv = dao.getPurchaseInvoiceById(id) ?: throw IllegalStateException("فاتورة المشتريات غير موجودة")
         val sup = dao.getSupplierById(inv.supplierId)
+        val curr = dao.getCurrencies().firstOrNull { it.id == inv.currencyId }
         val items = dao.getPurchaseInvoiceItems(inv.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -917,6 +1255,10 @@ class AccountingEngine(private val db: AppDatabase) {
                 discount = it.discount
             )
         }
+        val baseNet = if (inv.baseNetAmount > 0.0) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
+        val remaining = if (inv.paymentType == "credit" && inv.status == "posted") {
+            MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
+        } else 0.0
         return PurchaseInvoiceDto(
             id = inv.id,
             invoiceNo = inv.invoiceNo,
@@ -925,12 +1267,18 @@ class AccountingEngine(private val db: AppDatabase) {
             supplierName = sup?.name ?: "",
             warehouseId = inv.warehouseId,
             currencyId = inv.currencyId,
+            currencyCode = curr?.code ?: "SAR",
+            exchangeRate = inv.exchangeRate,
             paymentType = inv.paymentType,
             status = inv.status,
             totalAmount = inv.totalAmount,
             discountTotal = inv.discountTotal,
             taxAmount = inv.taxAmount,
             netAmount = inv.netAmount,
+            baseNetAmount = baseNet,
+            paidAmount = inv.paidAmount,
+            remainingAmount = remaining,
+            financialPeriodId = inv.financialPeriodId,
             note = inv.note,
             items = items,
             branchId = inv.branchId
@@ -938,117 +1286,194 @@ class AccountingEngine(private val db: AppDatabase) {
     }
 
     suspend fun postPurchaseInvoice(invoiceId: Int): PurchaseInvoiceDto {
-        val inv = dao.getPurchaseInvoiceById(invoiceId) ?: throw IllegalStateException("فاتورة المشتريات غير موجودة")
-        if (inv.status == "posted") throw IllegalStateException("الفاتورة مرحلة مسبقاً")
-        val items = dao.getPurchaseInvoiceItems(inv.id)
-        if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
+        db.withTransaction {
+            val inv = dao.getPurchaseInvoiceById(invoiceId) ?: throw IllegalStateException("فاتورة المشتريات غير موجودة")
+            if (inv.status == "posted") throw IllegalStateException("الفاتورة مرحلة مسبقاً")
+            val items = dao.getPurchaseInvoiceItems(inv.id)
+            if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
+            val period = requireOpenPeriod(inv.date)
+            val (curr, fxRate) = resolveCurrencyAndRate(inv.currencyId, inv.exchangeRate)
+            val isForeign = !curr.isDefault
 
-        for (item in items) {
-            val baseQty = item.quantity * item.factor
-            val existingStock = dao.getStock(item.productId, inv.warehouseId)
-            val stock = if (existingStock != null) existingStock else {
-                val sid = dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = inv.warehouseId, quantity = 0.0)).toInt()
-                dao.getProductStockById(sid)!!
+            for (item in items) {
+                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
+                val existingStock = dao.getStock(item.productId, inv.warehouseId)
+                val stock = if (existingStock != null) existingStock else {
+                    val sid = dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = inv.warehouseId, quantity = 0.0)).toInt()
+                    dao.getProductStockById(sid)!!
+                }
+                val beforeQty = stock.quantity
+                val afterQty = MoneyMath.add(beforeQty, baseQty, 4)
+                dao.updateProductStock(stock.copy(quantity = afterQty))
+
+                dao.insertStockMovement(
+                    StockMovementEntity(
+                        productId = item.productId,
+                        warehouseId = inv.warehouseId,
+                        date = inv.date,
+                        movementType = "PURCHASE_IN",
+                        referenceType = "INVOICE_PURCHASE",
+                        referenceId = inv.id,
+                        quantityBaseIn = baseQty,
+                        beforeQtyBase = beforeQty,
+                        afterQtyBase = afterQty,
+                        unitCostBase = MoneyMath.divide(MoneyMath.toBase(item.price, fxRate), item.factor),
+                        totalCost = MoneyMath.toBase(item.total, fxRate),
+                        note = "ترحيل فاتورة مشتريات #${inv.invoiceNo}"
+                    )
+                )
             }
-            val beforeQty = stock.quantity
-            val afterQty = beforeQty + baseQty
-            dao.updateProductStock(stock.copy(quantity = afterQty))
 
-            dao.insertStockMovement(
-                StockMovementEntity(
-                    productId = item.productId,
-                    warehouseId = inv.warehouseId,
+            val subtotalForeign = MoneyMath.subtract(inv.totalAmount, inv.discountTotal).coerceAtLeast(0.0)
+            val baseNet = MoneyMath.toBase(inv.netAmount, fxRate)
+            val baseTax = MoneyMath.toBase(inv.taxAmount, fxRate)
+            var baseInv = MoneyMath.toBase(subtotalForeign, fxRate)
+            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseInv, baseTax))
+            if (!MoneyMath.isZero(diff)) {
+                baseInv = MoneyMath.add(baseInv, diff)
+            }
+
+            if (inv.paymentType == "credit") {
+                dao.getSupplierById(inv.supplierId)?.let { s ->
+                    dao.updateSupplier(s.copy(currentBalance = MoneyMath.add(s.currentBalance, baseNet)))
+                }
+            }
+
+            val creditKey = when (inv.paymentType) {
+                "cash" -> "CASH"
+                "transfer" -> "BANK"
+                else -> "AP"
+            }
+            val creditAcc = dao.getAccountBySystemKey(creditKey)!!
+            val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
+            val taxInAcc = dao.getAccountBySystemKey("TAX_INPUT")!!
+
+            val jeId = dao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNo = nextSeq("journal_entry"),
                     date = inv.date,
-                    movementType = "PURCHASE_IN",
-                    referenceType = "INVOICE_PURCHASE",
-                    referenceId = inv.id,
-                    quantityBaseIn = baseQty,
-                    beforeQtyBase = beforeQty,
-                    afterQtyBase = afterQty,
-                    unitCostBase = item.price / item.factor,
-                    totalCost = item.total,
-                    note = "ترحيل فاتورة مشتريات #${inv.invoiceNo}"
+                    description = "قيد ترحيل فاتورة مشتريات #${inv.invoiceNo}",
+                    sourceType = "INVOICE_PURCHASE",
+                    sourceId = inv.id,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    branchId = inv.branchId,
+                    createdBy = "النظام",
+                    postedAt = nowTimestamp()
+                )
+            ).toInt()
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
+                    debit = baseInv, credit = 0.0,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = if (isForeign) subtotalForeign else 0.0, foreignCredit = 0.0,
+                    invoiceNo = inv.invoiceNo, note = "توريد مخزون #${inv.invoiceNo}"
                 )
             )
-        }
-
-        if (inv.paymentType == "credit") {
-            dao.getSupplierById(inv.supplierId)?.let { s ->
-                dao.updateSupplier(s.copy(currentBalance = s.currentBalance + inv.netAmount))
+            if (MoneyMath.isPositive(baseTax)) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = taxInAcc.id, accountCode = taxInAcc.code, accountName = taxInAcc.name,
+                        debit = baseTax, credit = 0.0,
+                        currencyId = curr.id, exchangeRate = fxRate,
+                        foreignDebit = if (isForeign) inv.taxAmount else 0.0, foreignCredit = 0.0,
+                        invoiceNo = inv.invoiceNo, note = "ضريبة مدخلات"
+                    )
+                )
             }
-        }
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = creditAcc.id, accountCode = creditAcc.code, accountName = creditAcc.name,
+                    debit = 0.0, credit = baseNet,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = 0.0, foreignCredit = if (isForeign) inv.netAmount else 0.0,
+                    supplierId = inv.supplierId, invoiceNo = inv.invoiceNo, note = "مستحق فاتورة مشتريات #${inv.invoiceNo}"
+                )
+            )
 
-        val creditKey = when (inv.paymentType) {
-            "cash" -> "CASH"
-            "transfer" -> "BANK"
-            else -> "AP"
+            val paidAmt = if (inv.paymentType == "credit") 0.0 else inv.netAmount
+            dao.updatePurchaseInvoice(
+                inv.copy(
+                    status = "posted",
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    baseNetAmount = baseNet,
+                    paidAmount = paidAmt,
+                    financialPeriodId = period.id
+                )
+            )
+            audit("InvoicePurchase", "POST", "ترحيل فاتورة مشتريات #${inv.invoiceNo}")
         }
-        val creditAcc = dao.getAccountBySystemKey(creditKey)!!
-        val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
-        val taxInAcc = dao.getAccountBySystemKey("TAX_INPUT")!!
-
-        val jeId = dao.insertJournalEntry(
-            JournalEntryEntity(date = inv.date, description = "قيد ترحيل فاتورة مشتريات #${inv.invoiceNo}", sourceType = "INVOICE_PURCHASE", sourceId = inv.id)
-        ).toInt()
-        val subtotal = (inv.totalAmount - inv.discountTotal).coerceAtLeast(0.0)
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = subtotal, credit = 0.0, invoiceNo = inv.invoiceNo, note = "توريد مخزون #${inv.invoiceNo}"))
-        if (inv.taxAmount > 0) {
-            dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = taxInAcc.id, accountCode = taxInAcc.code, accountName = taxInAcc.name, debit = inv.taxAmount, credit = 0.0, invoiceNo = inv.invoiceNo, note = "ضريبة مدخلات"))
-        }
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = creditAcc.id, accountCode = creditAcc.code, accountName = creditAcc.name, debit = 0.0, credit = inv.netAmount, supplierId = inv.supplierId, invoiceNo = inv.invoiceNo, note = "مستحق فاتورة مشتريات #${inv.invoiceNo}"))
-
-        dao.updatePurchaseInvoice(inv.copy(status = "posted"))
-        audit("InvoicePurchase", "POST", "ترحيل فاتورة مشتريات #${inv.invoiceNo}")
-        return getPurchaseInvoiceDto(inv.id)
+        return getPurchaseInvoiceDto(invoiceId)
     }
 
     suspend fun savePurchaseReturn(dto: PurchaseReturnDto): PurchaseReturnDto {
+        if (dto.id > 0) {
+            val existing = dao.getPurchaseReturnById(dto.id)
+            if (existing?.status == "posted" || existing?.status == "reversed") {
+                throw IllegalStateException("لا يمكن تعديل مردود مشتريات مرحل")
+            }
+        }
+        val dateStr = dto.date.ifBlank { today() }
+        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
         val no = if (dto.id > 0) {
             dao.getPurchaseReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)
         } else {
             if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)
         }
-        val totalAmount = dto.items.sumOf { (it.quantity * it.price) - it.discount }
-        val taxAmount = ((totalAmount * 0.15) * 100).toLong() / 100.0
-        val netAmount = ((totalAmount + taxAmount) * 100).toLong() / 100.0
-        val entity = PurchaseReturnEntity(
-            id = dto.id,
-            invoiceNo = no,
-            date = dto.date.ifBlank { today() },
-            purchaseId = dto.purchaseId,
-            supplierId = dto.supplierId,
-            warehouseId = dto.warehouseId,
-            currencyId = dto.currencyId,
-            paymentType = dto.paymentType,
-            status = "draft",
-            totalAmount = totalAmount,
-            taxAmount = taxAmount,
-            netAmount = netAmount,
-            note = dto.note
+        val totals = MoneyMath.computeInvoiceTotals(
+            dto.items.map { Triple(it.quantity, it.price, it.discount) },
+            decimals = curr.decimalPlaces.coerceIn(0, 4)
         )
-        val id = if (dto.id > 0) {
-            dao.updatePurchaseReturn(entity)
-            dao.deletePurchaseReturnItems(dto.id)
-            dto.id
-        } else {
-            dao.insertPurchaseReturn(entity).toInt()
-        }
-        for (it in dto.items) {
-            dao.insertPurchaseReturnItem(
-                PurchaseReturnItemEntity(
-                    purchaseReturnId = id,
-                    productId = it.productId,
-                    productUnitId = it.productUnitId,
-                    productName = it.productName,
-                    unitName = it.unitName.ifBlank { "حبة" },
-                    factor = if (it.factor > 0) it.factor else 1.0,
-                    quantity = it.quantity,
-                    price = it.price,
-                    total = it.quantity * it.price
-                )
+        val baseNet = MoneyMath.toBase(totals.netAmount, fxRate)
+        val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+        val id = db.withTransaction {
+            val entity = PurchaseReturnEntity(
+                id = dto.id,
+                invoiceNo = no,
+                date = dateStr,
+                purchaseId = dto.purchaseId,
+                supplierId = dto.supplierId,
+                warehouseId = dto.warehouseId,
+                currencyId = curr.id,
+                exchangeRate = fxRate,
+                paymentType = dto.paymentType,
+                status = "draft",
+                totalAmount = totals.taxableAmount,
+                taxAmount = totals.taxAmount,
+                netAmount = totals.netAmount,
+                baseNetAmount = baseNet,
+                financialPeriodId = periodId,
+                note = dto.note
             )
+            val savedId = if (dto.id > 0) {
+                dao.updatePurchaseReturn(entity)
+                dao.deletePurchaseReturnItems(dto.id)
+                dto.id
+            } else {
+                dao.insertPurchaseReturn(entity).toInt()
+            }
+            for (it in dto.items) {
+                dao.insertPurchaseReturnItem(
+                    PurchaseReturnItemEntity(
+                        purchaseReturnId = savedId,
+                        productId = it.productId,
+                        productUnitId = it.productUnitId,
+                        productName = it.productName,
+                        unitName = it.unitName.ifBlank { "حبة" },
+                        factor = if (it.factor > 0) it.factor else 1.0,
+                        quantity = it.quantity,
+                        price = it.price,
+                        total = MoneyMath.multiply(it.quantity, it.price)
+                    )
+                )
+            }
+            audit("PurchaseReturn", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ مردود مشتريات #$no")
+            savedId
         }
-        audit("PurchaseReturn", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ مردود مشتريات #$no")
         return getPurchaseReturnDto(id)
     }
 
@@ -1056,6 +1481,7 @@ class AccountingEngine(private val db: AppDatabase) {
         val pr = dao.getPurchaseReturnById(id) ?: throw IllegalStateException("مردود المشتريات غير موجود")
         val sup = dao.getSupplierById(pr.supplierId)
         val ref = dao.getPurchaseInvoiceById(pr.purchaseId)
+        val curr = dao.getCurrencies().firstOrNull { it.id == pr.currencyId }
         val items = dao.getPurchaseReturnItems(pr.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -1068,6 +1494,7 @@ class AccountingEngine(private val db: AppDatabase) {
                 price = it.price
             )
         }
+        val baseNet = if (pr.baseNetAmount > 0.0) pr.baseNetAmount else MoneyMath.toBase(pr.netAmount, pr.exchangeRate)
         return PurchaseReturnDto(
             id = pr.id,
             invoiceNo = pr.invoiceNo,
@@ -1078,149 +1505,236 @@ class AccountingEngine(private val db: AppDatabase) {
             supplierName = sup?.name ?: "",
             warehouseId = pr.warehouseId,
             currencyId = pr.currencyId,
+            currencyCode = curr?.code ?: "SAR",
+            exchangeRate = pr.exchangeRate,
             paymentType = pr.paymentType,
             status = pr.status,
             totalAmount = pr.totalAmount,
             taxAmount = pr.taxAmount,
             netAmount = pr.netAmount,
+            baseNetAmount = baseNet,
+            financialPeriodId = pr.financialPeriodId,
             note = pr.note,
             items = items
         )
     }
 
     suspend fun postPurchaseReturn(id: Int): PurchaseReturnDto {
-        val pr = dao.getPurchaseReturnById(id) ?: throw IllegalStateException("مردود المشتريات غير موجود")
-        if (pr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
-        val items = dao.getPurchaseReturnItems(pr.id)
-        for (item in items) {
-            val baseQty = item.quantity * item.factor
-            val stock = dao.getStock(item.productId, pr.warehouseId) ?: continue
-            val beforeQty = stock.quantity
-            val afterQty = beforeQty - baseQty
-            dao.updateProductStock(stock.copy(quantity = afterQty))
-            dao.insertStockMovement(
-                StockMovementEntity(
-                    productId = item.productId,
-                    warehouseId = pr.warehouseId,
-                    date = pr.date,
-                    movementType = "PURCHASE_RETURN_OUT",
-                    referenceType = "PURCHASE_RETURN",
-                    referenceId = pr.id,
-                    quantityBaseOut = baseQty,
-                    beforeQtyBase = beforeQty,
-                    afterQtyBase = afterQty,
-                    note = "ترحيل مردود مشتريات #${pr.invoiceNo}"
-                )
-            )
-        }
-        if (pr.paymentType == "credit") {
-            dao.getSupplierById(pr.supplierId)?.let { s ->
-                dao.updateSupplier(s.copy(currentBalance = s.currentBalance - pr.netAmount))
-            }
-        }
-        val debitKey = when (pr.paymentType) {
-            "cash" -> "CASH"
-            "transfer" -> "BANK"
-            else -> "AP"
-        }
-        val debitAcc = dao.getAccountBySystemKey(debitKey)!!
-        val prAcc = dao.getAccountBySystemKey("PURCHASE_RETURN")!!
-        val taxInAcc = dao.getAccountBySystemKey("TAX_INPUT")!!
+        db.withTransaction {
+            val pr = dao.getPurchaseReturnById(id) ?: throw IllegalStateException("مردود المشتريات غير موجود")
+            if (pr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+            val period = requireOpenPeriod(pr.date)
+            val (curr, fxRate) = resolveCurrencyAndRate(pr.currencyId, pr.exchangeRate)
+            val isForeign = !curr.isDefault
 
-        val jeId = dao.insertJournalEntry(
-            JournalEntryEntity(date = pr.date, description = "ترحيل مردود مشتريات #${pr.invoiceNo}", sourceType = "PURCHASE_RETURN", sourceId = pr.id)
-        ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = debitAcc.id, accountCode = debitAcc.code, accountName = debitAcc.name, debit = pr.netAmount, credit = 0.0, supplierId = pr.supplierId, invoiceNo = pr.invoiceNo, note = "تسوية مردود مشتريات"))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name, debit = 0.0, credit = pr.totalAmount, invoiceNo = pr.invoiceNo, note = "مردود مشتريات"))
-        if (pr.taxAmount > 0) {
-            dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = taxInAcc.id, accountCode = taxInAcc.code, accountName = taxInAcc.name, debit = 0.0, credit = pr.taxAmount, invoiceNo = pr.invoiceNo, note = "عكس ضريبة المدخلات"))
-        }
-
-        dao.updatePurchaseReturn(pr.copy(status = "posted"))
-        audit("PurchaseReturn", "POST", "ترحيل مردود مشتريات #${pr.invoiceNo}")
-        return getPurchaseReturnDto(pr.id)
-    }
-
-    suspend fun createAndPostInventoryAdjustment(dto: InventoryAdjustmentDto): InventoryAdjustmentDto {
-        val no = if (dto.no > 0) dto.no else nextSeq("adjustment", 101)
-        val adjId = dao.insertInventoryAdjustment(
-            InventoryAdjustmentEntity(no = no, date = dto.date.ifBlank { today() }, warehouseId = dto.warehouseId, status = "posted", note = dto.note)
-        ).toInt()
-
-        var totalVarianceValue = 0.0
-        for (item in dto.items) {
-            val stock = dao.getStock(item.productId, dto.warehouseId)
-            val systemQty = stock?.quantity ?: 0.0
-            val diff = item.actualQty - systemQty
-            val unitCost = if (item.unitCost > 0) item.unitCost else {
-                stock?.let { s -> dao.getProductUnitsByStock(s.id).firstOrNull { it.isBaseUnit }?.costPrice } ?: 0.0
-            }
-            dao.insertInventoryAdjustmentItem(
-                InventoryAdjustmentItemEntity(
-                    adjustmentId = adjId,
-                    productId = item.productId,
-                    productName = item.productName,
-                    systemQty = systemQty,
-                    actualQty = item.actualQty,
-                    quantityDifference = diff,
-                    unitCost = unitCost,
-                    reason = item.reason
-                )
-            )
-            if (stock != null && abs(diff) > 0.0001) {
-                dao.updateProductStock(stock.copy(quantity = item.actualQty))
+            val items = dao.getPurchaseReturnItems(pr.id)
+            for (item in items) {
+                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
+                val stock = dao.getStock(item.productId, pr.warehouseId) ?: continue
+                val beforeQty = stock.quantity
+                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 4)
+                dao.updateProductStock(stock.copy(quantity = afterQty))
                 dao.insertStockMovement(
                     StockMovementEntity(
                         productId = item.productId,
-                        warehouseId = dto.warehouseId,
-                        date = dto.date.ifBlank { today() },
-                        movementType = "INVENTORY_COUNT",
-                        referenceType = "ADJUSTMENT",
-                        referenceId = adjId,
-                        quantityBaseIn = if (diff > 0) diff else 0.0,
-                        quantityBaseOut = if (diff < 0) abs(diff) else 0.0,
-                        beforeQtyBase = systemQty,
-                        afterQtyBase = item.actualQty,
-                        unitCostBase = unitCost,
-                        totalCost = diff * unitCost,
-                        note = "جرد مخزني #$no"
+                        warehouseId = pr.warehouseId,
+                        date = pr.date,
+                        movementType = "PURCHASE_RETURN_OUT",
+                        referenceType = "PURCHASE_RETURN",
+                        referenceId = pr.id,
+                        quantityBaseOut = baseQty,
+                        beforeQtyBase = beforeQty,
+                        afterQtyBase = afterQty,
+                        note = "ترحيل مردود مشتريات #${pr.invoiceNo}"
                     )
                 )
-                totalVarianceValue += diff * unitCost
             }
-        }
+            val baseNet = MoneyMath.toBase(pr.netAmount, fxRate)
+            val baseTax = MoneyMath.toBase(pr.taxAmount, fxRate)
+            var baseTotal = MoneyMath.toBase(pr.totalAmount, fxRate)
+            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseTotal, baseTax))
+            if (!MoneyMath.isZero(diff)) {
+                baseTotal = MoneyMath.add(baseTotal, diff)
+            }
 
-        if (abs(totalVarianceValue) > 0.01) {
-            val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
-            val adjAcc = dao.getAccountBySystemKey("ADJUSTMENT")!!
-            val jeId = dao.insertJournalEntry(
-                JournalEntryEntity(date = dto.date.ifBlank { today() }, description = "قيد تسوية جرد مخزني #$no", sourceType = "ADJUSTMENT", sourceId = adjId)
-            ).toInt()
-            val v = abs(totalVarianceValue)
-            if (totalVarianceValue > 0) {
-                dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = v, credit = 0.0, note = "فائض جرد مخزني"))
-                dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = 0.0, credit = v, note = "أرباح فروقات جرد"))
-            } else {
-                dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = v, credit = 0.0, note = "خسائر عجز جرد"))
-                dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 0.0, credit = v, note = "تخفيض مخزون بالعجز"))
+            if (pr.paymentType == "credit") {
+                dao.getSupplierById(pr.supplierId)?.let { s ->
+                    dao.updateSupplier(s.copy(currentBalance = MoneyMath.subtract(s.currentBalance, baseNet)))
+                }
             }
+            val debitKey = when (pr.paymentType) {
+                "cash" -> "CASH"
+                "transfer" -> "BANK"
+                else -> "AP"
+            }
+            val debitAcc = dao.getAccountBySystemKey(debitKey)!!
+            val prAcc = dao.getAccountBySystemKey("PURCHASE_RETURN")!!
+            val taxInAcc = dao.getAccountBySystemKey("TAX_INPUT")!!
+
+            val jeId = dao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNo = nextSeq("journal_entry"),
+                    date = pr.date,
+                    description = "ترحيل مردود مشتريات #${pr.invoiceNo}",
+                    sourceType = "PURCHASE_RETURN",
+                    sourceId = pr.id,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    createdBy = "النظام",
+                    postedAt = nowTimestamp()
+                )
+            ).toInt()
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = debitAcc.id, accountCode = debitAcc.code, accountName = debitAcc.name,
+                    debit = baseNet, credit = 0.0,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = if (isForeign) pr.netAmount else 0.0, foreignCredit = 0.0,
+                    supplierId = pr.supplierId, invoiceNo = pr.invoiceNo, note = "تسوية مردود مشتريات"
+                )
+            )
+            dao.insertJournalLine(
+                JournalLineEntity(
+                    journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
+                    debit = 0.0, credit = baseTotal,
+                    currencyId = curr.id, exchangeRate = fxRate,
+                    foreignDebit = 0.0, foreignCredit = if (isForeign) pr.totalAmount else 0.0,
+                    invoiceNo = pr.invoiceNo, note = "مردود مشتريات"
+                )
+            )
+            if (MoneyMath.isPositive(baseTax)) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = taxInAcc.id, accountCode = taxInAcc.code, accountName = taxInAcc.name,
+                        debit = 0.0, credit = baseTax,
+                        currencyId = curr.id, exchangeRate = fxRate,
+                        foreignDebit = 0.0, foreignCredit = if (isForeign) pr.taxAmount else 0.0,
+                        invoiceNo = pr.invoiceNo, note = "عكس ضريبة المدخلات"
+                    )
+                )
+            }
+
+            dao.updatePurchaseReturn(pr.copy(status = "posted", currencyId = curr.id, exchangeRate = fxRate, baseNetAmount = baseNet, financialPeriodId = period.id))
+            audit("PurchaseReturn", "POST", "ترحيل مردود مشتريات #${pr.invoiceNo}")
         }
-        audit("InventoryAdjustment", "POST", "اعتماد وترحيل جرد مخزني #$no")
+        return getPurchaseReturnDto(id)
+    }
+
+    suspend fun createAndPostInventoryAdjustment(dto: InventoryAdjustmentDto): InventoryAdjustmentDto {
+        val dateStr = dto.date.ifBlank { today() }
+        val adjId = db.withTransaction {
+            val period = requireOpenPeriod(dateStr)
+            val no = if (dto.no > 0) dto.no else nextSeq("adjustment", 101)
+            val id = dao.insertInventoryAdjustment(
+                InventoryAdjustmentEntity(no = no, date = dateStr, warehouseId = dto.warehouseId, status = "posted", note = dto.note)
+            ).toInt()
+
+            var totalVarianceValue = 0.0
+            for (item in dto.items) {
+                val stock = dao.getStock(item.productId, dto.warehouseId)
+                val systemQty = stock?.quantity ?: 0.0
+                val diff = MoneyMath.subtract(item.actualQty, systemQty, 4)
+                val unitCost = if (item.unitCost > 0) item.unitCost else {
+                    stock?.let { s -> dao.getProductUnitsByStock(s.id).firstOrNull { it.isBaseUnit }?.costPrice } ?: 0.0
+                }
+                dao.insertInventoryAdjustmentItem(
+                    InventoryAdjustmentItemEntity(
+                        adjustmentId = id,
+                        productId = item.productId,
+                        productName = item.productName,
+                        systemQty = systemQty,
+                        actualQty = item.actualQty,
+                        quantityDifference = diff,
+                        unitCost = unitCost,
+                        reason = item.reason
+                    )
+                )
+                if (stock != null && abs(diff) > 0.0001) {
+                    val lineVariance = MoneyMath.multiply(diff, unitCost)
+                    dao.updateProductStock(stock.copy(quantity = item.actualQty))
+                    dao.insertStockMovement(
+                        StockMovementEntity(
+                            productId = item.productId,
+                            warehouseId = dto.warehouseId,
+                            date = dateStr,
+                            movementType = "INVENTORY_COUNT",
+                            referenceType = "ADJUSTMENT",
+                            referenceId = id,
+                            quantityBaseIn = if (diff > 0) diff else 0.0,
+                            quantityBaseOut = if (diff < 0) abs(diff) else 0.0,
+                            beforeQtyBase = systemQty,
+                            afterQtyBase = item.actualQty,
+                            unitCostBase = unitCost,
+                            totalCost = lineVariance,
+                            note = "جرد مخزني #$no"
+                        )
+                    )
+                    totalVarianceValue = MoneyMath.add(totalVarianceValue, lineVariance)
+                }
+            }
+
+            if (!MoneyMath.isZero(totalVarianceValue)) {
+                val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
+                val adjAcc = dao.getAccountBySystemKey("ADJUSTMENT")!!
+                val jeId = dao.insertJournalEntry(
+                    JournalEntryEntity(
+                        entryNo = nextSeq("journal_entry"),
+                        date = dateStr,
+                        description = "قيد تسوية جرد مخزني #$no",
+                        sourceType = "ADJUSTMENT",
+                        sourceId = id,
+                        status = "posted",
+                        financialPeriodId = period.id,
+                        createdBy = "النظام",
+                        postedAt = nowTimestamp()
+                    )
+                ).toInt()
+                val v = MoneyMath.round(abs(totalVarianceValue))
+                if (totalVarianceValue > 0) {
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = v, credit = 0.0, note = "فائض جرد مخزني"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = 0.0, credit = v, note = "أرباح فروقات جرد"))
+                } else {
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = v, credit = 0.0, note = "خسائر عجز جرد"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 0.0, credit = v, note = "تخفيض مخزون بالعجز"))
+                }
+            }
+            audit("InventoryAdjustment", "POST", "اعتماد وترحيل جرد مخزني #$no")
+            id
+        }
+        val adj = dao.getInventoryAdjustmentById(adjId)!!
         val wh = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }
         val savedItems = dao.getInventoryAdjustmentItems(adjId).map {
             InventoryAdjustmentItemDto(it.id, it.productId, it.productName, it.systemQty, it.actualQty, it.quantityDifference, it.unitCost, it.reason)
         }
-        return InventoryAdjustmentDto(adjId, no, dto.date.ifBlank { today() }, dto.warehouseId, wh?.name ?: "", "posted", dto.note, savedItems)
+        return InventoryAdjustmentDto(adjId, adj.no, dateStr, dto.warehouseId, wh?.name ?: "", "posted", dto.note, savedItems)
     }
 
     suspend fun getFinancialReport(): FinancialReportDto {
         val accounts = dao.getAccounts()
-        val lines = dao.getAllJournalLines()
+        val byId = accounts.associateBy { it.id }
+        val postedJeIds = dao.getJournalEntries()
+            .filter { it.status == "posted" || it.status == "reversed" }
+            .map { it.id }
+            .toSet()
+        val lines = dao.getAllJournalLines().filter { it.journalEntryId in postedJeIds }
+        fun depthOf(acc: AccountEntity): Int {
+            var depth = 0
+            var curParentId = acc.parentId
+            val visited = hashSetOf(acc.id)
+            while (curParentId != null && curParentId !in visited && depth < 10) {
+                visited.add(curParentId)
+                depth++
+                curParentId = byId[curParentId]?.parentId
+            }
+            return depth
+        }
         val trial = accounts.map { acc ->
             val accLines = lines.filter { it.accountId == acc.id }
-            val debit = accLines.sumOf { it.debit }
-            val credit = accLines.sumOf { it.credit }
-            val bal = if (acc.normalBalance == "DEBIT") debit - credit else credit - debit
+            val debit = MoneyMath.sum(accLines.map { it.debit })
+            val credit = MoneyMath.sum(accLines.map { it.credit })
+            val bal = if (acc.normalBalance == "DEBIT") MoneyMath.subtract(debit, credit) else MoneyMath.subtract(credit, debit)
             AccountDto(
                 id = acc.id,
                 code = acc.code,
@@ -1229,23 +1743,26 @@ class AccountingEngine(private val db: AppDatabase) {
                 normalBalance = acc.normalBalance,
                 systemKey = acc.systemKey,
                 parentId = acc.parentId,
+                parentName = acc.parentId?.let { byId[it]?.name },
                 isSystem = acc.isSystem,
                 isLeaf = acc.isLeaf,
+                isActive = acc.isActive,
+                level = depthOf(acc),
                 debitTotal = debit,
                 creditTotal = credit,
                 balance = bal
             )
         }
-        val totalRev = trial.filter { it.type == "REVENUE" && it.isLeaf }.sumOf { it.creditTotal - it.debitTotal }
-        val totalExp = trial.filter { it.type == "EXPENSE" && it.isLeaf }.sumOf { it.debitTotal - it.creditTotal }
-        val totalAssets = trial.filter { it.type == "ASSET" && it.isLeaf }.sumOf { it.debitTotal - it.creditTotal }
-        val totalLiab = trial.filter { it.type == "LIABILITY" && it.isLeaf }.sumOf { it.creditTotal - it.debitTotal }
-        val totalEq = trial.filter { it.type == "EQUITY" && it.isLeaf }.sumOf { it.creditTotal - it.debitTotal }
+        val totalRev = MoneyMath.sum(trial.filter { it.type == "REVENUE" && it.isLeaf }.map { MoneyMath.subtract(it.creditTotal, it.debitTotal) })
+        val totalExp = MoneyMath.sum(trial.filter { it.type == "EXPENSE" && it.isLeaf }.map { MoneyMath.subtract(it.debitTotal, it.creditTotal) })
+        val totalAssets = MoneyMath.sum(trial.filter { it.type == "ASSET" && it.isLeaf }.map { MoneyMath.subtract(it.debitTotal, it.creditTotal) })
+        val totalLiab = MoneyMath.sum(trial.filter { it.type == "LIABILITY" && it.isLeaf }.map { MoneyMath.subtract(it.creditTotal, it.debitTotal) })
+        val totalEq = MoneyMath.sum(trial.filter { it.type == "EQUITY" && it.isLeaf }.map { MoneyMath.subtract(it.creditTotal, it.debitTotal) })
         return FinancialReportDto(
             trialBalance = trial,
             totalRevenue = totalRev,
             totalExpense = totalExp,
-            netProfit = totalRev - totalExp,
+            netProfit = MoneyMath.subtract(totalRev, totalExp),
             totalAssets = totalAssets,
             totalLiabilities = totalLiab,
             totalEquity = totalEq

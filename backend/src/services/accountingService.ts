@@ -2,8 +2,94 @@ import { PrismaClient, SystemAccountKey, Prisma } from '@prisma/client';
 
 export const prisma = new PrismaClient();
 
-export async function nextSequence(name: string): Promise<number> {
-  const seq = await prisma.sequence.upsert({
+export type DbClient = Prisma.TransactionClient | PrismaClient;
+
+export class DomainError extends Error {
+  statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'DomainError';
+    this.statusCode = statusCode;
+  }
+}
+
+export function dec(v: number | string | Prisma.Decimal | null | undefined): Prisma.Decimal {
+  if (v === null || v === undefined) return new Prisma.Decimal(0);
+  if (v instanceof Prisma.Decimal) return v;
+  const num = typeof v === 'number' && !Number.isFinite(v) ? 0 : v;
+  return new Prisma.Decimal(num);
+}
+
+export function roundMoney(
+  v: number | string | Prisma.Decimal | null | undefined,
+  decimals = 2
+): number {
+  const scale = Math.max(0, Math.min(6, decimals));
+  return dec(v).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+}
+
+export function roundFx(v: number | string | Prisma.Decimal | null | undefined): number {
+  return roundMoney(v, 6);
+}
+
+export function toBaseAmount(
+  foreignAmount: number | string | Prisma.Decimal,
+  exchangeRate: number | string | Prisma.Decimal,
+  decimals = 2
+): number {
+  const rate = dec(exchangeRate);
+  const effRate = rate.gt(0) ? rate : new Prisma.Decimal(1);
+  return dec(foreignAmount)
+    .mul(effRate)
+    .toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP)
+    .toNumber();
+}
+
+export function areBalanced(
+  debitTotal: number | Prisma.Decimal,
+  creditTotal: number | Prisma.Decimal,
+  decimals = 2
+): boolean {
+  const d = dec(debitTotal).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
+  const c = dec(creditTotal).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
+  return d.eq(c);
+}
+
+export function computeTaxAndNet(
+  taxableAmount: number,
+  taxRate = 0.15,
+  decimals = 2
+): { taxAmount: number; netAmount: number } {
+  const taxable = dec(taxableAmount).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
+  const clamped = taxable.lt(0) ? new Prisma.Decimal(0) : taxable;
+  const tax = clamped.mul(dec(taxRate)).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
+  const net = clamped.add(tax).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
+  return { taxAmount: tax.toNumber(), netAmount: net.toNumber() };
+}
+
+export function toUtcDateOnly(input: Date | string): Date {
+  if (input instanceof Date) {
+    return new Date(Date.UTC(input.getUTCFullYear(), input.getUTCMonth(), input.getUTCDate()));
+  }
+  const s = String(input).trim().slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!match) {
+    throw new DomainError(400, 'صيغة التاريخ غير صالحة (المطلوب YYYY-MM-DD)');
+  }
+  const yr = Number(match[1]);
+  const mo = Number(match[2]);
+  const dy = Number(match[3]);
+  return new Date(Date.UTC(yr, mo - 1, dy));
+}
+
+export function formatDateIso(input: Date | string | null | undefined): string {
+  if (!input) return '';
+  if (typeof input === 'string') return input.slice(0, 10);
+  return input.toISOString().slice(0, 10);
+}
+
+export async function nextSequence(name: string, db: DbClient = prisma): Promise<number> {
+  const seq = await db.sequence.upsert({
     where: { name },
     update: { currentNo: { increment: 1 } },
     create: { name, currentNo: 1 },
@@ -11,12 +97,90 @@ export async function nextSequence(name: string): Promise<number> {
   return seq.currentNo;
 }
 
-async function getSystemAccountId(key: SystemAccountKey): Promise<number> {
-  const mapped = await prisma.systemAccountMap.findUnique({ where: { key } });
+export async function getSystemAccountId(
+  key: SystemAccountKey,
+  db: DbClient = prisma
+): Promise<number> {
+  const mapped = await db.systemAccountMap.findUnique({ where: { key } });
   if (!mapped) {
-    throw new Error(`System account mapping missing for ${key}`);
+    throw new DomainError(400, `ربط الحساب النظامي غير متوفر للمفتاح: ${key}`);
   }
   return mapped.accountId;
+}
+
+export async function findFinancialPeriodForDate(
+  dateInput: Date | string,
+  db: DbClient = prisma
+) {
+  const dt = toUtcDateOnly(dateInput);
+  return db.financialPeriod.findFirst({
+    where: {
+      startDate: { lte: dt },
+      endDate: { gte: dt },
+    },
+    include: { fiscalYear: true },
+    orderBy: { id: 'asc' },
+  });
+}
+
+export async function requireOpenPeriod(
+  dateInput: Date | string,
+  db: DbClient = prisma
+) {
+  const dt = toUtcDateOnly(dateInput);
+  const period = await findFinancialPeriodForDate(dt, db);
+  if (!period) {
+    throw new DomainError(
+      400,
+      `لا توجد فترة مالية تغطي التاريخ ${formatDateIso(dt)}؛ يرجى إنشاء سنة/فترة مالية مفتوحة أولاً`
+    );
+  }
+  if (period.status !== 'open') {
+    throw new DomainError(
+      400,
+      `الفترة المالية (${period.name}) مقفلة؛ لا يمكن ترحيل أو تعديل قيود في هذا التاريخ`
+    );
+  }
+  if (period.fiscalYear && period.fiscalYear.status !== 'open') {
+    throw new DomainError(
+      400,
+      `السنة المالية (${period.fiscalYear.name}) مقفلة نهائياً`
+    );
+  }
+  return period;
+}
+
+export async function resolveCurrencyAndRate(
+  currencyId: number,
+  requestedRate?: number | null,
+  db: DbClient = prisma
+) {
+  const curr =
+    (await db.currency.findUnique({ where: { id: currencyId } })) ??
+    (await db.currency.findFirst({ where: { isDefault: true } })) ??
+    (await db.currency.findFirst({ orderBy: { id: 'asc' } }));
+
+  if (!curr) {
+    throw new DomainError(400, 'لا توجد عملة معرفة في النظام');
+  }
+
+  let rate: number;
+  if (requestedRate !== undefined && requestedRate !== null) {
+    if (requestedRate <= 0 || !Number.isFinite(requestedRate)) {
+      throw new DomainError(400, 'سعر الصرف يجب أن يكون أكبر من صفر');
+    }
+    rate = roundFx(requestedRate);
+  } else if (curr.isDefault) {
+    rate = 1;
+  } else {
+    rate = roundFx(curr.exchangeRate > 0 ? curr.exchangeRate : 1);
+  }
+
+  if (curr.isDefault && Math.abs(rate - 1) > 0.0001) {
+    throw new DomainError(400, 'سعر صرف العملة الأساسية يجب أن يساوي 1.0');
+  }
+
+  return { currency: curr, exchangeRate: rate };
 }
 
 const SENSITIVE_AUDIT_KEYS = new Set([
@@ -44,6 +208,7 @@ function redactAuditValue(value: unknown, depth = 0): unknown {
   if (typeof value === 'string') return sanitizeAuditString(value);
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (value instanceof Date) return value.toISOString();
+  if (value instanceof Prisma.Decimal) return value.toNumber();
   if (Array.isArray(value)) {
     return value.slice(0, 50).map((item) => redactAuditValue(item, depth + 1));
   }
@@ -66,61 +231,136 @@ export async function recordAuditLog(
   action: string,
   userId?: number | null,
   oldData?: unknown,
-  newData?: unknown
+  newData?: unknown,
+  db: DbClient = prisma
 ) {
-  const safeOld = oldData !== undefined && oldData !== null ? redactAuditValue(oldData) : null;
-  const safeNew = newData !== undefined && newData !== null ? redactAuditValue(newData) : null;
-  await prisma.auditLog.create({
+  const safeOld =
+    oldData !== undefined && oldData !== null ? redactAuditValue(oldData) : null;
+  const safeNew =
+    newData !== undefined && newData !== null ? redactAuditValue(newData) : null;
+  await db.auditLog.create({
     data: {
       tableName: sanitizeAuditString(tableName).slice(0, 80) || 'System',
       action: sanitizeAuditString(action).slice(0, 80) || 'EVENT',
       userId: userId ?? null,
-      oldData: safeOld !== null ? (safeOld as Prisma.InputJsonValue) : Prisma.JsonNull,
-      newData: safeNew !== null ? (safeNew as Prisma.InputJsonValue) : Prisma.JsonNull,
+      oldData:
+        safeOld !== null ? (safeOld as Prisma.InputJsonValue) : Prisma.JsonNull,
+      newData:
+        safeNew !== null ? (safeNew as Prisma.InputJsonValue) : Prisma.JsonNull,
     },
   });
 }
 
-async function createBalancedJournalEntry(params: {
-  description: string;
-  sourceType: string;
-  sourceId: number;
-  branchId?: number | null;
-  userId?: number | null;
-  lines: Array<{
-    accountId: number;
-    debit: number;
-    credit: number;
-    customerId?: number | null;
-    supplierId?: number | null;
-    invoiceNo?: number | null;
-    note?: string;
-  }>;
-}) {
-  const totalDebit = params.lines.reduce((acc, l) => acc + l.debit, 0);
-  const totalCredit = params.lines.reduce((acc, l) => acc + l.credit, 0);
-  if (Math.abs(totalDebit - totalCredit) > 0.01) {
-    throw new Error(`Unbalanced journal entry: debit=${totalDebit}, credit=${totalCredit}`);
+export interface JournalLineSpec {
+  accountId: number;
+  debit: number;
+  credit: number;
+  currencyId?: number | null;
+  exchangeRate?: number;
+  foreignDebit?: number;
+  foreignCredit?: number;
+  customerId?: number | null;
+  supplierId?: number | null;
+  invoiceNo?: number | null;
+  note?: string | null;
+}
+
+export async function createBalancedJournalEntry(
+  params: {
+    date?: Date | string;
+    description: string;
+    referenceNo?: string | null;
+    sourceType: string;
+    sourceId: number;
+    branchId?: number | null;
+    userId?: number | null;
+    createdBy?: string | null;
+    currencyId?: number | null;
+    exchangeRate?: number;
+    financialPeriodId?: number | null;
+    reversalOfId?: number | null;
+    skipPeriodCheck?: boolean;
+    lines: JournalLineSpec[];
+  },
+  db: DbClient = prisma
+) {
+  if (params.lines.length < 2) {
+    throw new DomainError(400, 'يجب أن يحتوي القيد المحاسبي على سطرين على الأقل');
   }
 
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
+  let totalDebit = new Prisma.Decimal(0);
+  let totalCredit = new Prisma.Decimal(0);
 
-  const entry = await prisma.journalEntry.create({
+  for (const [idx, l] of params.lines.entries()) {
+    const acc = await db.account.findUnique({ where: { id: l.accountId } });
+    if (!acc) {
+      throw new DomainError(400, `الحساب في السطر ${idx + 1} غير موجود`);
+    }
+    if (!acc.isLeaf || !acc.isActive) {
+      throw new DomainError(
+        400,
+        `الحساب (${acc.code} - ${acc.name}) غير نشط أو غير قابل للترحيل المباشر`
+      );
+    }
+    const d = dec(l.debit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const c = dec(l.credit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    if (d.lt(0) || c.lt(0)) {
+      throw new DomainError(400, `المبالغ السالبة غير مسموحة في السطر ${idx + 1}`);
+    }
+    if (d.gt(0) && c.gt(0)) {
+      throw new DomainError(400, `لا يمكن إدخال مدين ودائن معاً في السطر ${idx + 1}`);
+    }
+    if (d.eq(0) && c.eq(0)) {
+      throw new DomainError(400, `السطر ${idx + 1} صفري القيمة`);
+    }
+    totalDebit = totalDebit.add(d);
+    totalCredit = totalCredit.add(c);
+  }
+
+  if (!areBalanced(totalDebit, totalCredit, 2) || totalDebit.lte(0)) {
+    throw new DomainError(
+      400,
+      `القيد غير متوازن (المدين: ${totalDebit.toFixed(2)}، الدائن: ${totalCredit.toFixed(2)})`
+    );
+  }
+
+  const entryDate = params.date ? toUtcDateOnly(params.date) : toUtcDateOnly(new Date());
+  let periodId = params.financialPeriodId ?? null;
+  if (!params.skipPeriodCheck) {
+    const period = await requireOpenPeriod(entryDate, db);
+    periodId = period.id;
+  }
+
+  const year = entryDate.getUTCFullYear();
+  const month = entryDate.getUTCMonth() + 1;
+  const entryNo = await nextSequence('journal_entry', db);
+
+  const entry = await db.journalEntry.create({
     data: {
+      entryNo,
+      date: entryDate,
       description: params.description,
+      referenceNo: params.referenceNo ?? null,
       sourceType: params.sourceType,
       sourceId: params.sourceId,
       branchId: params.branchId ?? null,
       userId: params.userId ?? null,
+      createdBy: params.createdBy ?? null,
+      financialPeriodId: periodId,
+      currencyId: params.currencyId ?? null,
+      exchangeRate: params.exchangeRate ?? 1,
+      reversalOfId: params.reversalOfId ?? null,
       status: 'posted',
-      postedAt: now,
+      postedAt: new Date(),
       lines: {
         create: params.lines.map((l) => ({
           accountId: l.accountId,
-          debit: l.debit,
-          credit: l.credit,
+          debit: roundMoney(l.debit, 4),
+          credit: roundMoney(l.credit, 4),
+          currencyId: l.currencyId ?? params.currencyId ?? null,
+          exchangeRate: l.exchangeRate ?? params.exchangeRate ?? 1,
+          foreignDebit: roundMoney(l.foreignDebit ?? 0, 4),
+          foreignCredit: roundMoney(l.foreignCredit ?? 0, 4),
           customerId: l.customerId ?? null,
           supplierId: l.supplierId ?? null,
           invoiceNo: l.invoiceNo ?? null,
@@ -129,11 +369,11 @@ async function createBalancedJournalEntry(params: {
         })),
       },
     },
-    include: { lines: true },
+    include: { lines: { include: { account: true } } },
   });
 
   for (const line of params.lines) {
-    const existing = await prisma.glBalance.findFirst({
+    const existing = await db.glBalance.findFirst({
       where: {
         accountId: line.accountId,
         year,
@@ -142,22 +382,22 @@ async function createBalancedJournalEntry(params: {
       },
     });
     if (existing) {
-      await prisma.glBalance.update({
+      await db.glBalance.update({
         where: { id: existing.id },
         data: {
-          debit: { increment: line.debit },
-          credit: { increment: line.credit },
+          debit: { increment: roundMoney(line.debit, 4) },
+          credit: { increment: roundMoney(line.credit, 4) },
         },
       });
     } else {
-      await prisma.glBalance.create({
+      await db.glBalance.create({
         data: {
           accountId: line.accountId,
           year,
           month,
           branchId: params.branchId ?? null,
-          debit: line.debit,
-          credit: line.credit,
+          debit: roundMoney(line.debit, 4),
+          credit: roundMoney(line.credit, 4),
         },
       });
     }
@@ -166,246 +406,387 @@ async function createBalancedJournalEntry(params: {
   return entry;
 }
 
-export async function postSalesInvoice(invoiceId: number, userId?: number | null) {
-  const invoice = await prisma.invoiceSales.findUnique({
-    where: { id: invoiceId },
-    include: { items: { include: { productStock: true } }, customer: true },
-  });
-  if (!invoice) throw new Error('فاتورة المبيعات غير موجودة');
-  if (invoice.status === 'posted') throw new Error('الفاتورة مرحلة مسبقاً');
-
-  const cashId = await getSystemAccountId(SystemAccountKey.CASH);
-  const bankId = await getSystemAccountId(SystemAccountKey.BANK);
-  const arId = await getSystemAccountId(SystemAccountKey.AR);
-  const revenueId = await getSystemAccountId(SystemAccountKey.REVENUE);
-  const taxOutputId = await getSystemAccountId(SystemAccountKey.TAX_OUTPUT);
-  const inventoryId = await getSystemAccountId(SystemAccountKey.INVENTORY);
-  const cogsId = await getSystemAccountId(SystemAccountKey.COGS);
-
-  let totalCost = 0;
-
-  for (const item of invoice.items) {
-    const baseQty = item.quantity * (item.factor || 1);
-    const stock = item.productStock;
-    const beforeQty = stock.quantity;
-    const afterQty = beforeQty - baseQty;
-
-    await prisma.productStock.update({
-      where: { id: stock.id },
-      data: { quantity: afterQty },
+export async function updateGlBalanceForEntry(
+  entryDate: Date,
+  branchId: number | null,
+  lines: Array<{ accountId: number; debit: number | Prisma.Decimal; credit: number | Prisma.Decimal }>,
+  db: DbClient
+) {
+  const year = entryDate.getUTCFullYear();
+  const month = entryDate.getUTCMonth() + 1;
+  for (const line of lines) {
+    const d = roundMoney(line.debit, 4);
+    const c = roundMoney(line.credit, 4);
+    const existing = await db.glBalance.findFirst({
+      where: { accountId: line.accountId, year, month, branchId },
     });
-
-    const baseUnit = await prisma.productUnit.findFirst({
-      where: { productStockId: stock.id, isBaseUnit: true },
-    });
-    const unitCost = baseUnit?.costPrice ?? 0;
-    const lineCost = unitCost * baseQty;
-    totalCost += lineCost;
-
-    await prisma.stockMovement.create({
-      data: {
-        productId: stock.productId,
-        warehouseId: stock.warehouseId,
-        movementType: 'SALE_OUT',
-        referenceType: 'INVOICE_SALES',
-        referenceId: invoice.id,
-        userId: userId ?? null,
-        branchId: invoice.branchId ?? null,
-        quantity: baseQty,
-        quantityBaseOut: baseQty,
-        beforeQtyBase: beforeQty,
-        afterQtyBase: afterQty,
-        unitCostBase: unitCost,
-        totalCost: lineCost,
-        note: `ترحيل فاتورة مبيعات رقم ${invoice.no}`,
-      },
-    });
-  }
-
-  const debitAccountId =
-    invoice.paymentType === 'cash'
-      ? cashId
-      : invoice.paymentType === 'transfer'
-      ? bankId
-      : arId;
-
-  if (invoice.paymentType === 'credit' && invoice.customerId) {
-    await prisma.customer.update({
-      where: { id: invoice.customerId },
-      data: { currentBalance: { increment: invoice.netAmount } },
-    });
-  }
-
-  const subtotal = Math.max(0, invoice.totalAmount - invoice.discountTotal);
-  const lines = [
-    {
-      accountId: debitAccountId,
-      debit: invoice.netAmount,
-      credit: 0,
-      customerId: invoice.customerId,
-      invoiceNo: invoice.no,
-      note: `فاتورة مبيعات #${invoice.no}`,
-    },
-    {
-      accountId: revenueId,
-      debit: 0,
-      credit: subtotal,
-      invoiceNo: invoice.no,
-      note: `إيراد مبيعات #${invoice.no}`,
-    },
-  ];
-  if (invoice.taxAmount > 0) {
-    lines.push({
-      accountId: taxOutputId,
-      debit: 0,
-      credit: invoice.taxAmount,
-      invoiceNo: invoice.no,
-      note: `ضريبة مخرجات #${invoice.no}`,
-    });
-  }
-  if (totalCost > 0) {
-    lines.push(
-      { accountId: cogsId, debit: totalCost, credit: 0, invoiceNo: invoice.no, note: 'تكلفة بضاعة مباعة' },
-      { accountId: inventoryId, debit: 0, credit: totalCost, invoiceNo: invoice.no, note: 'صرف مخزني' }
-    );
-  }
-
-  await createBalancedJournalEntry({
-    description: `ترحيل فاتورة مبيعات رقم ${invoice.no}`,
-    sourceType: 'INVOICE_SALES',
-    sourceId: invoice.id,
-    branchId: invoice.branchId,
-    userId,
-    lines,
-  });
-
-  const updated = await prisma.invoiceSales.update({
-    where: { id: invoice.id },
-    data: { status: 'posted' },
-    include: { items: true, customer: true },
-  });
-
-  await recordAuditLog('InvoiceSales', 'POST', userId, invoice, updated);
-  return updated;
-}
-
-export async function postPurchaseInvoice(invoiceId: number, userId?: number | null) {
-  const invoice = await prisma.invoicePurchase.findUnique({
-    where: { id: invoiceId },
-    include: { items: true, supplier: true },
-  });
-  if (!invoice) throw new Error('فاتورة المشتريات غير موجودة');
-  if (invoice.status === 'posted') throw new Error('الفاتورة مرحلة مسبقاً');
-
-  const cashId = await getSystemAccountId(SystemAccountKey.CASH);
-  const bankId = await getSystemAccountId(SystemAccountKey.BANK);
-  const apId = await getSystemAccountId(SystemAccountKey.AP);
-  const inventoryId = await getSystemAccountId(SystemAccountKey.INVENTORY);
-  const taxInputId = await getSystemAccountId(SystemAccountKey.TAX_INPUT);
-
-  for (const item of invoice.items) {
-    let factor = 1;
-    if (item.productUnitId) {
-      const pu = await prisma.productUnit.findUnique({ where: { id: item.productUnitId } });
-      if (pu) factor = pu.factor;
-    }
-    const qty = Number(item.quantity);
-    const baseQty = qty * factor;
-
-    let stock = await prisma.productStock.findFirst({
-      where: { productId: item.productId, warehouseId: invoice.warehouseId },
-    });
-    if (!stock) {
-      stock = await prisma.productStock.create({
-        data: { productId: item.productId, warehouseId: invoice.warehouseId, quantity: 0 },
+    if (existing) {
+      await db.glBalance.update({
+        where: { id: existing.id },
+        data: { debit: { increment: d }, credit: { increment: c } },
+      });
+    } else {
+      await db.glBalance.create({
+        data: { accountId: line.accountId, year, month, branchId, debit: d, credit: c },
       });
     }
-    const beforeQty = stock.quantity;
-    const afterQty = beforeQty + baseQty;
+  }
+}
 
-    await prisma.productStock.update({
-      where: { id: stock.id },
-      data: { quantity: afterQty },
+export async function postSalesInvoice(
+  invoiceId: number,
+  userId?: number | null,
+  actorName?: string | null
+) {
+  return prisma.$transaction(async (tx) => {
+    const invoice = await tx.invoiceSales.findUnique({
+      where: { id: invoiceId },
+      include: { items: { include: { productStock: true } }, customer: true },
     });
+    if (!invoice) throw new DomainError(404, 'فاتورة المبيعات غير موجودة');
+    if (invoice.status === 'posted') throw new DomainError(400, 'الفاتورة مرحلة مسبقاً');
 
-    await prisma.stockMovement.create({
-      data: {
-        productId: item.productId,
-        warehouseId: invoice.warehouseId,
-        productUnitId: item.productUnitId,
-        movementType: 'PURCHASE_IN',
-        referenceType: 'INVOICE_PURCHASE',
-        referenceId: invoice.id,
-        userId: userId ?? null,
-        branchId: invoice.branchId ?? null,
-        quantity: baseQty,
-        quantityBaseIn: baseQty,
-        beforeQtyBase: beforeQty,
-        afterQtyBase: afterQty,
-        unitCostBase: Number(item.price) / factor,
-        totalCost: Number(item.total),
-        note: `ترحيل فاتورة مشتريات رقم ${invoice.invoiceNo}`,
+    const invDate = invoice.date ?? new Date();
+    const period = await requireOpenPeriod(invDate, tx);
+    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      invoice.currencyId ?? 1,
+      Number(invoice.exchangeRate) > 0 ? Number(invoice.exchangeRate) : null,
+      tx
+    );
+
+    const cashId = await getSystemAccountId(SystemAccountKey.CASH, tx);
+    const bankId = await getSystemAccountId(SystemAccountKey.BANK, tx);
+    const arId = await getSystemAccountId(SystemAccountKey.AR, tx);
+    const revenueId = await getSystemAccountId(SystemAccountKey.REVENUE, tx);
+    const taxOutputId = await getSystemAccountId(SystemAccountKey.TAX_OUTPUT, tx);
+    const inventoryId = await getSystemAccountId(SystemAccountKey.INVENTORY, tx);
+    const cogsId = await getSystemAccountId(SystemAccountKey.COGS, tx);
+
+    let totalCostDec = new Prisma.Decimal(0);
+
+    for (const item of invoice.items) {
+      const baseQty = dec(item.quantity).mul(dec(item.factor || 1)).toNumber();
+      const stock = item.productStock;
+      const beforeQty = stock.quantity;
+      const afterQty = roundMoney(beforeQty - baseQty, 6);
+
+      await tx.productStock.update({
+        where: { id: stock.id },
+        data: { quantity: afterQty },
+      });
+
+      const baseUnit = await tx.productUnit.findFirst({
+        where: { productStockId: stock.id, isBaseUnit: true },
+      });
+      const unitCost = baseUnit?.costPrice ?? 0;
+      const lineCost = dec(unitCost).mul(dec(baseQty)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      totalCostDec = totalCostDec.add(lineCost);
+
+      await tx.stockMovement.create({
+        data: {
+          productId: stock.productId,
+          warehouseId: stock.warehouseId,
+          movementType: 'SALE_OUT',
+          referenceType: 'INVOICE_SALES',
+          referenceId: invoice.id,
+          userId: userId ?? null,
+          branchId: invoice.branchId ?? null,
+          quantity: baseQty,
+          quantityBaseOut: baseQty,
+          beforeQtyBase: beforeQty,
+          afterQtyBase: afterQty,
+          unitCostBase: unitCost,
+          totalCost: lineCost.toNumber(),
+          note: `ترحيل فاتورة مبيعات رقم ${invoice.no}`,
+        },
+      });
+    }
+
+    const totalCost = totalCostDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+    const debitAccountId =
+      invoice.paymentType === 'cash'
+        ? cashId
+        : invoice.paymentType === 'transfer'
+        ? bankId
+        : arId;
+
+    const subtotalForeign = Math.max(0, roundMoney(invoice.totalAmount - invoice.discountTotal));
+    const baseNet = toBaseAmount(invoice.netAmount, fxRate);
+    const baseTax = toBaseAmount(invoice.taxAmount, fxRate);
+    let baseSubtotal = toBaseAmount(subtotalForeign, fxRate);
+    const diff = roundMoney(baseNet - (baseSubtotal + baseTax));
+    if (diff !== 0) baseSubtotal = roundMoney(baseSubtotal + diff);
+
+    if (invoice.paymentType === 'credit' && invoice.customerId) {
+      await tx.customer.update({
+        where: { id: invoice.customerId },
+        data: { currentBalance: { increment: baseNet } },
+      });
+    }
+
+    const isForeign = !currency.isDefault;
+    const lines: JournalLineSpec[] = [
+      {
+        accountId: debitAccountId,
+        debit: baseNet,
+        credit: 0,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        foreignDebit: isForeign ? invoice.netAmount : 0,
+        foreignCredit: 0,
+        customerId: invoice.customerId,
+        invoiceNo: invoice.no,
+        note: `فاتورة مبيعات #${invoice.no}`,
       },
+      {
+        accountId: revenueId,
+        debit: 0,
+        credit: baseSubtotal,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        foreignDebit: 0,
+        foreignCredit: isForeign ? subtotalForeign : 0,
+        invoiceNo: invoice.no,
+        note: `إيراد مبيعات #${invoice.no}`,
+      },
+    ];
+    if (baseTax > 0) {
+      lines.push({
+        accountId: taxOutputId,
+        debit: 0,
+        credit: baseTax,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        foreignDebit: 0,
+        foreignCredit: isForeign ? invoice.taxAmount : 0,
+        invoiceNo: invoice.no,
+        note: `ضريبة مخرجات #${invoice.no}`,
+      });
+    }
+    if (totalCost > 0) {
+      lines.push(
+        {
+          accountId: cogsId,
+          debit: totalCost,
+          credit: 0,
+          invoiceNo: invoice.no,
+          note: 'تكلفة بضاعة مباعة',
+        },
+        {
+          accountId: inventoryId,
+          debit: 0,
+          credit: totalCost,
+          invoiceNo: invoice.no,
+          note: 'صرف مخزني',
+        }
+      );
+    }
+
+    await createBalancedJournalEntry(
+      {
+        date: invDate,
+        description: `ترحيل فاتورة مبيعات رقم ${invoice.no}`,
+        sourceType: 'INVOICE_SALES',
+        sourceId: invoice.id,
+        branchId: invoice.branchId,
+        userId,
+        createdBy: actorName ?? undefined,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        financialPeriodId: period.id,
+        lines,
+      },
+      tx
+    );
+
+    const paidAmt = invoice.paymentType === 'credit' ? 0 : invoice.netAmount;
+    const updated = await tx.invoiceSales.update({
+      where: { id: invoice.id },
+      data: {
+        status: 'posted',
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        baseNetAmount: baseNet,
+        paidAmount: paidAmt,
+        financialPeriodId: period.id,
+      },
+      include: { items: true, customer: true, currency: true },
     });
-  }
 
-  const creditAccountId =
-    invoice.paymentType === 'cash'
-      ? cashId
-      : invoice.paymentType === 'transfer'
-      ? bankId
-      : apId;
-
-  if (invoice.paymentType === 'credit') {
-    await prisma.supplier.update({
-      where: { id: invoice.supplierId },
-      data: { currentBalance: { increment: invoice.netAmount } },
-    });
-  }
-
-  const subtotal = Math.max(0, invoice.totalAmount - invoice.discountTotal);
-  const lines = [
-    {
-      accountId: inventoryId,
-      debit: subtotal,
-      credit: 0,
-      invoiceNo: invoice.invoiceNo,
-      note: `توريد مخزني فاتورة مشتريات #${invoice.invoiceNo}`,
-    },
-    {
-      accountId: creditAccountId,
-      debit: 0,
-      credit: invoice.netAmount,
-      supplierId: invoice.supplierId,
-      invoiceNo: invoice.invoiceNo,
-      note: `مستحقات فاتورة مشتريات #${invoice.invoiceNo}`,
-    },
-  ];
-  if (invoice.taxAmount > 0) {
-    lines.push({
-      accountId: taxInputId,
-      debit: invoice.taxAmount,
-      credit: 0,
-      invoiceNo: invoice.invoiceNo,
-      note: `ضريبة مدخلات #${invoice.invoiceNo}`,
-    });
-  }
-
-  await createBalancedJournalEntry({
-    description: `ترحيل فاتورة مشتريات رقم ${invoice.invoiceNo}`,
-    sourceType: 'INVOICE_PURCHASE',
-    sourceId: invoice.id,
-    branchId: invoice.branchId,
-    userId,
-    lines,
+    await recordAuditLog('InvoiceSales', 'POST', userId, invoice, updated, tx);
+    return updated;
   });
+}
 
-  const updated = await prisma.invoicePurchase.update({
-    where: { id: invoice.id },
-    data: { status: 'posted' },
-    include: { items: true, supplier: true },
+export async function postPurchaseInvoice(
+  invoiceId: number,
+  userId?: number | null,
+  actorName?: string | null
+) {
+  return prisma.$transaction(async (tx) => {
+    const invoice = await tx.invoicePurchase.findUnique({
+      where: { id: invoiceId },
+      include: { items: true, supplier: true },
+    });
+    if (!invoice) throw new DomainError(404, 'فاتورة المشتريات غير موجودة');
+    if (invoice.status === 'posted') throw new DomainError(400, 'الفاتورة مرحلة مسبقاً');
+
+    const invDate = invoice.date ?? new Date();
+    const period = await requireOpenPeriod(invDate, tx);
+    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      invoice.currencyId ?? 1,
+      Number(invoice.exchangeRate) > 0 ? Number(invoice.exchangeRate) : null,
+      tx
+    );
+
+    const cashId = await getSystemAccountId(SystemAccountKey.CASH, tx);
+    const bankId = await getSystemAccountId(SystemAccountKey.BANK, tx);
+    const apId = await getSystemAccountId(SystemAccountKey.AP, tx);
+    const inventoryId = await getSystemAccountId(SystemAccountKey.INVENTORY, tx);
+    const taxInputId = await getSystemAccountId(SystemAccountKey.TAX_INPUT, tx);
+
+    for (const item of invoice.items) {
+      let factor = 1;
+      if (item.productUnitId) {
+        const pu = await tx.productUnit.findUnique({ where: { id: item.productUnitId } });
+        if (pu) factor = pu.factor;
+      }
+      const qty = Number(item.quantity);
+      const baseQty = qty * factor;
+
+      let stock = await tx.productStock.findFirst({
+        where: { productId: item.productId, warehouseId: invoice.warehouseId },
+      });
+      if (!stock) {
+        stock = await tx.productStock.create({
+          data: { productId: item.productId, warehouseId: invoice.warehouseId, quantity: 0 },
+        });
+      }
+      const beforeQty = stock.quantity;
+      const afterQty = roundMoney(beforeQty + baseQty, 6);
+
+      await tx.productStock.update({
+        where: { id: stock.id },
+        data: { quantity: afterQty },
+      });
+
+      const lineCostBase = toBaseAmount(item.total, fxRate);
+      const unitCostBase = baseQty > 0 ? roundMoney(lineCostBase / baseQty, 4) : 0;
+
+      await tx.stockMovement.create({
+        data: {
+          productId: item.productId,
+          warehouseId: invoice.warehouseId,
+          productUnitId: item.productUnitId,
+          movementType: 'PURCHASE_IN',
+          referenceType: 'INVOICE_PURCHASE',
+          referenceId: invoice.id,
+          userId: userId ?? null,
+          branchId: invoice.branchId ?? null,
+          quantity: baseQty,
+          quantityBaseIn: baseQty,
+          beforeQtyBase: beforeQty,
+          afterQtyBase: afterQty,
+          unitCostBase,
+          totalCost: lineCostBase,
+          note: `ترحيل فاتورة مشتريات رقم ${invoice.invoiceNo}`,
+        },
+      });
+    }
+
+    const creditAccountId =
+      invoice.paymentType === 'cash'
+        ? cashId
+        : invoice.paymentType === 'transfer'
+        ? bankId
+        : apId;
+
+    const subtotalForeign = Math.max(0, roundMoney(invoice.totalAmount - invoice.discountTotal));
+    const baseNet = toBaseAmount(invoice.netAmount, fxRate);
+    const baseTax = toBaseAmount(invoice.taxAmount, fxRate);
+    let baseSubtotal = toBaseAmount(subtotalForeign, fxRate);
+    const diff = roundMoney(baseNet - (baseSubtotal + baseTax));
+    if (diff !== 0) baseSubtotal = roundMoney(baseSubtotal + diff);
+
+    if (invoice.paymentType === 'credit') {
+      await tx.supplier.update({
+        where: { id: invoice.supplierId },
+        data: { currentBalance: { increment: baseNet } },
+      });
+    }
+
+    const isForeign = !currency.isDefault;
+    const lines: JournalLineSpec[] = [
+      {
+        accountId: inventoryId,
+        debit: baseSubtotal,
+        credit: 0,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        foreignDebit: isForeign ? subtotalForeign : 0,
+        foreignCredit: 0,
+        invoiceNo: invoice.invoiceNo,
+        note: `توريد مخزني فاتورة مشتريات #${invoice.invoiceNo}`,
+      },
+      {
+        accountId: creditAccountId,
+        debit: 0,
+        credit: baseNet,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        foreignDebit: 0,
+        foreignCredit: isForeign ? invoice.netAmount : 0,
+        supplierId: invoice.supplierId,
+        invoiceNo: invoice.invoiceNo,
+        note: `مستحقات فاتورة مشتريات #${invoice.invoiceNo}`,
+      },
+    ];
+    if (baseTax > 0) {
+      lines.push({
+        accountId: taxInputId,
+        debit: baseTax,
+        credit: 0,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        foreignDebit: isForeign ? invoice.taxAmount : 0,
+        foreignCredit: 0,
+        invoiceNo: invoice.invoiceNo,
+        note: `ضريبة مدخلات #${invoice.invoiceNo}`,
+      });
+    }
+
+    await createBalancedJournalEntry(
+      {
+        date: invDate,
+        description: `ترحيل فاتورة مشتريات رقم ${invoice.invoiceNo}`,
+        sourceType: 'INVOICE_PURCHASE',
+        sourceId: invoice.id,
+        branchId: invoice.branchId,
+        userId,
+        createdBy: actorName ?? undefined,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        financialPeriodId: period.id,
+        lines,
+      },
+      tx
+    );
+
+    const paidAmt = invoice.paymentType === 'credit' ? 0 : invoice.netAmount;
+    const updated = await tx.invoicePurchase.update({
+      where: { id: invoice.id },
+      data: {
+        status: 'posted',
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        baseNetAmount: baseNet,
+        paidAmount: paidAmt,
+        financialPeriodId: period.id,
+      },
+      include: { items: true, supplier: true, currency: true },
+    });
+
+    await recordAuditLog('InvoicePurchase', 'POST', userId, invoice, updated, tx);
+    return updated;
   });
-
-  await recordAuditLog('InvoicePurchase', 'POST', userId, invoice, updated);
-  return updated;
 }

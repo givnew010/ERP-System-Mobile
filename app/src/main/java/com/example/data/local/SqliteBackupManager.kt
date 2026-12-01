@@ -159,6 +159,15 @@ class SqliteBackupManager(
                 dao.getAccounts().size +
                 dao.getJournalEntries().size +
                 dao.getAllJournalLines().size +
+                dao.getFiscalYears().size +
+                dao.getFinancialPeriods().size +
+                dao.getReceiptVouchers().size +
+                dao.getAllReceiptVoucherAllocations().size +
+                dao.getPaymentVouchers().size +
+                dao.getAllPaymentVoucherAllocations().size +
+                dao.getExpenses().size +
+                dao.getOpeningBalanceBatches().size +
+                dao.getAllOpeningBalanceLines().size +
                 dao.getAllAuditLogs().size +
                 dao.getAllSequences().size
         }
@@ -298,7 +307,8 @@ class SqliteBackupManager(
                 )
             }
 
-            val missingTables = AppDatabase.ALL_TABLE_NAMES.filter { it !in foundTables }
+            val requiredTables = if (version >= 4) AppDatabase.ALL_TABLE_NAMES else AppDatabase.CORE_V1_TABLE_NAMES
+            val missingTables = requiredTables.filter { it !in foundTables }
             if (missingTables.isNotEmpty()) {
                 return SqliteBackupInspection(
                     stagingFile = file,

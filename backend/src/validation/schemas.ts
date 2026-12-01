@@ -159,6 +159,7 @@ export const salesInvoiceSchema = z.object({
   paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
   warehouseId: z.number().int().positive().default(1),
   currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
   note: optText(500),
   items: z.array(salesInvoiceItemSchema).min(1).max(200),
 });
@@ -178,6 +179,140 @@ export const purchaseInvoiceSchema = z.object({
   paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
   warehouseId: z.number().int().positive().default(1),
   currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
   note: optText(500),
   items: z.array(purchaseInvoiceItemSchema).min(1).max(200),
+});
+
+// ==================== Phase 2 Accounting Schemas ====================
+
+export const accountSaveSchema = z.object({
+  code: z.string().trim().min(1).max(30),
+  name: z.string().trim().min(1).max(160),
+  type: z.enum(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']),
+  normalBalance: z.enum(['DEBIT', 'CREDIT']),
+  parentId: z.number().int().positive().optional().nullable(),
+  isLeaf: z.boolean().default(true),
+  isActive: z.boolean().default(true),
+});
+
+export const journalLineInputSchema = z.object({
+  accountId: z.number().int().positive(),
+  debit: z.number().nonnegative().max(1_000_000_000).default(0),
+  credit: z.number().nonnegative().max(1_000_000_000).default(0),
+  foreignDebit: z.number().nonnegative().max(1_000_000_000).default(0),
+  foreignCredit: z.number().nonnegative().max(1_000_000_000).default(0),
+  customerId: z.number().int().positive().optional().nullable(),
+  supplierId: z.number().int().positive().optional().nullable(),
+  invoiceNo: z.number().int().positive().optional().nullable(),
+  note: optText(300),
+});
+
+export const manualJournalEntrySchema = z.object({
+  date: z.string().trim().min(8).max(40),
+  description: z.string().trim().min(1).max(300),
+  referenceNo: optText(80),
+  currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).default(1),
+  branchId: z.number().int().positive().optional().nullable(),
+  lines: z.array(journalLineInputSchema).min(2).max(200),
+});
+
+export const reversalSchema = z.object({
+  date: z.string().trim().max(40).optional().nullable(),
+  reason: optText(300),
+});
+
+export const voucherAllocationInputSchema = z.object({
+  invoiceId: z.number().int().positive(),
+  allocatedAmount: z.number().positive().max(1_000_000_000),
+});
+
+export const receiptVoucherSchema = z.object({
+  no: z.number().int().nonnegative().optional().default(0),
+  date: z.string().trim().min(8).max(40),
+  customerId: z.number().int().positive(),
+  cashAccountId: z.number().int().positive(),
+  paymentMethod: z.enum(['cash', 'transfer', 'cheque']).default('cash'),
+  currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).default(1),
+  amount: z.number().positive().max(1_000_000_000),
+  isAdvance: z.boolean().optional().default(false),
+  referenceNo: optText(80),
+  note: optText(500),
+  branchId: z.number().int().positive().optional().nullable(),
+  allocations: z.array(voucherAllocationInputSchema).max(200).default([]),
+});
+
+export const paymentVoucherSchema = z.object({
+  no: z.number().int().nonnegative().optional().default(0),
+  date: z.string().trim().min(8).max(40),
+  voucherType: z.enum(['SUPPLIER', 'EXPENSE', 'OTHER']).default('SUPPLIER'),
+  supplierId: z.number().int().positive().optional().nullable(),
+  payeeName: optText(160),
+  cashAccountId: z.number().int().positive(),
+  targetAccountId: z.number().int().positive().optional().nullable(),
+  expenseId: z.number().int().positive().optional().nullable(),
+  paymentMethod: z.enum(['cash', 'transfer', 'cheque']).default('cash'),
+  currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).default(1),
+  amount: z.number().positive().max(1_000_000_000),
+  isAdvance: z.boolean().optional().default(false),
+  referenceNo: optText(80),
+  note: optText(500),
+  branchId: z.number().int().positive().optional().nullable(),
+  allocations: z.array(voucherAllocationInputSchema).max(200).default([]),
+});
+
+export const expenseSchema = z.object({
+  no: z.number().int().nonnegative().optional().default(0),
+  date: z.string().trim().min(8).max(40),
+  expenseAccountId: z.number().int().positive(),
+  categoryName: optText(160),
+  payeeName: optText(160),
+  paymentMode: z.enum(['PAID', 'UNPAID']).default('PAID'),
+  cashAccountId: z.number().int().positive().optional().nullable(),
+  currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).default(1),
+  amount: z.number().positive().max(1_000_000_000),
+  taxAmount: z.number().nonnegative().max(1_000_000_000).default(0),
+  referenceNo: optText(80),
+  note: optText(500),
+  branchId: z.number().int().positive().optional().nullable(),
+});
+
+export const openingBalanceLineInputSchema = z.object({
+  targetType: z.enum(['ACCOUNT', 'CUSTOMER', 'SUPPLIER', 'CASH_BANK']).default('ACCOUNT'),
+  accountId: z.number().int().nonnegative().default(0),
+  customerId: z.number().int().positive().optional().nullable(),
+  supplierId: z.number().int().positive().optional().nullable(),
+  currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).default(1),
+  debitForeign: z.number().nonnegative().max(1_000_000_000).default(0),
+  creditForeign: z.number().nonnegative().max(1_000_000_000).default(0),
+  debitBase: z.number().nonnegative().max(1_000_000_000).default(0),
+  creditBase: z.number().nonnegative().max(1_000_000_000).default(0),
+  note: optText(300),
+});
+
+export const openingBalanceBatchSchema = z.object({
+  no: z.number().int().nonnegative().optional().default(0),
+  effectiveDate: z.string().trim().min(8).max(40),
+  fiscalYearId: z.number().int().positive().optional().nullable(),
+  autoOffsetEquity: z.boolean().default(true),
+  note: optText(500),
+  lines: z.array(openingBalanceLineInputSchema).min(1).max(500),
+});
+
+export const fiscalYearCreateSchema = z.object({
+  code: z.string().trim().min(1).max(40),
+  name: z.string().trim().min(1).max(160),
+  startDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  endDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/),
+  periodType: z.enum(['MONTHLY', 'QUARTERLY', 'NONE']).default('MONTHLY'),
+  isDefault: z.boolean().default(false),
+});
+
+export const reopenPeriodSchema = z.object({
+  reason: z.string().trim().min(3).max(400),
 });

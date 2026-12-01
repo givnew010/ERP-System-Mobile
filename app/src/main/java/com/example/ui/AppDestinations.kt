@@ -30,20 +30,26 @@ enum class AppSection(
     CUSTOMERS("customers", "العملاء", "المبيعات", Icons.Filled.People),
     SALES_INVOICE("sales_invoice", "فاتورة المبيعات", "المبيعات", Icons.Filled.PointOfSale),
     SALES_RETURN("sales_return", "مردود المبيعات", "المبيعات", Icons.AutoMirrored.Filled.AssignmentReturn),
+    RECEIPT_VOUCHERS("receipt_vouchers", "سندات القبض", "المبيعات", Icons.Filled.Payments),
     SUPPLIERS("suppliers", "الموردين", "المشتريات", Icons.Filled.LocalShipping),
     PURCHASE_INVOICE("purchase_invoice", "فاتورة المشتريات", "المشتريات", Icons.Filled.ShoppingCart),
     PURCHASE_RETURN("purchase_return", "مردود المشتريات", "المشتريات", Icons.Filled.Replay),
+    PAYMENT_VOUCHERS("payment_vouchers", "سندات الصرف", "المشتريات", Icons.Filled.RequestQuote),
     CATEGORIES("categories", "التصنيفات", "إدارة المنتجات", Icons.Filled.Category),
     UNITS("units", "الوحدات", "إدارة المنتجات", Icons.Filled.Straighten),
     PRODUCTS("products", "المنتجات", "إدارة المنتجات", Icons.Filled.Inventory2),
     INVENTORY_COUNT("inventory_count", "الجرد المخزني", "إدارة المنتجات", Icons.Filled.FactCheck),
     CHART_OF_ACCOUNTS("chart_of_accounts", "الشجرة المحاسبية", "المحاسبة", Icons.Filled.AccountTree),
     JOURNAL_ENTRIES("journal_entries", "دفتر اليومية", "المحاسبة", Icons.AutoMirrored.Filled.ReceiptLong),
+    EXPENSES("expenses", "المصاريف", "المحاسبة", Icons.Filled.Receipt),
+    OPENING_BALANCES("opening_balances", "الأرصدة الافتتاحية", "المحاسبة", Icons.Filled.LibraryAddCheck),
+    FISCAL_PERIODS("fiscal_periods", "الفترات والإقفال", "المحاسبة", Icons.Filled.DateRange),
     REPORTS_SALES("reports_sales", "تقارير المبيعات", "التقارير", Icons.Filled.BarChart),
     REPORTS_PRODUCTS("reports_products", "تقارير المنتجات", "التقارير", Icons.Filled.Inventory),
     REPORTS_SUPPLIERS("reports_suppliers", "تقارير الموردين", "التقارير", Icons.Filled.Assessment),
     REPORTS_CUSTOMERS("reports_customers", "تقارير العملاء", "التقارير", Icons.AutoMirrored.Filled.ListAlt),
     REPORTS_FINANCIAL("reports_financial", "التقارير المالية", "التقارير", Icons.Filled.AccountBalance),
+    REPORTS_AGING("reports_aging", "أعمار الديون والنقدية", "التقارير", Icons.Filled.QueryStats),
     SETTINGS_USERS("settings_users", "المستخدمين", "الإعدادات", Icons.Filled.ManageAccounts),
     SETTINGS_CURRENCIES("settings_currencies", "العملات", "الإعدادات", Icons.Filled.CurrencyExchange),
     SETTINGS_BRANCHES("settings_branches", "الفروع", "الإعدادات", Icons.Filled.Store),
@@ -53,9 +59,14 @@ enum class AppSection(
 }
 
 fun AppSection.supportedActions(): List<PermissionAction> = when (this) {
-    AppSection.DASHBOARD,
-    AppSection.CHART_OF_ACCOUNTS,
-    AppSection.JOURNAL_ENTRIES -> listOf(PermissionAction.VIEW)
+    AppSection.DASHBOARD -> listOf(PermissionAction.VIEW)
+    AppSection.CHART_OF_ACCOUNTS -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.PRINT)
+    AppSection.JOURNAL_ENTRIES,
+    AppSection.RECEIPT_VOUCHERS,
+    AppSection.PAYMENT_VOUCHERS,
+    AppSection.EXPENSES,
+    AppSection.OPENING_BALANCES -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.POST, PermissionAction.PRINT)
+    AppSection.FISCAL_PERIODS -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.POST)
     AppSection.CUSTOMERS,
     AppSection.SUPPLIERS,
     AppSection.PRODUCTS -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.PRINT)
@@ -74,7 +85,8 @@ fun AppSection.supportedActions(): List<PermissionAction> = when (this) {
     AppSection.REPORTS_PRODUCTS,
     AppSection.REPORTS_SUPPLIERS,
     AppSection.REPORTS_CUSTOMERS,
-    AppSection.REPORTS_FINANCIAL -> listOf(PermissionAction.VIEW, PermissionAction.PRINT)
+    AppSection.REPORTS_FINANCIAL,
+    AppSection.REPORTS_AGING -> listOf(PermissionAction.VIEW, PermissionAction.PRINT)
     AppSection.SETTINGS_GENERAL,
     AppSection.SETTINGS_BACKUP -> listOf(PermissionAction.VIEW, PermissionAction.EDIT)
 }
@@ -130,9 +142,19 @@ fun UserDto.permissionFor(section: AppSection): SectionPermissionDto {
     }
     val exact = permissions.firstOrNull { it.sectionRoute == section.route }
     if (exact != null) return exact
-    if (section == AppSection.SETTINGS_BACKUP) {
-        val general = permissions.firstOrNull { it.sectionRoute == AppSection.SETTINGS_GENERAL.route }
-        if (general != null) return general.copy(sectionRoute = section.route)
+    val fallbackParentRoute = when (section) {
+        AppSection.SETTINGS_BACKUP -> AppSection.SETTINGS_GENERAL.route
+        AppSection.RECEIPT_VOUCHERS -> AppSection.SALES_INVOICE.route
+        AppSection.PAYMENT_VOUCHERS -> AppSection.PURCHASE_INVOICE.route
+        AppSection.EXPENSES,
+        AppSection.OPENING_BALANCES,
+        AppSection.FISCAL_PERIODS -> AppSection.JOURNAL_ENTRIES.route
+        AppSection.REPORTS_AGING -> AppSection.REPORTS_FINANCIAL.route
+        else -> null
+    }
+    if (fallbackParentRoute != null) {
+        val parent = permissions.firstOrNull { it.sectionRoute == fallbackParentRoute }
+        if (parent != null) return parent.copy(sectionRoute = section.route)
     }
     return SectionPermissionDto(
         sectionRoute = section.route,

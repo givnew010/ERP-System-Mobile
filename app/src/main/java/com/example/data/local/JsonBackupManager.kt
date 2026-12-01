@@ -60,7 +60,7 @@ class JsonBackupManager(
         onProgress: (String) -> Unit = {},
         faultHook: (String) -> Unit = {}
     ): JsonBackupResult = withContext(Dispatchers.IO) {
-        onProgress("جارٍ قراءة جميع الجداول (27 جدولاً) من قاعدة البيانات مع تجريد كلمات المرور...")
+        onProgress("جارٍ قراءة جميع الجداول (${AppDatabase.ALL_TABLE_NAMES.size} جدولاً) من قاعدة البيانات مع تجريد كلمات المرور...")
         val db = AppDatabase.getInstance(context)
         val dao = db.dao()
         val displayCreatedAt = nowDisplayString()
@@ -94,6 +94,15 @@ class JsonBackupManager(
                 accounts = dao.getAccounts(),
                 journal_entries = dao.getJournalEntries(),
                 journal_lines = dao.getAllJournalLines(),
+                fiscal_years = dao.getFiscalYears(),
+                financial_periods = dao.getFinancialPeriods(),
+                receipt_vouchers = dao.getReceiptVouchers(),
+                receipt_voucher_allocations = dao.getAllReceiptVoucherAllocations(),
+                payment_vouchers = dao.getPaymentVouchers(),
+                payment_voucher_allocations = dao.getAllPaymentVoucherAllocations(),
+                expenses = dao.getExpenses(),
+                opening_balance_batches = dao.getOpeningBalanceBatches(),
+                opening_balance_lines = dao.getAllOpeningBalanceLines(),
                 audit_logs = dao.getAllAuditLogs(),
                 sequences = dao.getAllSequences()
             )
@@ -400,6 +409,15 @@ class JsonBackupManager(
         requireUniqueIds("accounts", t.accounts.map { it.id })
         requireUniqueIds("journal_entries", t.journal_entries.map { it.id })
         requireUniqueIds("journal_lines", t.journal_lines.map { it.id })
+        requireUniqueIds("fiscal_years", t.fiscal_years.map { it.id })
+        requireUniqueIds("financial_periods", t.financial_periods.map { it.id })
+        requireUniqueIds("receipt_vouchers", t.receipt_vouchers.map { it.id })
+        requireUniqueIds("receipt_voucher_allocations", t.receipt_voucher_allocations.map { it.id })
+        requireUniqueIds("payment_vouchers", t.payment_vouchers.map { it.id })
+        requireUniqueIds("payment_voucher_allocations", t.payment_voucher_allocations.map { it.id })
+        requireUniqueIds("expenses", t.expenses.map { it.id })
+        requireUniqueIds("opening_balance_batches", t.opening_balance_batches.map { it.id })
+        requireUniqueIds("opening_balance_lines", t.opening_balance_lines.map { it.id })
         requireUniqueIds("audit_logs", t.audit_logs.map { it.id })
 
         // Validate mandatory business field types/values
@@ -535,6 +553,15 @@ class JsonBackupManager(
                     if (t.stock_movements.isNotEmpty()) dao.insertAllStockMovements(t.stock_movements)
                     if (t.journal_entries.isNotEmpty()) dao.insertAllJournalEntries(t.journal_entries)
                     if (t.journal_lines.isNotEmpty()) dao.insertAllJournalLines(t.journal_lines)
+                    if (t.fiscal_years.isNotEmpty()) dao.insertAllFiscalYears(t.fiscal_years)
+                    if (t.financial_periods.isNotEmpty()) dao.insertAllFinancialPeriods(t.financial_periods)
+                    if (t.receipt_vouchers.isNotEmpty()) dao.insertAllReceiptVouchers(t.receipt_vouchers)
+                    if (t.receipt_voucher_allocations.isNotEmpty()) dao.insertAllReceiptVoucherAllocations(t.receipt_voucher_allocations)
+                    if (t.payment_vouchers.isNotEmpty()) dao.insertAllPaymentVouchers(t.payment_vouchers)
+                    if (t.payment_voucher_allocations.isNotEmpty()) dao.insertAllPaymentVoucherAllocations(t.payment_voucher_allocations)
+                    if (t.expenses.isNotEmpty()) dao.insertAllExpenses(t.expenses)
+                    if (t.opening_balance_batches.isNotEmpty()) dao.insertAllOpeningBalanceBatches(t.opening_balance_batches)
+                    if (t.opening_balance_lines.isNotEmpty()) dao.insertAllOpeningBalanceLines(t.opening_balance_lines)
                     if (t.audit_logs.isNotEmpty()) dao.insertAllAuditLogs(t.audit_logs)
 
                     faultHook("inside_json_full_restore_tx")
@@ -846,6 +873,83 @@ class JsonBackupManager(
             } else {
                 skipped++
             }
+        }
+
+        val existingFiscalYearIds = dao.getFiscalYears().map { it.id }.toMutableSet()
+        t.fiscal_years.forEach { fy ->
+            if (fy.id in existingFiscalYearIds) skipped++
+            else if (dao.insertIgnoreFiscalYear(fy) > 0) { existingFiscalYearIds += fy.id; inserted++ } else skipped++
+        }
+        val existingPeriodIds = dao.getFinancialPeriods().map { it.id }.toMutableSet()
+        t.financial_periods.forEach { fp ->
+            if (fp.id in existingPeriodIds) skipped++
+            else if (dao.insertIgnoreFinancialPeriod(fp) > 0) { existingPeriodIds += fp.id; inserted++ } else skipped++
+        }
+
+        val existingRec = dao.getReceiptVouchers().associateBy { it.id }
+        val existingRecNos = existingRec.values.map { it.no }.toMutableSet()
+        val acceptedRecIds = mutableSetOf<Int>()
+        t.receipt_vouchers.forEach { v ->
+            val current = existingRec[v.id]
+            when {
+                current != null && current == v -> skipped++
+                current != null || v.no in existingRecNos -> conflicts += "سند قبض #${v.no} (ID=${v.id}): متعارض مع سجل حالي"
+                dao.insertIgnoreReceiptVoucher(v) > 0 -> { acceptedRecIds += v.id; existingRecNos += v.no; inserted++ }
+                else -> skipped++
+            }
+        }
+        t.receipt_voucher_allocations.forEach { alloc ->
+            if (alloc.voucherId in acceptedRecIds) {
+                if (dao.insertIgnoreReceiptVoucherAllocation(alloc) > 0) inserted++ else skipped++
+            } else skipped++
+        }
+
+        val existingPay = dao.getPaymentVouchers().associateBy { it.id }
+        val existingPayNos = existingPay.values.map { it.no }.toMutableSet()
+        val acceptedPayIds = mutableSetOf<Int>()
+        t.payment_vouchers.forEach { v ->
+            val current = existingPay[v.id]
+            when {
+                current != null && current == v -> skipped++
+                current != null || v.no in existingPayNos -> conflicts += "سند صرف #${v.no} (ID=${v.id}): متعارض مع سجل حالي"
+                dao.insertIgnorePaymentVoucher(v) > 0 -> { acceptedPayIds += v.id; existingPayNos += v.no; inserted++ }
+                else -> skipped++
+            }
+        }
+        t.payment_voucher_allocations.forEach { alloc ->
+            if (alloc.voucherId in acceptedPayIds) {
+                if (dao.insertIgnorePaymentVoucherAllocation(alloc) > 0) inserted++ else skipped++
+            } else skipped++
+        }
+
+        val existingExpenses = dao.getExpenses().associateBy { it.id }
+        val existingExpenseNos = existingExpenses.values.map { it.no }.toMutableSet()
+        t.expenses.forEach { exp ->
+            val current = existingExpenses[exp.id]
+            when {
+                current != null && current == exp -> skipped++
+                current != null || exp.no in existingExpenseNos -> conflicts += "مصروف #${exp.no} (ID=${exp.id}): متعارض مع سجل حالي"
+                dao.insertIgnoreExpense(exp) > 0 -> { existingExpenseNos += exp.no; inserted++ }
+                else -> skipped++
+            }
+        }
+
+        val existingBatches = dao.getOpeningBalanceBatches().associateBy { it.id }
+        val existingBatchNos = existingBatches.values.map { it.no }.toMutableSet()
+        val acceptedBatchIds = mutableSetOf<Int>()
+        t.opening_balance_batches.forEach { b ->
+            val current = existingBatches[b.id]
+            when {
+                current != null && current == b -> skipped++
+                current != null || b.no in existingBatchNos -> conflicts += "دفعة أرصدة افتتاحية #${b.no} (ID=${b.id}): متعارضة مع سجل حالي"
+                dao.insertIgnoreOpeningBalanceBatch(b) > 0 -> { acceptedBatchIds += b.id; existingBatchNos += b.no; inserted++ }
+                else -> skipped++
+            }
+        }
+        t.opening_balance_lines.forEach { l ->
+            if (l.batchId in acceptedBatchIds) {
+                if (dao.insertIgnoreOpeningBalanceLine(l) > 0) inserted++ else skipped++
+            } else skipped++
         }
 
         val existingAuditIds = dao.getAllAuditLogs().map { it.id }.toSet()

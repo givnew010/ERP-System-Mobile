@@ -15,11 +15,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.AccountingUiState
+import com.example.ui.AccountingViewModel
 import com.example.ui.AppSection
 import com.example.ui.PermissionAction
 import com.example.ui.hasPermission
 import com.example.ui.components.AppDropdown
+import com.example.ui.components.CompactDateTimeField
 import com.example.ui.components.CompactTextField
+import com.example.ui.components.EmptySelectionHint
 import com.example.ui.components.SearchableDropdown
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.fmtMoney
@@ -29,7 +32,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.PrintHelper
 
 @Composable
-fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
+fun ReportsScreen(state: AccountingUiState, vm: AccountingViewModel, activeSection: AppSection) {
     val context = LocalContext.current
     val canPrint = state.currentUser?.hasPermission(activeSection, PermissionAction.PRINT) ?: true
     var search by remember { mutableStateOf("") }
@@ -196,6 +199,150 @@ fun ReportsScreen(state: AccountingUiState, activeSection: AppSection) {
                             badge = if (c.isActive) "نشط" else "موقوف",
                             positive = c.isActive
                         )
+                    }
+                }
+            }
+
+            AppSection.REPORTS_AGING -> {
+                var agingTab by remember { mutableIntStateOf(0) }
+                var asOfDate by remember { mutableStateOf("") }
+                var cbFromDate by remember { mutableStateOf("") }
+                var cbToDate by remember { mutableStateOf("") }
+
+                TabRow(selectedTabIndex = agingTab) {
+                    Tab(selected = agingTab == 0, onClick = { agingTab = 0 }, text = { Text("أعمار ديون العملاء") })
+                    Tab(selected = agingTab == 1, onClick = { agingTab = 1 }, text = { Text("أعمار ذمم الموردين") })
+                    Tab(selected = agingTab == 2, onClick = { agingTab = 2 }, text = { Text("ملخص النقدية والبنوك") })
+                }
+
+                when (agingTab) {
+                    0, 1 -> {
+                        val isSupplier = agingTab == 1
+                        val report = if (isSupplier) state.agingSupplierReport else state.agingCustomerReport
+                        ReportHeaderBar(
+                            title = if (isSupplier) "تقرير أعمار ذمم الموردين" else "تقرير أعمار ديون العملاء",
+                            onPrint = if (canPrint && report != null) {
+                                {
+                                    val html = PrintHelper.buildReportHtml(
+                                        title = if (isSupplier) "أعمار ذمم الموردين (${report.asOfDate})" else "أعمار ديون العملاء (${report.asOfDate})",
+                                        headers = listOf("الاسم", "0-30 يوم", "31-60 يوم", "61-90 يوم", "+90 يوم", "الإجمالي"),
+                                        rows = report.rows.map {
+                                            listOf(
+                                                it.entityName,
+                                                fmtMoney(it.current0To30),
+                                                fmtMoney(it.days31To60),
+                                                fmtMoney(it.days61To90),
+                                                fmtMoney(it.over90Days),
+                                                fmtMoney(it.totalOutstanding)
+                                            )
+                                        },
+                                        summaryPairs = listOf(
+                                            "0-30 يوم" to fmtMoney(report.total0To30),
+                                            "31-60 يوم" to fmtMoney(report.total31To60),
+                                            "61-90 يوم" to fmtMoney(report.total61To90),
+                                            "+90 يوم" to fmtMoney(report.totalOver90),
+                                            "الإجمالي" to "${fmtMoney(report.grandTotal)} ر.س"
+                                        )
+                                    )
+                                    PrintHelper.printHtml(context, if (isSupplier) "أعمار_الموردين" else "أعمار_العملاء", html)
+                                }
+                            } else null
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                            CompactDateTimeField(
+                                value = asOfDate,
+                                onValueChange = { asOfDate = it },
+                                label = "كما في تاريخ",
+                                includeTime = false,
+                                allowClear = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { vm.loadAgingReport(if (isSupplier) "supplier" else "customer", asOfDate) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) { Text("تحديث") }
+                        }
+                        if (report == null) {
+                            EmptySelectionHint("اضغط تحديث لعرض تقرير أعمار الديون.")
+                        } else {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SummaryStatPill("0-30", fmtMoney(report.total0To30), CreditGreen, Modifier.weight(1f))
+                                SummaryStatPill("31-60", fmtMoney(report.total31To60), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                                SummaryStatPill("61-90", fmtMoney(report.total61To90), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
+                                SummaryStatPill("+90", fmtMoney(report.totalOver90), DebitCrimson, Modifier.weight(1f))
+                            }
+                            if (report.rows.isEmpty()) {
+                                EmptySelectionHint("لا توجد ذمم مفتوحة حتى تاريخ ${report.asOfDate}.")
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(report.rows, key = { it.entityId }) { row ->
+                                        ReportRowCard(
+                                            title = row.entityName,
+                                            subtitle = "0-30: ${fmtMoney(row.current0To30)} • 31-60: ${fmtMoney(row.days31To60)} • 61-90: ${fmtMoney(row.days61To90)} • +90: ${fmtMoney(row.over90Days)}",
+                                            amount = "${fmtMoney(row.totalOutstanding)} ر.س",
+                                            badge = if (row.over90Days > 0) "متأخر +90" else "قائم",
+                                            positive = row.over90Days <= 0.0
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val cb = state.cashBankSummary
+                        ReportHeaderBar(
+                            title = "ملخص حركة الصناديق والبنوك",
+                            onPrint = if (canPrint && cb != null) {
+                                {
+                                    val html = PrintHelper.buildReportHtml(
+                                        title = "تقرير حركة النقدية والبنوك",
+                                        headers = listOf("الرمز", "الحساب", "الوارد", "المنصرف", "الرصيد الصافي"),
+                                        rows = cb.accounts.map {
+                                            listOf(it.accountCode, it.accountName, fmtMoney(it.inflowTotal), fmtMoney(it.outflowTotal), fmtMoney(it.netBalance))
+                                        },
+                                        summaryPairs = listOf(
+                                            "إجمالي الوارد" to fmtMoney(cb.totalInflow),
+                                            "إجمالي المنصرف" to fmtMoney(cb.totalOutflow),
+                                            "صافي السيولة" to "${fmtMoney(cb.totalNetBalance)} ر.س"
+                                        )
+                                    )
+                                    PrintHelper.printHtml(context, "حركة_النقدية_والبنوك", html)
+                                }
+                            } else null
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                            CompactDateTimeField(cbFromDate, { cbFromDate = it }, "من تاريخ", includeTime = false, allowClear = true, modifier = Modifier.weight(1f))
+                            CompactDateTimeField(cbToDate, { cbToDate = it }, "إلى تاريخ", includeTime = false, allowClear = true, modifier = Modifier.weight(1f))
+                            Button(
+                                onClick = { vm.loadCashBankSummary(cbFromDate, cbToDate) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            ) { Text("تحديث") }
+                        }
+                        if (cb == null) {
+                            EmptySelectionHint("اضغط تحديث لعرض حركة النقدية والبنوك.")
+                        } else {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SummaryStatPill("إجمالي الوارد", fmtMoney(cb.totalInflow), CreditGreen, Modifier.weight(1f))
+                                SummaryStatPill("إجمالي المنصرف", fmtMoney(cb.totalOutflow), DebitCrimson, Modifier.weight(1f))
+                                SummaryStatPill("صافي السيولة", fmtMoney(cb.totalNetBalance), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                            }
+                            if (cb.accounts.isEmpty()) {
+                                EmptySelectionHint("لا توجد حسابات نقدية أو بنكية مسجلة.")
+                            } else {
+                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(cb.accounts, key = { it.accountId }) { acc ->
+                                        ReportRowCard(
+                                            title = "${acc.accountCode} - ${acc.accountName}",
+                                            subtitle = "وارد: ${fmtMoney(acc.inflowTotal)} • منصرف: ${fmtMoney(acc.outflowTotal)}",
+                                            amount = "${fmtMoney(acc.netBalance)} ر.س",
+                                            badge = if (acc.netBalance >= 0) "موجب" else "مكشوف",
+                                            positive = acc.netBalance >= 0
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

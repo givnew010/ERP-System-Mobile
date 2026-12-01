@@ -156,10 +156,118 @@ interface AccountingApiService {
 
     @GET("accounts")
     suspend fun getAccounts(): List<AccountDto>
+    @POST("accounts")
+    suspend fun createAccount(@Body req: AccountSaveRequest): AccountDto
+    @PUT("accounts/{id}")
+    suspend fun updateAccount(@Path("id") id: Int, @Body req: AccountSaveRequest): AccountDto
+    @POST("accounts/{id}/toggle-active")
+    suspend fun toggleAccountActive(@Path("id") id: Int): AccountDto
+    @DELETE("accounts/{id}")
+    suspend fun deleteAccount(@Path("id") id: Int): ApiStatusResponse
+    @GET("accounts/{id}/ledger")
+    suspend fun getAccountLedger(
+        @Path("id") id: Int,
+        @Query("from") fromDate: String? = null,
+        @Query("to") toDate: String? = null
+    ): AccountLedgerDto
+
     @GET("journal-entries")
     suspend fun getJournalEntries(): List<JournalEntryDto>
+    @POST("journal-entries")
+    suspend fun createJournalEntry(@Body req: JournalEntrySaveRequest): JournalEntryDto
+    @PUT("journal-entries/{id}")
+    suspend fun updateJournalEntry(@Path("id") id: Int, @Body req: JournalEntrySaveRequest): JournalEntryDto
+    @DELETE("journal-entries/{id}")
+    suspend fun deleteJournalEntry(@Path("id") id: Int): ApiStatusResponse
+    @POST("journal-entries/{id}/post")
+    suspend fun postJournalEntry(@Path("id") id: Int): JournalEntryDto
+    @POST("journal-entries/{id}/reverse")
+    suspend fun reverseJournalEntry(@Path("id") id: Int, @Body req: ReversalRequest = ReversalRequest()): JournalEntryDto
+
+    // Receipt Vouchers
+    @GET("receipt-vouchers")
+    suspend fun getReceiptVouchers(): List<ReceiptVoucherDto>
+    @POST("receipt-vouchers")
+    suspend fun createReceiptVoucher(@Body dto: ReceiptVoucherDto): ReceiptVoucherDto
+    @PUT("receipt-vouchers/{id}")
+    suspend fun updateReceiptVoucher(@Path("id") id: Int, @Body dto: ReceiptVoucherDto): ReceiptVoucherDto
+    @DELETE("receipt-vouchers/{id}")
+    suspend fun deleteReceiptVoucher(@Path("id") id: Int): ApiStatusResponse
+    @POST("receipt-vouchers/{id}/post")
+    suspend fun postReceiptVoucher(@Path("id") id: Int): ReceiptVoucherDto
+    @POST("receipt-vouchers/{id}/reverse")
+    suspend fun reverseReceiptVoucher(@Path("id") id: Int, @Body req: ReversalRequest = ReversalRequest()): ReceiptVoucherDto
+
+    // Payment Vouchers
+    @GET("payment-vouchers")
+    suspend fun getPaymentVouchers(): List<PaymentVoucherDto>
+    @POST("payment-vouchers")
+    suspend fun createPaymentVoucher(@Body dto: PaymentVoucherDto): PaymentVoucherDto
+    @PUT("payment-vouchers/{id}")
+    suspend fun updatePaymentVoucher(@Path("id") id: Int, @Body dto: PaymentVoucherDto): PaymentVoucherDto
+    @DELETE("payment-vouchers/{id}")
+    suspend fun deletePaymentVoucher(@Path("id") id: Int): ApiStatusResponse
+    @POST("payment-vouchers/{id}/post")
+    suspend fun postPaymentVoucher(@Path("id") id: Int): PaymentVoucherDto
+    @POST("payment-vouchers/{id}/reverse")
+    suspend fun reversePaymentVoucher(@Path("id") id: Int, @Body req: ReversalRequest = ReversalRequest()): PaymentVoucherDto
+
+    // Expenses
+    @GET("expenses")
+    suspend fun getExpenses(): List<ExpenseDto>
+    @POST("expenses")
+    suspend fun createExpense(@Body dto: ExpenseDto): ExpenseDto
+    @PUT("expenses/{id}")
+    suspend fun updateExpense(@Path("id") id: Int, @Body dto: ExpenseDto): ExpenseDto
+    @DELETE("expenses/{id}")
+    suspend fun deleteExpense(@Path("id") id: Int): ApiStatusResponse
+    @POST("expenses/{id}/post")
+    suspend fun postExpense(@Path("id") id: Int): ExpenseDto
+    @POST("expenses/{id}/reverse")
+    suspend fun reverseExpense(@Path("id") id: Int, @Body req: ReversalRequest = ReversalRequest()): ExpenseDto
+
+    // Opening Balances
+    @GET("opening-balances")
+    suspend fun getOpeningBalances(): List<OpeningBalanceBatchDto>
+    @POST("opening-balances")
+    suspend fun createOpeningBalance(@Body dto: OpeningBalanceBatchDto): OpeningBalanceBatchDto
+    @PUT("opening-balances/{id}")
+    suspend fun updateOpeningBalance(@Path("id") id: Int, @Body dto: OpeningBalanceBatchDto): OpeningBalanceBatchDto
+    @DELETE("opening-balances/{id}")
+    suspend fun deleteOpeningBalance(@Path("id") id: Int): ApiStatusResponse
+    @POST("opening-balances/{id}/post")
+    suspend fun postOpeningBalance(@Path("id") id: Int): OpeningBalanceBatchDto
+    @POST("opening-balances/{id}/reverse")
+    suspend fun reverseOpeningBalance(@Path("id") id: Int, @Body req: ReversalRequest = ReversalRequest()): OpeningBalanceBatchDto
+
+    // Fiscal Years & Financial Periods
+    @GET("fiscal-years")
+    suspend fun getFiscalYears(): List<FiscalYearDto>
+    @POST("fiscal-years")
+    suspend fun createFiscalYear(@Body req: FiscalYearCreateRequest): FiscalYearDto
+    @POST("fiscal-years/{id}/close")
+    suspend fun closeFiscalYear(@Path("id") id: Int): FiscalYearDto
+    @GET("financial-periods/{id}/close-preview")
+    suspend fun getPeriodClosePreview(@Path("id") id: Int): PeriodClosePreviewDto
+    @POST("financial-periods/{id}/close")
+    suspend fun closeFinancialPeriod(@Path("id") id: Int): FinancialPeriodDto
+    @POST("financial-periods/{id}/reopen")
+    suspend fun reopenFinancialPeriod(@Path("id") id: Int, @Body req: ReopenPeriodRequest): FinancialPeriodDto
+
+    // Reports
     @GET("reports/financial")
     suspend fun getFinancialReport(): FinancialReportDto
+    @GET("reports/aging")
+    suspend fun getAgingReport(
+        @Query("type") type: String = "customer",
+        @Query("asOf") asOfDate: String? = null
+    ): AgingReportDto
+    @GET("reports/cash-bank")
+    suspend fun getCashBankSummary(
+        @Query("from") fromDate: String? = null,
+        @Query("to") toDate: String? = null
+    ): CashBankSummaryDto
+
     @GET("audit-logs")
     suspend fun getAuditLogs(): List<AuditLogDto>
 

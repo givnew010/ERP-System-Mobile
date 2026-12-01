@@ -124,17 +124,21 @@ async function main() {
     { code: '1104', name: 'المخزون', type: AccountType.ASSET, normal: NormalBalance.DEBIT, parentCode: '1000', systemKey: SystemAccountKey.INVENTORY },
     { code: '1201', name: 'الأصول الثابتة', type: AccountType.ASSET, normal: NormalBalance.DEBIT, parentCode: '1000' },
     { code: '2101', name: 'الموردين (الذمم الدائنة)', type: AccountType.LIABILITY, normal: NormalBalance.CREDIT, parentCode: '2000', systemKey: SystemAccountKey.AP },
+    { code: '2102', name: 'مصاريف مستحقة الدفع', type: AccountType.LIABILITY, normal: NormalBalance.CREDIT, parentCode: '2000', systemKey: SystemAccountKey.ACCRUED_EXPENSES },
     { code: '2201', name: 'القروض', type: AccountType.LIABILITY, normal: NormalBalance.CREDIT, parentCode: '2000' },
     { code: '3101', name: 'المبيعات', type: AccountType.REVENUE, normal: NormalBalance.CREDIT, parentCode: '3000', systemKey: SystemAccountKey.REVENUE },
     { code: '3102', name: 'مردود المبيعات', type: AccountType.REVENUE, normal: NormalBalance.DEBIT, parentCode: '3000', systemKey: SystemAccountKey.SALES_RETURN },
     { code: '3103', name: 'خصومات ممنوحة', type: AccountType.REVENUE, normal: NormalBalance.DEBIT, parentCode: '3000' },
+    { code: '3201', name: 'أرباح فروقات العملة', type: AccountType.REVENUE, normal: NormalBalance.CREDIT, parentCode: '3000', systemKey: SystemAccountKey.FX_GAIN },
     { code: '4101', name: 'المشتريات', type: AccountType.EXPENSE, normal: NormalBalance.DEBIT, parentCode: '4000', systemKey: SystemAccountKey.PURCHASES },
     { code: '4102', name: 'مردود المشتريات', type: AccountType.EXPENSE, normal: NormalBalance.CREDIT, parentCode: '4000', systemKey: SystemAccountKey.PURCHASE_RETURN },
     { code: '4103', name: 'خصومات مكتسبة', type: AccountType.EXPENSE, normal: NormalBalance.CREDIT, parentCode: '4000' },
     { code: '4104', name: 'تكلفة البضاعة المباعة', type: AccountType.EXPENSE, normal: NormalBalance.DEBIT, parentCode: '4000', systemKey: SystemAccountKey.COGS },
     { code: '4105', name: 'فروقات الجرد المخزني', type: AccountType.EXPENSE, normal: NormalBalance.DEBIT, parentCode: '4000', systemKey: SystemAccountKey.ADJUSTMENT },
+    { code: '4201', name: 'خسائر فروقات العملة', type: AccountType.EXPENSE, normal: NormalBalance.DEBIT, parentCode: '4000', systemKey: SystemAccountKey.FX_LOSS },
     { code: '5101', name: 'رأس المال', type: AccountType.EQUITY, normal: NormalBalance.CREDIT, parentCode: '5000' },
-    { code: '5102', name: 'الأرباح والخسائر', type: AccountType.EQUITY, normal: NormalBalance.CREDIT, parentCode: '5000' },
+    { code: '5102', name: 'الأرباح والخسائر', type: AccountType.EQUITY, normal: NormalBalance.CREDIT, parentCode: '5000', systemKey: SystemAccountKey.RETAINED_EARNINGS },
+    { code: '5103', name: 'تسوية الأرصدة الافتتاحية', type: AccountType.EQUITY, normal: NormalBalance.CREDIT, parentCode: '5000', systemKey: SystemAccountKey.OPENING_EQUITY },
     { code: '6101', name: 'ضريبة المخرجات', type: AccountType.LIABILITY, normal: NormalBalance.CREDIT, parentCode: '6000', systemKey: SystemAccountKey.TAX_OUTPUT },
     { code: '6102', name: 'ضريبة المدخلات', type: AccountType.ASSET, normal: NormalBalance.DEBIT, parentCode: '6000', systemKey: SystemAccountKey.TAX_INPUT },
   ];
@@ -162,12 +166,102 @@ async function main() {
     }
   }
 
-  for (const seq of ['sales_invoice', 'purchase_invoice', 'sales_return', 'purchase_return', 'adjustment', 'product', 'customer', 'supplier']) {
+  // Operating Expenses group & leaf accounts
+  const opExpParent = await prisma.account.upsert({
+    where: { code: '4300' },
+    update: {},
+    create: {
+      code: '4300',
+      name: 'المصاريف التشغيلية والعمومية',
+      type: AccountType.EXPENSE,
+      normalBalance: NormalBalance.DEBIT,
+      isSystem: true,
+      isLeaf: false,
+      parentId: parentMap.get('4000'),
+    },
+  });
+  for (const opAcc of [
+    { code: '4301', name: 'رواتب وأجور' },
+    { code: '4302', name: 'إيجار ومرافق' },
+    { code: '4303', name: 'كهرباء واتصالات' },
+    { code: '4304', name: 'تسويق وضيافة' },
+    { code: '4305', name: 'مصاريف عمومية أخرى' },
+  ]) {
+    await prisma.account.upsert({
+      where: { code: opAcc.code },
+      update: {},
+      create: {
+        code: opAcc.code,
+        name: opAcc.name,
+        type: AccountType.EXPENSE,
+        normalBalance: NormalBalance.DEBIT,
+        isSystem: false,
+        isLeaf: true,
+        parentId: opExpParent.id,
+      },
+    });
+  }
+
+  for (const seq of [
+    'sales_invoice',
+    'purchase_invoice',
+    'sales_return',
+    'purchase_return',
+    'adjustment',
+    'product',
+    'customer',
+    'supplier',
+    'journal_entry',
+    'receipt_voucher',
+    'payment_voucher',
+    'expense',
+    'opening_batch',
+  ]) {
+    const startVal = ['journal_entry', 'receipt_voucher', 'payment_voucher', 'expense', 'opening_batch'].includes(seq) ? 0 : 100;
     await prisma.sequence.upsert({
       where: { name: seq },
       update: {},
-      create: { name: seq, currentNo: 100 },
+      create: { name: seq, currentNo: startVal },
     });
+  }
+
+  // Ensure open Fiscal Years & Monthly Financial Periods for 2026 and current year
+  const monthNames = [
+    'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+    'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+  ];
+  const currentYr = new Date().getUTCFullYear();
+  const yearsToSeed = Array.from(new Set([2026, currentYr]));
+  for (const yr of yearsToSeed) {
+    const fy = await prisma.fiscalYear.upsert({
+      where: { code: `FY-${yr}` },
+      update: {},
+      create: {
+        code: `FY-${yr}`,
+        name: `السنة المالية ${yr}`,
+        startDate: new Date(Date.UTC(yr, 0, 1)),
+        endDate: new Date(Date.UTC(yr, 11, 31)),
+        status: 'open',
+        isDefault: yr === currentYr,
+      },
+    });
+    for (let m = 1; m <= 12; m++) {
+      const startDate = new Date(Date.UTC(yr, m - 1, 1));
+      const endDate = new Date(Date.UTC(yr, m, 0));
+      await prisma.financialPeriod.upsert({
+        where: { fiscalYearId_periodNumber: { fiscalYearId: fy.id, periodNumber: m } },
+        update: {},
+        create: {
+          fiscalYearId: fy.id,
+          periodNumber: m,
+          name: `${monthNames[m - 1]} ${yr}`,
+          periodType: 'MONTHLY',
+          startDate,
+          endDate,
+          status: 'open',
+        },
+      });
+    }
   }
 
   const cat1 = await prisma.category.upsert({

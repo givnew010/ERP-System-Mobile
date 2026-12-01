@@ -203,10 +203,16 @@ data class SalesInvoiceDto(
     val customerName: String = "",
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
     val totalAmount: Double = 0.0,
     val discountTotal: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val remainingAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null,
     val items: List<InvoiceItemDto> = emptyList(),
     val branchId: Int? = null
@@ -223,11 +229,15 @@ data class SalesReturnDto(
     val customerName: String = "",
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
     val paymentType: String = "cash",
     val status: String = "draft",
     val totalAmount: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null,
     val items: List<InvoiceItemDto> = emptyList()
 )
@@ -241,12 +251,18 @@ data class PurchaseInvoiceDto(
     val supplierName: String = "",
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
     val paymentType: String = "cash",
     val status: String = "draft",
     val totalAmount: Double = 0.0,
     val discountTotal: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val remainingAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null,
     val items: List<InvoiceItemDto> = emptyList(),
     val branchId: Int? = null
@@ -263,11 +279,15 @@ data class PurchaseReturnDto(
     val supplierName: String = "",
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
     val paymentType: String = "cash",
     val status: String = "draft",
     val totalAmount: Double = 0.0,
     val taxAmount: Double = 0.0,
     val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val financialPeriodId: Int? = null,
     val note: String? = null,
     val items: List<InvoiceItemDto> = emptyList()
 )
@@ -322,34 +342,366 @@ data class AccountDto(
     val normalBalance: String,
     val systemKey: String? = null,
     val parentId: Int? = null,
+    val parentName: String? = null,
     val isSystem: Boolean = false,
     val isLeaf: Boolean = true,
+    val isActive: Boolean = true,
+    val level: Int = 0,
     val debitTotal: Double = 0.0,
     val creditTotal: Double = 0.0,
     val balance: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
+data class AccountSaveRequest(
+    val id: Int = 0,
+    val code: String,
+    val name: String,
+    val type: String,
+    val normalBalance: String,
+    val parentId: Int? = null,
+    val isLeaf: Boolean = true,
+    val isActive: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class AccountLedgerLineDto(
+    val lineId: Int,
+    val journalEntryId: Int,
+    val entryNo: Int,
+    val date: String,
+    val description: String,
+    val sourceType: String,
+    val status: String,
+    val debit: Double,
+    val credit: Double,
+    val runningBalance: Double,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val foreignDebit: Double = 0.0,
+    val foreignCredit: Double = 0.0,
+    val note: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class AccountLedgerDto(
+    val account: AccountDto,
+    val openingBalance: Double,
+    val totalDebit: Double,
+    val totalCredit: Double,
+    val closingBalance: Double,
+    val lines: List<AccountLedgerLineDto>
+)
+
+@JsonClass(generateAdapter = true)
 data class JournalLineDto(
     val id: Int = 0,
     val accountId: Int,
-    val accountCode: String,
-    val accountName: String,
-    val debit: Double,
-    val credit: Double,
+    val accountCode: String = "",
+    val accountName: String = "",
+    val debit: Double = 0.0,
+    val credit: Double = 0.0,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val foreignDebit: Double = 0.0,
+    val foreignCredit: Double = 0.0,
+    val customerId: Int? = null,
+    val supplierId: Int? = null,
     val invoiceNo: Int? = null,
     val note: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class JournalEntryDto(
-    val id: Int,
+    val id: Int = 0,
+    val entryNo: Int = 0,
     val date: String,
     val description: String,
-    val sourceType: String,
-    val sourceId: Int,
-    val status: String,
+    val referenceNo: String? = null,
+    val sourceType: String = "MANUAL",
+    val sourceId: Int = 0,
+    val status: String = "draft",
+    val financialPeriodId: Int? = null,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val createdBy: String? = null,
+    val branchId: Int? = null,
+    val reversalOfId: Int? = null,
+    val reversedById: Int? = null,
+    val postedAt: String? = null,
+    val totalDebit: Double = 0.0,
+    val totalCredit: Double = 0.0,
+    val lines: List<JournalLineDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class JournalEntrySaveRequest(
+    val id: Int = 0,
+    val date: String,
+    val description: String,
+    val referenceNo: String? = null,
+    val currencyId: Int = 1,
+    val exchangeRate: Double = 1.0,
+    val branchId: Int? = null,
     val lines: List<JournalLineDto>
+)
+
+@JsonClass(generateAdapter = true)
+data class ReversalRequest(
+    val date: String? = null,
+    val reason: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class VoucherAllocationDto(
+    val invoiceId: Int,
+    val invoiceNo: Int = 0,
+    val invoiceDate: String = "",
+    val invoiceNetAmount: Double = 0.0,
+    val invoicePaidAmount: Double = 0.0,
+    val invoiceRemainingAmount: Double = 0.0,
+    val allocatedAmount: Double = 0.0,
+    val allocatedBaseAmount: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class ReceiptVoucherDto(
+    val id: Int = 0,
+    val no: Int = 0,
+    val date: String,
+    val customerId: Int,
+    val customerName: String = "",
+    val cashAccountId: Int,
+    val cashAccountName: String = "",
+    val paymentMethod: String = "cash",
+    val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
+    val amount: Double = 0.0,
+    val baseAmount: Double = 0.0,
+    val isAdvance: Boolean = false,
+    val referenceNo: String? = null,
+    val note: String? = null,
+    val status: String = "draft",
+    val branchId: Int? = 1,
+    val financialPeriodId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val allocations: List<VoucherAllocationDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class PaymentVoucherDto(
+    val id: Int = 0,
+    val no: Int = 0,
+    val date: String,
+    val voucherType: String = "SUPPLIER", // SUPPLIER | EXPENSE | OTHER
+    val supplierId: Int? = null,
+    val supplierName: String = "",
+    val payeeName: String? = null,
+    val cashAccountId: Int,
+    val cashAccountName: String = "",
+    val targetAccountId: Int? = null,
+    val targetAccountName: String = "",
+    val expenseId: Int? = null,
+    val paymentMethod: String = "cash",
+    val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
+    val amount: Double = 0.0,
+    val baseAmount: Double = 0.0,
+    val isAdvance: Boolean = false,
+    val referenceNo: String? = null,
+    val note: String? = null,
+    val status: String = "draft",
+    val branchId: Int? = 1,
+    val financialPeriodId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val allocations: List<VoucherAllocationDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ExpenseDto(
+    val id: Int = 0,
+    val no: Int = 0,
+    val date: String,
+    val expenseAccountId: Int,
+    val expenseAccountName: String = "",
+    val categoryName: String = "",
+    val payeeName: String? = null,
+    val paymentMode: String = "PAID", // PAID | UNPAID
+    val cashAccountId: Int? = null,
+    val cashAccountName: String = "",
+    val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
+    val amount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val baseNetAmount: Double = 0.0,
+    val referenceNo: String? = null,
+    val note: String? = null,
+    val status: String = "draft",
+    val branchId: Int? = 1,
+    val financialPeriodId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class OpeningBalanceLineDto(
+    val id: Int = 0,
+    val targetType: String = "ACCOUNT", // ACCOUNT | CUSTOMER | SUPPLIER | CASH_BANK
+    val accountId: Int,
+    val accountCode: String = "",
+    val accountName: String = "",
+    val customerId: Int? = null,
+    val customerName: String? = null,
+    val supplierId: Int? = null,
+    val supplierName: String? = null,
+    val currencyId: Int = 1,
+    val currencyCode: String = "SAR",
+    val exchangeRate: Double = 1.0,
+    val debitForeign: Double = 0.0,
+    val creditForeign: Double = 0.0,
+    val debitBase: Double = 0.0,
+    val creditBase: Double = 0.0,
+    val note: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class OpeningBalanceBatchDto(
+    val id: Int = 0,
+    val no: Int = 0,
+    val effectiveDate: String,
+    val fiscalYearId: Int? = null,
+    val financialPeriodId: Int? = null,
+    val autoOffsetEquity: Boolean = true,
+    val note: String? = null,
+    val status: String = "draft",
+    val journalEntryId: Int? = null,
+    val reversalJournalEntryId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val totalDebitBase: Double = 0.0,
+    val totalCreditBase: Double = 0.0,
+    val lines: List<OpeningBalanceLineDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class FinancialPeriodDto(
+    val id: Int = 0,
+    val fiscalYearId: Int,
+    val periodNumber: Int,
+    val name: String,
+    val periodType: String = "MONTHLY",
+    val startDate: String,
+    val endDate: String,
+    val status: String = "open",
+    val closedAt: String? = null,
+    val closedBy: String? = null,
+    val reopenedAt: String? = null,
+    val reopenedBy: String? = null,
+    val reopenReason: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class FiscalYearDto(
+    val id: Int = 0,
+    val code: String,
+    val name: String,
+    val startDate: String,
+    val endDate: String,
+    val status: String = "open",
+    val isDefault: Boolean = false,
+    val closedAt: String? = null,
+    val closedBy: String? = null,
+    val closingJournalEntryId: Int? = null,
+    val periods: List<FinancialPeriodDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class FiscalYearCreateRequest(
+    val code: String,
+    val name: String,
+    val startDate: String,
+    val endDate: String,
+    val periodType: String = "MONTHLY", // MONTHLY | QUARTERLY | NONE
+    val isDefault: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class PeriodClosePreviewDto(
+    val periodId: Int,
+    val periodName: String,
+    val canClose: Boolean,
+    val isTrialBalanceBalanced: Boolean,
+    val trialBalanceDifference: Double,
+    val unbalancedJournalEntryIds: List<Int> = emptyList(),
+    val pendingDraftSalesCount: Int = 0,
+    val pendingDraftPurchasesCount: Int = 0,
+    val pendingDraftJournalsCount: Int = 0,
+    val pendingDraftReceiptsCount: Int = 0,
+    val pendingDraftPaymentsCount: Int = 0,
+    val pendingDraftExpensesCount: Int = 0,
+    val pendingDraftOpeningCount: Int = 0,
+    val blockingReasons: List<String> = emptyList(),
+    val warnings: List<String> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ReopenPeriodRequest(
+    val reason: String
+)
+
+@JsonClass(generateAdapter = true)
+data class AgingEntityRowDto(
+    val entityId: Int,
+    val entityName: String,
+    val current0To30: Double = 0.0,
+    val days31To60: Double = 0.0,
+    val days61To90: Double = 0.0,
+    val over90Days: Double = 0.0,
+    val totalOutstanding: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class AgingReportDto(
+    val type: String, // customer | supplier
+    val asOfDate: String,
+    val rows: List<AgingEntityRowDto> = emptyList(),
+    val total0To30: Double = 0.0,
+    val total31To60: Double = 0.0,
+    val total61To90: Double = 0.0,
+    val totalOver90: Double = 0.0,
+    val grandTotal: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class CashBankAccountSummaryDto(
+    val accountId: Int,
+    val accountCode: String,
+    val accountName: String,
+    val inflowTotal: Double = 0.0,
+    val outflowTotal: Double = 0.0,
+    val netBalance: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class CashBankSummaryDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val accounts: List<CashBankAccountSummaryDto> = emptyList(),
+    val totalInflow: Double = 0.0,
+    val totalOutflow: Double = 0.0,
+    val totalNetBalance: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -403,5 +755,10 @@ data class NextNumbersDto(
     val salesReturn: Int = 101,
     val purchaseInvoice: Int = 101,
     val purchaseReturn: Int = 101,
-    val adjustment: Int = 101
+    val adjustment: Int = 101,
+    val journalEntry: Int = 1,
+    val receiptVoucher: Int = 1,
+    val paymentVoucher: Int = 1,
+    val expense: Int = 1,
+    val openingBatch: Int = 1
 )

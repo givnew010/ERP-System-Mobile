@@ -155,13 +155,245 @@ object PrintHelper {
         """.trimIndent()
     }
 
-    fun buildReportHtml(title: String, headers: List<String>, rows: List<List<String>>): String {
-        val th = headers.joinToString("") { "<th>${escapeHtml(it)}</th>" }
-        val tr = rows.joinToString("\n") { row ->
-            "<tr>" + row.joinToString("") { "<td>${escapeHtml(it)}</td>" } + "</tr>"
+    fun buildVoucherHtml(
+        title: String,
+        voucherNo: Int,
+        date: String,
+        partyLabel: String,
+        partyName: String,
+        cashAccountName: String,
+        paymentMethod: String,
+        currencyCode: String,
+        exchangeRate: Double,
+        amount: Double,
+        baseAmount: Double,
+        status: String,
+        referenceNo: String?,
+        note: String?,
+        allocations: List<VoucherAllocationDto> = emptyList()
+    ): String {
+        val payAr = when (paymentMethod) {
+            "cash" -> "نقداً"
+            "transfer" -> "تحويل بنكي"
+            "check" -> "شيك"
+            else -> escapeHtml(paymentMethod)
+        }
+        val statusAr = when (status) {
+            "posted" -> "مرحّل"
+            "reversed" -> "معكوس"
+            else -> "مسودة"
         }
         val safeCompany = escapeHtml(companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" })
         val safeTitle = escapeHtml(title)
+        val safeDate = escapeHtml(date)
+        val safePartyLabel = escapeHtml(partyLabel)
+        val safePartyName = escapeHtml(partyName)
+        val safeCash = escapeHtml(cashAccountName)
+        val safeCurr = escapeHtml(currencyCode)
+        val safeRef = referenceNo?.takeIf { it.isNotBlank() }?.let { escapeHtml(it) }
+        val safeNote = note?.takeIf { it.isNotBlank() }?.let { escapeHtml(it) }
+
+        val allocHtml = if (allocations.isEmpty()) "" else {
+            val rows = allocations.mapIndexed { i, a ->
+                """
+                <tr>
+                  <td>${i + 1}</td>
+                  <td>#${a.invoiceNo}</td>
+                  <td>${escapeHtml(a.invoiceDate)}</td>
+                  <td>${fmt(a.invoiceNetAmount)}</td>
+                  <td>${fmt(a.allocatedAmount)} $safeCurr</td>
+                </tr>
+                """.trimIndent()
+            }.joinToString("\n")
+            """
+            <h3 style="margin-top:20px;color:#0F3D3E;">التوزيع على الفواتير</h3>
+            <table>
+              <thead><tr><th>#</th><th>رقم الفاتورة</th><th>التاريخ</th><th>صافي الفاتورة</th><th>المبلغ المخصص</th></tr></thead>
+              <tbody>$rows</tbody>
+            </table>
+            """.trimIndent()
+        }
+
+        return """
+        <!DOCTYPE html>
+        <html dir="rtl" lang="ar">
+        <head>
+        <meta charset="UTF-8">
+        <style>
+          body { font-family: sans-serif; padding: 24px; color: #0f172a; }
+          .header { display: flex; justify-content: space-between; border-bottom: 3px solid #0F3D3E; padding-bottom: 12px; margin-bottom: 20px; }
+          .brand { color: #0F3D3E; font-size: 22px; font-weight: bold; }
+          .meta { font-size: 13px; line-height: 1.9; }
+          table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+          th { background: #0F3D3E; color: white; padding: 8px; text-align: right; }
+          td { border-bottom: 1px solid #cbd5e1; padding: 8px; }
+          .amount-box { margin-top: 20px; border: 2px solid #0F3D3E; border-radius: 8px; padding: 14px; background: #f8fafc; }
+          .amount-box div { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 14px; }
+          .main-amt { font-weight: bold; font-size: 17px; color: #0F3D3E; }
+        </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="brand">$safeCompany</div>
+              <div>$safeTitle</div>
+            </div>
+            <div class="meta">
+              <div>رقم السند: <b>#$voucherNo</b></div>
+              <div>التاريخ: <b>$safeDate</b></div>
+              <div>الحالة: <b>$statusAr</b></div>
+            </div>
+          </div>
+          <div class="meta">
+            <div>$safePartyLabel: <b>$safePartyName</b></div>
+            <div>الحساب النقدي/البنكي: <b>$safeCash</b></div>
+            <div>طريقة الدفع: <b>$payAr</b></div>
+            ${if (safeRef != null) "<div>المرجع: <b>$safeRef</b></div>" else ""}
+            ${if (safeNote != null) "<div>البيان: $safeNote</div>" else ""}
+          </div>
+          $allocHtml
+          <div class="amount-box">
+            <div class="main-amt"><span>المبلغ:</span><span>${fmt(amount)} $safeCurr</span></div>
+            <div><span>سعر الصرف:</span><span>${fmt(exchangeRate)}</span></div>
+            <div><span>المقابل بالعملة الأساسية:</span><span>${fmt(baseAmount)} ر.س</span></div>
+          </div>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
+    fun buildExpenseHtml(exp: ExpenseDto): String {
+        val statusAr = when (exp.status) {
+            "posted" -> "مرحّل"
+            "reversed" -> "معكوس"
+            else -> "مسودة"
+        }
+        val modeAr = if (exp.paymentMode == "UNPAID") "آجل (مصروفات مستحقة)" else "مدفوع مباشرة"
+        val safeCompany = escapeHtml(companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" })
+        val safeAcc = escapeHtml(exp.expenseAccountName)
+        val safeCash = escapeHtml(exp.cashAccountName.ifBlank { "-" })
+        val safePayee = escapeHtml(exp.payeeName ?: "-")
+        val safeCurr = escapeHtml(exp.currencyCode)
+        val safeNote = exp.note?.takeIf { it.isNotBlank() }?.let { escapeHtml(it) }
+        return """
+        <!DOCTYPE html>
+        <html dir="rtl" lang="ar">
+        <head>
+        <meta charset="UTF-8">
+        <style>
+          body { font-family: sans-serif; padding: 24px; color: #0f172a; }
+          .header { display: flex; justify-content: space-between; border-bottom: 3px solid #0F3D3E; padding-bottom: 12px; margin-bottom: 20px; }
+          .brand { color: #0F3D3E; font-size: 22px; font-weight: bold; }
+          .meta { font-size: 13px; line-height: 1.9; }
+          .totals { margin-top: 20px; width: 320px; margin-right: auto; border: 1px solid #cbd5e1; padding: 12px; border-radius: 8px; }
+          .totals div { display: flex; justify-content: space-between; margin-bottom: 6px; }
+          .net { font-weight: bold; font-size: 16px; color: #0F3D3E; border-top: 1px solid #cbd5e1; padding-top: 6px; }
+        </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="brand">$safeCompany</div>
+              <div>سند مصروف</div>
+            </div>
+            <div class="meta">
+              <div>رقم المصروف: <b>#${exp.no}</b></div>
+              <div>التاريخ: <b>${escapeHtml(exp.date)}</b></div>
+              <div>الحالة: <b>$statusAr</b></div>
+            </div>
+          </div>
+          <div class="meta">
+            <div>حساب المصروف: <b>$safeAcc</b></div>
+            <div>طريقة الإثبات: <b>$modeAr</b></div>
+            <div>حساب الصندوق/البنك: <b>$safeCash</b></div>
+            <div>المستفيد: <b>$safePayee</b></div>
+            ${if (safeNote != null) "<div>البيان: $safeNote</div>" else ""}
+          </div>
+          <div class="totals">
+            <div><span>المبلغ قبل الضريبة:</span><span>${fmt(exp.amount)} $safeCurr</span></div>
+            <div><span>الضريبة:</span><span>${fmt(exp.taxAmount)} $safeCurr</span></div>
+            <div class="net"><span>الإجمالي:</span><span>${fmt(exp.netAmount)} $safeCurr</span></div>
+            <div><span>المقابل بالأساسية (صرف ${fmt(exp.exchangeRate)}):</span><span>${fmt(exp.baseNetAmount)} ر.س</span></div>
+          </div>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
+    fun buildJournalEntryHtml(je: JournalEntryDto): String {
+        val statusAr = when (je.status) {
+            "posted" -> "مرحّل"
+            "reversed" -> "معكوس"
+            else -> "مسودة"
+        }
+        val safeCompany = escapeHtml(companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" })
+        val rows = je.lines.mapIndexed { idx, l ->
+            """
+            <tr>
+              <td>${idx + 1}</td>
+              <td>${escapeHtml(l.accountCode)} - ${escapeHtml(l.accountName)}</td>
+              <td>${fmt(l.debit)}</td>
+              <td>${fmt(l.credit)}</td>
+              <td>${escapeHtml(l.note ?: "")}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+        return """
+        <!DOCTYPE html>
+        <html dir="rtl" lang="ar">
+        <head>
+        <meta charset="UTF-8">
+        <style>
+          body { font-family: sans-serif; padding: 24px; color: #0f172a; }
+          .header { display: flex; justify-content: space-between; border-bottom: 3px solid #0F3D3E; padding-bottom: 12px; margin-bottom: 20px; }
+          .brand { color: #0F3D3E; font-size: 22px; font-weight: bold; }
+          .meta { font-size: 13px; line-height: 1.8; }
+          table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px; }
+          th { background: #0F3D3E; color: white; padding: 8px; text-align: right; }
+          td { border-bottom: 1px solid #cbd5e1; padding: 8px; }
+          tfoot td { font-weight: bold; background: #f1f5f9; }
+        </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div class="brand">$safeCompany</div>
+              <div>قيد يومية محاسبي</div>
+            </div>
+            <div class="meta">
+              <div>رقم القيد: <b>#${if (je.entryNo > 0) je.entryNo else je.id}</b></div>
+              <div>التاريخ: <b>${escapeHtml(je.date)}</b></div>
+              <div>المصدر: <b>${escapeHtml(je.sourceType)}</b> • <b>$statusAr</b></div>
+            </div>
+          </div>
+          <div class="meta">
+            <div>البيان: <b>${escapeHtml(je.description)}</b></div>
+            ${if (!je.referenceNo.isNullOrBlank()) "<div>المرجع: <b>${escapeHtml(je.referenceNo)}</b></div>" else ""}
+          </div>
+          <table>
+            <thead><tr><th>#</th><th>الحساب</th><th>مدين</th><th>دائن</th><th>ملاحظة</th></tr></thead>
+            <tbody>$rows</tbody>
+            <tfoot><tr><td colspan="2">الإجمالي</td><td>${fmt(je.totalDebit)}</td><td>${fmt(je.totalCredit)}</td><td></td></tr></tfoot>
+          </table>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
+    fun buildAccountLedgerHtml(ledger: AccountLedgerDto): String {
+        val safeCompany = escapeHtml(companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" })
+        val rows = ledger.lines.joinToString("\n") { l ->
+            """
+            <tr>
+              <td>#${l.entryNo}</td>
+              <td>${escapeHtml(l.date)}</td>
+              <td>${escapeHtml(l.description)}</td>
+              <td>${fmt(l.debit)}</td>
+              <td>${fmt(l.credit)}</td>
+              <td><b>${fmt(l.runningBalance)}</b></td>
+            </tr>
+            """.trimIndent()
+        }
         return """
         <!DOCTYPE html>
         <html dir="rtl" lang="ar">
@@ -170,16 +402,67 @@ object PrintHelper {
         <style>
           body { font-family: sans-serif; padding: 24px; color: #0f172a; }
           h2 { color: #0F3D3E; border-bottom: 2px solid #C98A2B; padding-bottom: 8px; }
-          table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px; }
+          .summary { display: flex; gap: 16px; margin-bottom: 12px; font-size: 13px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12.5px; }
+          th { background: #0F3D3E; color: white; padding: 8px; text-align: right; }
+          td { border-bottom: 1px solid #e2e8f0; padding: 7px; }
+        </style>
+        </head>
+        <body>
+          <h2>$safeCompany - كشف حساب: ${escapeHtml(ledger.account.code)} ${escapeHtml(ledger.account.name)}</h2>
+          <div class="summary">
+            <div>الرصيد الافتتاحي للفترة: <b>${fmt(ledger.openingBalance)}</b></div>
+            <div>إجمالي مدين: <b>${fmt(ledger.totalDebit)}</b></div>
+            <div>إجمالي دائن: <b>${fmt(ledger.totalCredit)}</b></div>
+            <div>الرصيد الختامي: <b>${fmt(ledger.closingBalance)}</b></div>
+          </div>
+          <table>
+            <thead><tr><th>القيد</th><th>التاريخ</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد الجاري</th></tr></thead>
+            <tbody>$rows</tbody>
+          </table>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
+    fun buildReportHtml(
+        title: String,
+        headers: List<String>,
+        rows: List<List<String>>,
+        summaryPairs: List<Pair<String, String>> = emptyList()
+    ): String {
+        val th = headers.joinToString("") { "<th>${escapeHtml(it)}</th>" }
+        val tr = rows.joinToString("\n") { row ->
+            "<tr>" + row.joinToString("") { "<td>${escapeHtml(it)}</td>" } + "</tr>"
+        }
+        val safeCompany = escapeHtml(companyProfile.companyName.ifBlank { "نظام البسيط المحاسبي والمخزني" })
+        val safeTitle = escapeHtml(title)
+        val summaryHtml = if (summaryPairs.isEmpty()) "" else {
+            "<div class=\"summary\">" + summaryPairs.joinToString("") { (k, v) ->
+                "<div><span>${escapeHtml(k)}: </span><b>${escapeHtml(v)}</b></div>"
+            } + "</div>"
+        }
+        return """
+        <!DOCTYPE html>
+        <html dir="rtl" lang="ar">
+        <head>
+        <meta charset="UTF-8">
+        <style>
+          body { font-family: sans-serif; padding: 24px; color: #0f172a; }
+          h2 { color: #0F3D3E; border-bottom: 2px solid #C98A2B; padding-bottom: 8px; }
+          .summary { display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 12px; font-size: 13px; background: #f8fafc; padding: 10px; border-radius: 8px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
           th { background: #0F3D3E; color: white; padding: 8px; text-align: right; }
           td { border-bottom: 1px solid #e2e8f0; padding: 8px; }
         </style>
         </head>
         <body>
           <h2>$safeCompany - $safeTitle</h2>
+          $summaryHtml
           <table><thead><tr>$th</tr></thead><tbody>$tr</tbody></table>
         </body>
         </html>
         """.trimIndent()
     }
 }
+

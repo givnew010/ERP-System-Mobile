@@ -1,0 +1,669 @@
+﻿PHASE 2 — ACCOUNTING & FINANCIAL CORRECTIONS
+
+ERP-System-Mobile | Google AI Studio Build Apps
+
+You are working inside the EXISTING ERP-System-Mobile project in Google AI Studio Build Apps.
+
+Your task is to IMPLEMENT PHASE 2 — ACCOUNTING & FINANCIAL CORRECTIONS — directly in the existing project.
+
+This is a real implementation task, not a planning-only task.
+
+You must inspect the existing source code, understand the current accounting engine and database, modify the actual project files, connect all new features to the existing architecture, and run the available tests and build checks.
+
+Do not create a new application or replace the existing project.
+
+---
+
+1. PHASE 2 SCOPE
+
+According to the project's implementation roadmap, Phase 2 includes:
+
+1. Customer receipt vouchers.
+2. Supplier and expense payment vouchers.
+3. Manual journal entries.
+4. Journal entry balancing and accounting integrity.
+5. Chart of accounts management.
+6. Opening balances and accounting adjustments.
+7. Multi-currency accounting.
+8. Cost and expense accounting.
+9. Financial periods and closing procedures.
+10. Automated accounting tests and transaction integrity.
+
+Implement these features in the existing ERP system.
+
+IMPORTANT SCOPE BOUNDARIES:
+
+- Phase 1 covers security and data protection. Preserve its completed functionality.
+- Phase 2 covers accounting and financial operations.
+- Inventory warehouse transfers, barcode scanning, expiry management, and inventory valuation improvements belong to Phase 3.
+- Advanced reporting and tax configuration improvements belong to Phase 4.
+- External backend contract completion belongs to Phase 5.
+- Do not prematurely implement the other phases unless a minimal change is technically necessary for Phase 2.
+
+Do not duplicate functionality that already exists and works correctly.
+
+2. PROJECT CONTEXT
+
+The project may contain:
+
+- Kotlin Android application.
+- Jetpack Compose and Material 3.
+- MVVM architecture.
+- Repository pattern.
+- ViewModel, StateFlow, and Coroutines.
+- Room / SQLite local database.
+- Local Mode with an embedded Kotlin HTTP server.
+- External Mode with Node.js, TypeScript, Express, Prisma, and PostgreSQL.
+- Retrofit and OkHttp.
+- An existing accounting engine and financial transaction logic.
+
+These are contextual hints, not guaranteed facts.
+
+You MUST inspect the actual source code and confirm the implementation before making changes.
+
+Identify the actual equivalents of:
+
+- AccountingEngine.
+- JournalEntry and JournalEntryLine.
+- ChartOfAccounts.
+- Account balances.
+- Customer and supplier accounts.
+- Sales and purchase invoices.
+- Receipts and payments.
+- Currency and exchange rate models.
+- Financial periods.
+- Accounting repositories and DAOs.
+- LocalAccountingApiServer.
+- External backend accounting routes and Prisma models.
+
+Do not assume that these exact names exist.
+
+3. ABSOLUTE RULES — MUST FOLLOW
+
+1. Modify the EXISTING project directly.
+2. Do not create a replacement ERP application.
+3. Do not rewrite the entire accounting engine.
+4. Preserve existing architecture and naming conventions wherever possible.
+5. Preserve all existing users, transactions, accounts, invoices, and database records.
+6. Never reset, recreate, or delete the production database.
+7. Never delete existing accounting features simply because they are incomplete.
+8. Reuse existing business logic and accounting services.
+9. Avoid duplicating accounting calculations in the UI.
+10. Keep accounting rules in a reliable business/domain layer.
+11. Do not introduce hardcoded account IDs or currency IDs without verifying their meaning.
+12. Do not use floating-point arithmetic ("Float" or "Double") for financial calculations when precise decimal arithmetic is required.
+13. Use the project's appropriate decimal representation, such as "BigDecimal" or a reliable fixed-precision representation.
+14. Do not silently change existing financial balances.
+15. Do not automatically post incomplete or unbalanced journal entries.
+16. Do not allow editing or deleting posted financial transactions without a controlled reversal or correction procedure.
+17. Never report a transaction as successful before the database transaction has committed successfully.
+18. Do not fabricate APIs, database tables, test results, or completed functionality.
+19. Do not use fake data as a substitute for actual accounting operations.
+20. Do not claim that tests passed unless they were actually executed.
+
+If a change may cause data loss, incorrect balances, or accounting inconsistencies, stop that specific change and implement a safer alternative.
+
+---
+
+4. SEQUENTIAL EXECUTION PROTOCOL
+
+Execute the subphases in the exact order specified below.
+
+For EVERY subphase:
+
+A. Inspect the existing implementation.
+
+B. Identify existing files, models, tables, APIs, and business rules.
+
+C. Determine what already works and what is missing.
+
+D. Explain the proposed changes briefly.
+
+E. Implement the actual code changes.
+
+F. Add or update database migrations when necessary.
+
+G. Connect the implementation to the existing UI, ViewModels, repositories, and accounting engine.
+
+H. Run relevant tests and build checks.
+
+I. Fix errors caused by the implementation.
+
+J. Record modified files and verification results.
+
+K. Proceed to the next subphase only after the current one has been verified as far as the environment allows.
+
+Do not stop after the initial audit.
+
+Continue through all safely implementable subphases.
+
+If a subphase is blocked:
+
+- Document the exact reason.
+- Do not create an insecure or financially incorrect workaround.
+- Continue with independent subphases only when they do not depend on the blocked functionality.
+- Mark the blocked task clearly in the final report.
+
+Maintain an implementation checklist and update it as work progresses.
+
+---
+
+5. SUBPHASE 0 — ACCOUNTING SYSTEM AUDIT
+
+Before changing anything, inspect the existing accounting implementation.
+
+Inspect:
+
+1. Chart of accounts.
+2. Account types and classifications.
+3. Journal entries and journal lines.
+4. Existing automatic posting from sales invoices.
+5. Existing automatic posting from purchase invoices.
+6. Sales returns and purchase returns.
+7. Customer balances.
+8. Supplier balances.
+9. Cash and bank accounts.
+10. Existing receipts and payments.
+11. Existing expenses and cost records.
+12. Opening balances.
+13. Currency and exchange-rate implementation.
+14. Financial periods.
+15. Existing closing procedures.
+16. Accounting reports and trial balance.
+17. Database transactions and foreign-key relationships.
+18. Local Mode accounting implementation.
+19. External Mode accounting implementation.
+20. Existing tests.
+
+Determine:
+
+- Which accounting features are complete.
+- Which features are partially implemented.
+- Which features are missing.
+- Whether accounting entries are automatically generated.
+- Whether journal entries are balanced.
+- Whether posted transactions can be modified.
+- Whether financial calculations use precise decimal arithmetic.
+- Whether Local Mode and External Mode follow equivalent accounting rules.
+
+IMPORTANT:
+
+Do not assume that a missing UI screen means the underlying accounting functionality is missing.
+
+Do not implement duplicate accounting logic.
+
+After completing the audit, immediately proceed to Subphase 1.
+
+---
+
+6. SUBPHASE 1 — CHART OF ACCOUNTS
+
+Inspect the existing chart of accounts and implement the missing functionality.
+
+Requirements:
+
+1. Display the chart of accounts in a clear hierarchical structure.
+2. Support creating accounts.
+3. Support editing eligible accounts.
+4. Support account activation and deactivation where appropriate.
+5. Display account code, name, type, parent account, and status.
+6. Prevent duplicate account codes.
+7. Validate account hierarchy.
+8. Prevent an account from being its own parent.
+9. Prevent circular parent-child relationships.
+10. Prevent deleting accounts that have financial transactions.
+11. Protect system accounts required by the accounting engine.
+12. Prevent posting directly to accounts that are configured as non-posting parent accounts.
+13. Preserve historical account references in existing transactions.
+
+Account classifications must follow the existing accounting model.
+
+At minimum, verify proper handling of:
+
+- Assets.
+- Liabilities.
+- Equity.
+- Revenue.
+- Expenses.
+
+Do not invent a new chart-of-accounts structure if one already exists.
+
+UI requirements
+
+Connect the functionality to the existing navigation and design system.
+
+Provide:
+
+- Account list.
+- Hierarchical account view.
+- Account details.
+- Create/edit form.
+- Validation messages.
+- Empty, loading, and error states.
+
+Verification
+
+Test:
+
+- Creating a valid account.
+- Duplicate account code rejection.
+- Invalid parent rejection.
+- Circular hierarchy rejection.
+- Preventing deletion of accounts used in transactions.
+- Preserving existing account relationships.
+
+---
+
+7. SUBPHASE 2 — CUSTOMER RECEIPT VOUCHERS
+
+Implement a complete customer receipt voucher workflow.
+
+The feature must allow the user to record money received from customers.
+
+Required fields, adapted to the existing project model:
+
+- Voucher number.
+- Voucher date.
+- Customer.
+- Receiving cash or bank account.
+- Currency.
+- Received amount.
+- Exchange rate when applicable.
+- Payment method.
+- Reference number when applicable.
+- Notes.
+- Related sales invoices.
+- User who created the voucher.
+- Voucher status.
+
+Support:
+
+1. Receiving a payment against a specific sales invoice.
+2. Receiving a partial payment.
+3. Receiving full settlement.
+4. Receiving an advance payment when supported by the existing accounting design.
+5. Applying a receipt to multiple eligible invoices when supported.
+6. Viewing the remaining customer balance.
+7. Viewing the outstanding invoice balance.
+8. Viewing the customer's receipt history.
+
+Automatic accounting posting
+
+A successfully posted receipt must generate the correct accounting effect.
+
+For a normal customer receipt:
+
+- Debit: Cash or Bank account.
+- Credit: Customer Receivable account.
+
+Use the actual configured accounts and existing accounting engine.
+
+Do not hardcode account identifiers.
+
+The posting must update:
+
+- Journal entries.
+- Customer balance.
+- Cash or bank balance.
+- Invoice paid amount.
+- Invoice outstanding balance.
+- Audit history.
+
+All related database updates must be atomic.
+
+If any required step fails, the entire transaction must roll back.
+
+Voucher workflow
+
+Implement the appropriate existing statuses or a compatible workflow, such as:
+
+- Draft.
+- Posted.
+- Cancelled or reversed.
+
+A posted voucher must not be silently deleted or modified.
+
+If correction is required, use a controlled reversal process.
+
+Verification
+
+Test:
+
+- Full payment.
+- Partial payment.
+- Payment against multiple invoices if supported.
+- Overpayment handling.
+- Invalid customer.
+- Invalid cash/bank account.
+- Duplicate voucher number.
+- Failed posting rollback.
+- Correct customer balance.
+- Correct journal balance.
+
+---
+
+8. SUBPHASE 3 — SUPPLIER AND EXPENSE PAYMENT VOUCHERS
+
+Implement a complete payment voucher workflow.
+
+Support payments for:
+
+1. Supplier invoices.
+2. Operating expenses.
+3. Other legitimate payment transactions supported by the existing accounting model.
+
+Required fields:
+
+- Voucher number.
+- Voucher date.
+- Payee or supplier.
+- Payment source account.
+- Currency.
+- Amount.
+- Exchange rate where applicable.
+- Payment method.
+- Reference number.
+- Related purchase invoice or expense category.
+- Notes.
+- User.
+- Status.
+
+Support:
+
+- Full supplier payment.
+- Partial supplier payment.
+- Multiple invoice settlement when supported.
+- Expense payments.
+- Viewing outstanding supplier balances.
+- Viewing payment history.
+
+Automatic accounting posting
+
+For a normal supplier payment:
+
+- Debit: Supplier Payable account.
+- Credit: Cash or Bank account.
+
+For an expense payment:
+
+- Debit: Appropriate Expense account.
+- Credit: Cash or Bank account.
+
+Use the actual configured accounts and accounting engine.
+
+Do not post supplier payments as expenses when the transaction is settling an existing supplier liability.
+
+Do not count the same expense twice.
+
+Update all relevant balances and documents atomically.
+
+Posted payment vouchers must be corrected through a controlled reversal procedure.
+
+Verification
+
+Test:
+
+- Full supplier payment.
+- Partial supplier payment.
+- Expense payment.
+- Invalid account rejection.
+- Overpayment handling.
+- Duplicate voucher number.
+- Rollback after posting failure.
+- Correct supplier balance.
+- Correct cash/bank balance.
+- Correct journal balance.
+
+---
+
+9. SUBPHASE 4 — MANUAL JOURNAL ENTRIES
+
+Implement manual journal entries integrated with the existing accounting engine.
+
+Required fields:
+
+- Journal number.
+- Journal date.
+- Description.
+- Reference number.
+- Financial period.
+- Journal lines.
+- Account.
+- Debit.
+- Credit.
+- Line description.
+- Currency and exchange rate where applicable.
+- Created by.
+- Status.
+
+Support:
+
+1. Creating a draft journal entry.
+2. Editing draft entries.
+3. Adding multiple journal lines.
+4. Removing draft lines.
+5. Validating the entry.
+6. Posting a balanced entry.
+7. Viewing posted journal entries.
+8. Viewing journal details.
+9. Reversing posted entries through a controlled process.
+
+Mandatory balancing rules
+
+Before posting:
+
+- Total debit must equal total credit.
+- At least two valid journal lines must exist.
+- Each line must have a valid account.
+- Each line must have a valid amount.
+- Debit and credit must not both be positive on the same line.
+- Negative amounts must be rejected unless explicitly supported by the existing accounting model.
+- Zero-value lines must be handled according to the accounting rules.
+- Non-posting parent accounts must not receive direct postings.
+- The journal date must belong to an open financial period.
+
+Use precise decimal arithmetic and a consistent currency precision policy.
+
+Do not rely only on UI validation.
+
+The accounting engine and server must validate journal balance before posting.
+
+Journal posting
+
+Posting must atomically:
+
+1. Validate the journal.
+2. Verify the financial period.
+3. Verify the account references.
+4. Create or finalize the journal entry.
+5. Update account balances or derived balances according to the existing accounting architecture.
+6. Update audit history.
+
+Do not update balances twice if they are already derived from journal lines.
+
+Verification
+
+Test:
+
+- Balanced journal.
+- Unbalanced journal rejection.
+- Single-line journal rejection.
+- Invalid account rejection.
+- Closed-period rejection.
+- Draft editing.
+- Posted journal protection.
+- Reversal.
+- Debit/credit equality.
+
+---
+
+10. SUBPHASE 5 — OPENING BALANCES AND ACCOUNTING ADJUSTMENTS
+
+Inspect the existing opening-balance and adjustment implementation.
+
+Implement missing functionality without duplicating existing records.
+
+Requirements:
+
+1. Support entering opening balances for eligible accounts.
+2. Support customer opening balances.
+3. Support supplier opening balances.
+4. Support cash and bank opening balances.
+5. Support opening balances in foreign currencies when the existing currency model supports them.
+6. Link opening balances to an identifiable opening journal entry.
+7. Record the effective date.
+8. Prevent duplicate opening entries for the same account and opening period unless an explicit adjustment process exists.
+9. Validate debit and credit equality.
+10. Preserve references to the source data.
+
+Accounting adjustments must be recorded as traceable journal entries.
+
+Do not directly overwrite historical account balances.
+
+Do not change existing opening balances without a verified migration and reconciliation plan.
+
+Verification
+
+Test:
+
+- Balanced opening entries.
+- Customer opening balances.
+- Supplier opening balances.
+- Cash and bank opening balances.
+- Duplicate opening balance prevention.
+- Opening balance reconciliation with the trial balance.
+
+---
+
+11. SUBPHASE 6 — MULTI-CURRENCY ACCOUNTING
+
+Inspect the current currency implementation.
+
+Implement a consistent multi-currency accounting workflow.
+
+Requirements:
+
+1. Support the existing base currency.
+2. Support additional currencies where configured.
+3. Store the transaction currency.
+4. Store the exchange rate used at transaction time.
+5. Store the original foreign-currency amount.
+6. Store the equivalent base-currency amount.
+7. Preserve the historical exchange rate on posted documents.
+8. Do not recalculate historical posted documents using today's exchange rate.
+9. Validate exchange-rate values.
+10. Define currency precision and rounding rules.
+11. Display original and base-currency values clearly.
+
+For foreign-currency receipts and payments:
+
+- Record the actual transaction currency.
+- Convert to the base currency using the transaction's stored exchange rate.
+- Generate balanced accounting entries.
+- Preserve the original amount and exchange rate.
+
+Where appropriate and supported by the existing accounting design, implement realized exchange gains and losses.
+
+Do not invent exchange gain/loss accounts.
+
+Inspect the chart of accounts and use configured accounts only.
+
+If foreign-currency customer or supplier balances require revaluation, distinguish that feature from ordinary transaction conversion. Do not silently introduce revaluation without a clear accounting policy.
+
+Verification
+
+Test:
+
+- Base-currency transaction.
+- Foreign-currency transaction.
+- Exchange-rate validation.
+- Currency precision.
+- Rounding.
+- Historical exchange-rate preservation.
+- Balanced journal entries.
+- Partial foreign-currency settlement if supported.
+
+---
+
+12. SUBPHASE 7 — COST AND EXPENSE ACCOUNTING
+
+Inspect existing expense, cost, and accounting classification logic.
+
+Implement missing financial cost functionality within Phase 2.
+
+Requirements:
+
+1. Support recording operating expenses.
+2. Link each expense to an appropriate expense account.
+3. Support expense categories if they exist in the project.
+4. Support payment from cash or bank.
+5. Support unpaid expenses only if the existing accounting model supports liabilities.
+6. Preserve expense date and accounting period.
+7. Preserve transaction currency and exchange rate.
+8. Link expenses to their journal entries.
+9. Prevent duplicate expense posting.
+10. Provide traceability between the expense document and its accounting effect.
+
+Do not implement inventory costing methods such as FIFO or weighted average in this phase. Those belong to Phase 3.
+
+Do not duplicate expense accounting that already works.
+
+Verification
+
+Test:
+
+- Cash expense.
+- Bank expense.
+- Unpaid expense if supported.
+- Invalid expense account.
+- Duplicate posting prevention.
+- Correct expense account balance.
+- Correct journal entry.
+
+---
+
+13. SUBPHASE 8 — FINANCIAL PERIOD MANAGEMENT
+
+Implement financial period management using the existing database and accounting architecture.
+
+Support:
+
+1. Creating a financial year.
+2. Defining the start date.
+3. Defining the end date.
+4. Creating or managing financial periods if the existing model supports monthly or quarterly periods.
+5. Opening a period.
+6. Closing a period.
+7. Viewing period status.
+8. Preventing transactions in closed periods.
+9. Preventing modification of posted transactions belonging to closed periods.
+10. Protecting historical accounting records.
+
+Every accounting operation that creates a journal entry must validate the target financial period.
+
+This validation must happen in the business layer and on the server where applicable.
+
+Do not rely only on disabling UI controls.
+
+Period closing
+
+Before closing a period, verify:
+
+- No unbalanced journal entries exist.
+- Required posting operations are complete.
+- The trial balance is balanced.
+- Outstanding draft entries are identified.
+- The user receives a clear summary of pending items.
+
+Do not silently discard draft transactions.
+
+Closing must be controlled and auditable.
+
+If reopening a period is allowed, restrict it to authorized users and record the reason and user in the audit history.
+
+Verification
+
+Test:
+
+- Valid open period.
+- Closed period

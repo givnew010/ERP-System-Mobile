@@ -21,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -47,6 +48,8 @@ class LocalAccountingApiServer(
 
     private val dao: AccountingDao get() = dbProvider().dao()
     private val engine: AccountingEngine get() = AccountingEngine(dbProvider())
+    private val phase2: AccountingPhase2Engine get() = AccountingPhase2Engine(engine)
+    private val voucherEngine: AccountingVoucherExpenseEngine get() = AccountingVoucherExpenseEngine(engine)
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
 
     private val fallbackEphemeralSecret: ByteArray by lazy {
@@ -199,9 +202,11 @@ class LocalAccountingApiServer(
             val headerStr = headerBytes.toString("UTF-8")
             val lines = headerStr.split("\r\n")
             val requestLine = lines.firstOrNull().orEmpty().split(" ")
+            var rawQuery = ""
             if (requestLine.size >= 2) {
                 method = requestLine[0].uppercase(Locale.US)
                 path = requestLine[1].substringBefore("?")
+                rawQuery = requestLine[1].substringAfter("?", "")
             }
 
             var contentLength = 0
@@ -243,7 +248,7 @@ class LocalAccountingApiServer(
                         ?.substring(7)
                         ?.trim()
                         ?.takeIf { it.isNotBlank() }
-                    route(method, path, body, bearerToken)
+                    route(method, path, parseQueryParams(rawQuery), body, bearerToken)
                 }
             }
             status = code
@@ -394,9 +399,24 @@ class LocalAccountingApiServer(
     private suspend fun resolveWarehouseBranchId(warehouseId: Int): Int? =
         dao.getWarehouses().firstOrNull { it.id == warehouseId }?.branchId
 
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isBlank()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for (pair in rawQuery.split("&")) {
+            val eqIdx = pair.indexOf('=')
+            val k = if (eqIdx >= 0) pair.substring(0, eqIdx) else pair
+            val v = if (eqIdx >= 0) pair.substring(eqIdx + 1) else ""
+            val dk = runCatching { URLDecoder.decode(k, "UTF-8") }.getOrDefault(k).trim()
+            val dv = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v).trim()
+            if (dk.isNotBlank()) result[dk] = dv
+        }
+        return result
+    }
+
     private suspend fun route(
         method: String,
         rawPath: String,
+        queryParams: Map<String, String>,
         body: String,
         bearerToken: String?
     ): Pair<Int, String> {
@@ -450,7 +470,7 @@ class LocalAccountingApiServer(
             val auth = authenticate(bearerToken)
             currentActor = auth.entity.username
 
-            when {
+            val response = when {
                 method == "POST" && path == "/auth/logout" -> {
                     val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
                     dao.insertRevokedToken(
@@ -465,877 +485,19 @@ class LocalAccountingApiServer(
                     engine.audit("Auth", "AUTH_LOGOUT", "تسجيل خروج وإبطال التوكن", auth.entity.username)
                     200 to toJson(ApiStatusResponse(true, "تم تسجيل الخروج بنجاح"))
                 }
-
-                method == "GET" && path == "/auth/me" -> {
-                    200 to toJson(auth.dto)
-                }
-
+                method == "GET" && path == "/auth/me" -> 200 to toJson(auth.dto)
                 method == "GET" && path == "/dashboard/summary" -> {
                     auth.requireView(AppSection.DASHBOARD)
                     200 to toJson(engine.getDashboardSummary())
                 }
-
-                method == "GET" && path == "/sequences/next" -> {
-                    200 to toJson(engine.getNextNumbers())
-                }
-
-                // Branches
-                method == "GET" && path == "/branches" -> {
-                    auth.requireAnyView(
-                        AppSection.SETTINGS_BRANCHES,
-                        AppSection.SETTINGS_WAREHOUSES,
-                        AppSection.SETTINGS_GENERAL,
-                        AppSection.SETTINGS_USERS
-                    )
-                    val list = dao.getBranches()
-                        .filter { auth.canAccessAllBranches || it.id == auth.entity.branchId }
-                        .map { BranchDto(it.id, it.no, it.name, it.address, it.phone, it.managerName) }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/branches" -> {
-                    auth.requireAction(AppSection.SETTINGS_BRANCHES, PermissionAction.ADD)
-                    val dto = fromJson<BranchDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم الفرع مطلوب")
-                    val no = engine.nextSeq("branch")
-                    val id = dao.insertBranch(
-                        BranchEntity(
-                            no = no,
-                            name = dto.name.trim(),
-                            address = dto.address?.trim(),
-                            phone = dto.phone?.trim(),
-                            managerName = dto.managerName?.trim()
-                        )
-                    ).toInt()
-                    engine.audit("Branch", "CREATE", "إضافة فرع ${dto.name.trim()}", auth.entity.username)
-                    201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim()))
-                }
-                method == "PUT" && path.startsWith("/branches/") -> {
-                    auth.requireAction(AppSection.SETTINGS_BRANCHES, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<BranchDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم الفرع مطلوب")
-                    val existing = dao.getBranches().firstOrNull { it.id == id }
-                        ?: throw HttpNotFoundException("الفرع غير موجود")
-                    dao.updateBranch(
-                        BranchEntity(
-                            id = id,
-                            no = existing.no,
-                            name = dto.name.trim(),
-                            address = dto.address?.trim(),
-                            phone = dto.phone?.trim(),
-                            managerName = dto.managerName?.trim()
-                        )
-                    )
-                    engine.audit("Branch", "UPDATE", "تحديث فرع ${dto.name.trim()}", auth.entity.username)
-                    200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim()))
-                }
-                method == "DELETE" && path.startsWith("/branches/") -> {
-                    auth.requireAction(AppSection.SETTINGS_BRANCHES, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    dao.getBranches().firstOrNull { it.id == id } ?: throw HttpNotFoundException("الفرع غير موجود")
-                    dao.deleteBranch(id)
-                    engine.audit("Branch", "DELETE", "حذف فرع #$id", auth.entity.username)
-                    200 to toJson(ApiStatusResponse(true, "تم الحذف"))
-                }
-
-                // Warehouses
-                method == "GET" && path == "/warehouses" -> {
-                    auth.requireAnyView(
-                        AppSection.SETTINGS_WAREHOUSES,
-                        AppSection.SALES_INVOICE,
-                        AppSection.PURCHASE_INVOICE,
-                        AppSection.PRODUCTS,
-                        AppSection.INVENTORY_COUNT,
-                        AppSection.SETTINGS_GENERAL
-                    )
-                    val branches = dao.getBranches().associateBy { it.id }
-                    val list = dao.getWarehouses()
-                        .filter { auth.filterBranchMatch(it.branchId) }
-                        .map { WarehouseDto(it.id, it.no, it.name, it.address, it.phone, it.branchId, branches[it.branchId]?.name) }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/warehouses" -> {
-                    auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.ADD)
-                    val dto = fromJson<WarehouseDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم المستودع مطلوب")
-                    val effectiveBranchId = if (auth.canAccessAllBranches) dto.branchId else auth.entity.branchId
-                    auth.requireBranchMatch(effectiveBranchId)
-                    val no = engine.nextSeq("warehouse")
-                    val id = dao.insertWarehouse(
-                        WarehouseEntity(
-                            no = no,
-                            name = dto.name.trim(),
-                            address = dto.address?.trim(),
-                            phone = dto.phone?.trim(),
-                            branchId = effectiveBranchId
-                        )
-                    ).toInt()
-                    engine.audit("Warehouse", "CREATE", "إضافة مستودع ${dto.name.trim()}", auth.entity.username)
-                    201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), branchId = effectiveBranchId))
-                }
-                method == "PUT" && path.startsWith("/warehouses/") -> {
-                    auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<WarehouseDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم المستودع مطلوب")
-                    val existing = dao.getWarehouses().firstOrNull { it.id == id }
-                        ?: throw HttpNotFoundException("المستودع غير موجود")
-                    auth.requireBranchMatch(existing.branchId)
-                    val effectiveBranchId = if (auth.canAccessAllBranches) (dto.branchId ?: existing.branchId) else existing.branchId
-                    dao.updateWarehouse(
-                        WarehouseEntity(
-                            id = id,
-                            no = existing.no,
-                            name = dto.name.trim(),
-                            address = dto.address?.trim(),
-                            phone = dto.phone?.trim(),
-                            branchId = effectiveBranchId
-                        )
-                    )
-                    engine.audit("Warehouse", "UPDATE", "تحديث مستودع ${dto.name.trim()}", auth.entity.username)
-                    200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), branchId = effectiveBranchId))
-                }
-                method == "DELETE" && path.startsWith("/warehouses/") -> {
-                    auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val existing = dao.getWarehouses().firstOrNull { it.id == id }
-                        ?: throw HttpNotFoundException("المستودع غير موجود")
-                    auth.requireBranchMatch(existing.branchId)
-                    dao.deleteWarehouse(id)
-                    engine.audit("Warehouse", "DELETE", "حذف مستودع #$id", auth.entity.username)
-                    200 to toJson(ApiStatusResponse(true, "تم الحذف"))
-                }
-
-                // Categories
-                method == "GET" && path == "/categories" -> {
-                    auth.requireAnyView(AppSection.CATEGORIES, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS)
-                    200 to listToJson(dao.getCategories().map { CategoryDto(it.id, it.no, it.name, it.description, it.parentId) })
-                }
-                method == "POST" && path == "/categories" -> {
-                    auth.requireAction(AppSection.CATEGORIES, PermissionAction.ADD)
-                    val dto = fromJson<CategoryDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم التصنيف مطلوب")
-                    val no = engine.nextSeq("category")
-                    val id = dao.insertCategory(CategoryEntity(no = no, name = dto.name.trim(), description = dto.description?.trim(), parentId = dto.parentId)).toInt()
-                    engine.audit("Category", "CREATE", "إضافة تصنيف ${dto.name.trim()}", auth.entity.username)
-                    201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim()))
-                }
-                method == "PUT" && path.startsWith("/categories/") -> {
-                    auth.requireAction(AppSection.CATEGORIES, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<CategoryDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم التصنيف مطلوب")
-                    val existing = dao.getCategories().firstOrNull { it.id == id }
-                        ?: throw HttpNotFoundException("التصنيف غير موجود")
-                    dao.updateCategory(CategoryEntity(id = id, no = existing.no, name = dto.name.trim(), description = dto.description?.trim(), parentId = dto.parentId))
-                    200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim()))
-                }
-                method == "DELETE" && path.startsWith("/categories/") -> {
-                    auth.requireAction(AppSection.CATEGORIES, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    if (dao.countProductsByCategory(id) > 0) {
-                        400 to toJson(ApiStatusResponse(false, "لا يمكن حذف تصنيف مرتبط بمنتجات"))
-                    } else {
-                        dao.deleteCategory(id)
-                        200 to toJson(ApiStatusResponse(true, "تم حذف التصنيف"))
-                    }
-                }
-
-                // Units
-                method == "GET" && path == "/units" -> {
-                    auth.requireAnyView(AppSection.UNITS, AppSection.PRODUCTS)
-                    200 to listToJson(dao.getUnits().map { UnitDto(it.id, it.no, it.name, it.description) })
-                }
-                method == "POST" && path == "/units" -> {
-                    auth.requireAction(AppSection.UNITS, PermissionAction.ADD)
-                    val dto = fromJson<UnitDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم الوحدة مطلوب")
-                    val no = engine.nextSeq("unit")
-                    val id = dao.insertUnit(UnitEntity(no = no, name = dto.name.trim(), description = dto.description?.trim())).toInt()
-                    201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim()))
-                }
-                method == "PUT" && path.startsWith("/units/") -> {
-                    auth.requireAction(AppSection.UNITS, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<UnitDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم الوحدة مطلوب")
-                    val existing = dao.getUnits().firstOrNull { it.id == id }
-                        ?: throw HttpNotFoundException("الوحدة غير موجودة")
-                    dao.updateUnit(UnitEntity(id = id, no = existing.no, name = dto.name.trim(), description = dto.description?.trim()))
-                    200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim()))
-                }
-                method == "DELETE" && path.startsWith("/units/") -> {
-                    auth.requireAction(AppSection.UNITS, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    if (dao.countProductUnitsByUnit(id) > 0) {
-                        400 to toJson(ApiStatusResponse(false, "لا يمكن حذف وحدة مستخدمة في المنتجات"))
-                    } else {
-                        dao.deleteUnit(id)
-                        200 to toJson(ApiStatusResponse(true, "تم حذف الوحدة"))
-                    }
-                }
-
-                // Currencies
-                method == "GET" && path == "/currencies" -> {
-                    auth.requireAnyView(
-                        AppSection.SETTINGS_CURRENCIES,
-                        AppSection.SALES_INVOICE,
-                        AppSection.PURCHASE_INVOICE,
-                        AppSection.SALES_RETURN,
-                        AppSection.PURCHASE_RETURN,
-                        AppSection.SETTINGS_GENERAL
-                    )
-                    200 to listToJson(dao.getCurrencies().map { CurrencyDto(it.id, it.no, it.code, it.name, it.symbol, it.decimalPlaces, it.exchangeRate, it.isDefault) })
-                }
-                method == "POST" && path == "/currencies" -> {
-                    auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.ADD)
-                    val dto = fromJson<CurrencyDto>(body)
-                    if (dto.name.isBlank() || dto.code.isBlank() || dto.exchangeRate <= 0.0) {
-                        throw HttpValidationException("بيانات العملة وسعر الصرف غير صالحة")
-                    }
-                    val no = engine.nextSeq("currency")
-                    val id = dao.insertCurrency(
-                        CurrencyEntity(
-                            no = no,
-                            code = dto.code.trim().uppercase(Locale.US),
-                            name = dto.name.trim(),
-                            symbol = dto.symbol.trim(),
-                            decimalPlaces = dto.decimalPlaces.coerceIn(0, 4),
-                            exchangeRate = dto.exchangeRate,
-                            isDefault = dto.isDefault
-                        )
-                    ).toInt()
-                    201 to toJson(dto.copy(id = id, no = no))
-                }
-                method == "PUT" && path.startsWith("/currencies/") -> {
-                    auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<CurrencyDto>(body)
-                    if (dto.name.isBlank() || dto.code.isBlank() || dto.exchangeRate <= 0.0) {
-                        throw HttpValidationException("بيانات العملة وسعر الصرف غير صالحة")
-                    }
-                    val existing = dao.getCurrencies().firstOrNull { it.id == id }
-                        ?: throw HttpNotFoundException("العملة غير موجودة")
-                    dao.updateCurrency(
-                        CurrencyEntity(
-                            id = id,
-                            no = existing.no,
-                            code = dto.code.trim().uppercase(Locale.US),
-                            name = dto.name.trim(),
-                            symbol = dto.symbol.trim(),
-                            decimalPlaces = dto.decimalPlaces.coerceIn(0, 4),
-                            exchangeRate = dto.exchangeRate,
-                            isDefault = dto.isDefault
-                        )
-                    )
-                    200 to toJson(dto.copy(id = id, no = existing.no))
-                }
-                method == "DELETE" && path.startsWith("/currencies/") -> {
-                    auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    dao.deleteCurrency(id)
-                    200 to toJson(ApiStatusResponse(true, "تم حذف العملة"))
-                }
-
-                // Users
-                method == "GET" && path == "/users" -> {
-                    auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.VIEW)
-                    200 to listToJson(dao.getUsers().map { it.toDto() })
-                }
-                method == "POST" && path == "/users" -> {
-                    auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.ADD)
-                    val req = fromJson<UserCreateRequest>(body)
-                    val username = req.username.trim()
-                    if (username.length < 3 || req.name.isBlank() || req.email.isBlank()) {
-                        throw HttpValidationException("اسم المستخدم والاسم الكامل والبريد مطلوبة")
-                    }
-                    if (dao.getUserByUsername(username) != null) {
-                        throw HttpValidationException("اسم المستخدم مسجل مسبقاً")
-                    }
-                    val strengthError = PasswordHasher.validateNewPassword(req.password)
-                    if (strengthError != null) throw HttpValidationException(strengthError)
-
-                    val hashedPassword = PasswordHasher.hashPassword(req.password)
-                    val no = engine.nextSeq("user")
-                    val permJson = engine.encodePermissions(req.permissions)
-                    val decoded = engine.decodePermissions(permJson)
-                    val id = dao.insertUser(
-                        UserEntity(
-                            no = no,
-                            username = username,
-                            name = req.name.trim(),
-                            email = req.email.trim(),
-                            password = hashedPassword,
-                            roleName = req.role.trim(),
-                            isActive = req.isActive,
-                            branchId = req.branchId,
-                            permissionsJson = permJson,
-                            tokenVersion = 1
-                        )
-                    ).toInt()
-                    engine.audit("User", "CREATE", "إضافة المستخدم ${req.name.trim()}", auth.entity.username)
-                    engine.audit("User", "PERMISSION_CHANGE", "تعيين صلاحيات المستخدم $username", auth.entity.username)
-                    201 to toJson(UserDto(id, no, username, req.name.trim(), req.email.trim(), req.role.trim(), req.isActive, req.branchId, decoded))
-                }
-                method == "PUT" && path.startsWith("/users/") -> {
-                    auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val req = fromJson<UserCreateRequest>(body)
-                    val existing = dao.getUserById(id) ?: throw HttpNotFoundException("المستخدم غير موجود")
-                    val username = req.username.trim()
-                    if (username.length < 3 || req.name.isBlank() || req.email.isBlank()) {
-                        throw HttpValidationException("بيانات المستخدم غير مكتملة")
-                    }
-                    val conflict = dao.getUserByUsername(username)
-                    if (conflict != null && conflict.id != id) {
-                        throw HttpValidationException("اسم المستخدم مستخدم لحساب آخر")
-                    }
-
-                    val passwordChanged = req.password.isNotBlank()
-                    val newPasswordHash = if (passwordChanged) {
-                        val strengthError = PasswordHasher.validateNewPassword(req.password)
-                        if (strengthError != null) throw HttpValidationException(strengthError)
-                        PasswordHasher.hashPassword(req.password)
-                    } else {
-                        existing.password
-                    }
-
-                    val permJson = if (req.permissions.isEmpty()) existing.permissionsJson else engine.encodePermissions(req.permissions)
-                    val decoded = engine.decodePermissions(permJson)
-                    val permissionsChanged = req.permissions.isNotEmpty() && permJson != existing.permissionsJson
-                    val effectiveActive = if (id == 1) true else req.isActive
-                    val deactivated = existing.isActive && !effectiveActive
-                    val bumpVersion = passwordChanged || deactivated || (permissionsChanged && id != auth.entity.id)
-
-                    val updated = existing.copy(
-                        username = username,
-                        name = req.name.trim(),
-                        email = req.email.trim(),
-                        password = newPasswordHash,
-                        roleName = req.role.trim(),
-                        isActive = effectiveActive,
-                        branchId = req.branchId ?: existing.branchId,
-                        permissionsJson = permJson,
-                        tokenVersion = if (bumpVersion) existing.tokenVersion + 1 else existing.tokenVersion
-                    )
-                    dao.updateUser(updated)
-                    engine.audit("User", "UPDATE", "تحديث بيانات المستخدم $username", auth.entity.username)
-                    if (passwordChanged) {
-                        engine.audit("User", "PASSWORD_CHANGE", "تغيير كلمة مرور المستخدم $username", auth.entity.username)
-                    }
-                    if (permissionsChanged) {
-                        engine.audit("User", "PERMISSION_CHANGE", "تعديل صلاحيات المستخدم $username", auth.entity.username)
-                    }
-                    if (deactivated) {
-                        engine.audit("User", "ACCOUNT_DEACTIVATED", "تعطيل حساب المستخدم $username", auth.entity.username)
-                    }
-                    200 to toJson(updated.copy(permissionsJson = permJson).toDto().copy(permissions = decoded))
-                }
-                method == "DELETE" && path.startsWith("/users/") -> {
-                    auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    if (id == 1 || id == auth.entity.id) {
-                        400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مدير النظام الرئيسي أو الحساب النشط حالياً"))
-                    } else {
-                        dao.deleteUser(id)
-                        engine.audit("User", "DELETE", "حذف المستخدم #$id", auth.entity.username)
-                        200 to toJson(ApiStatusResponse(true, "تم حذف المستخدم"))
-                    }
-                }
-
-                // Customers
-                method == "GET" && path == "/customers" -> {
-                    auth.requireAnyView(
-                        AppSection.CUSTOMERS,
-                        AppSection.SALES_INVOICE,
-                        AppSection.SALES_RETURN,
-                        AppSection.REPORTS_CUSTOMERS,
-                        AppSection.REPORTS_SALES
-                    )
-                    200 to listToJson(dao.getCustomers().map {
-                        CustomerDto(it.id, it.no, it.name, it.email, it.phone, it.address, it.taxNumber, it.commercialReg, it.customerType, it.isActive, it.openingBalance, it.balanceType, it.currentBalance)
-                    })
-                }
-                method == "POST" && path == "/customers" -> {
-                    auth.requireAction(AppSection.CUSTOMERS, PermissionAction.ADD)
-                    val dto = fromJson<CustomerDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم العميل مطلوب")
-                    val no = engine.nextSeq("customer")
-                    val id = dao.insertCustomer(
-                        CustomerEntity(
-                            no = no,
-                            name = dto.name.trim(),
-                            email = dto.email?.trim(),
-                            phone = dto.phone?.trim(),
-                            address = dto.address?.trim(),
-                            taxNumber = dto.taxNumber?.trim(),
-                            commercialReg = dto.commercialReg?.trim(),
-                            customerType = dto.customerType?.trim(),
-                            isActive = dto.isActive,
-                            openingBalance = dto.openingBalance,
-                            balanceType = if (dto.balanceType == "credit") "credit" else "debit",
-                            currentBalance = dto.openingBalance
-                        )
-                    ).toInt()
-                    engine.audit("Customer", "CREATE", "إضافة عميل ${dto.name.trim()}", auth.entity.username)
-                    201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), currentBalance = dto.openingBalance))
-                }
-                method == "POST" && path == "/customers/import" -> {
-                    auth.requireAction(AppSection.CUSTOMERS, PermissionAction.ADD)
-                    val req = fromJson<ImportCustomersRequest>(body)
-                    if (req.rows.isEmpty()) throw HttpValidationException("قائمة الاستيراد فارغة")
-                    var count = 0
-                    for (c in req.rows) {
-                        if (c.name.isBlank()) continue
-                        val no = engine.nextSeq("customer")
-                        dao.insertCustomer(CustomerEntity(no = no, name = c.name.trim(), phone = c.phone?.trim(), address = c.address?.trim(), openingBalance = c.openingBalance, balanceType = c.balanceType, currentBalance = c.openingBalance, isActive = true))
-                        count++
-                    }
-                    engine.audit("Customer", "IMPORT", "استيراد $count عملاء", auth.entity.username)
-                    201 to toJson(ImportResponse(count, "تم استيراد $count عميل بنجاح"))
-                }
-                method == "PUT" && path.startsWith("/customers/") -> {
-                    auth.requireAction(AppSection.CUSTOMERS, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<CustomerDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم العميل مطلوب")
-                    val existing = dao.getCustomerById(id) ?: throw HttpNotFoundException("العميل غير موجود")
-                    dao.updateCustomer(
-                        CustomerEntity(
-                            id = id,
-                            no = existing.no,
-                            name = dto.name.trim(),
-                            email = dto.email?.trim(),
-                            phone = dto.phone?.trim(),
-                            address = dto.address?.trim(),
-                            taxNumber = dto.taxNumber?.trim(),
-                            commercialReg = dto.commercialReg?.trim(),
-                            customerType = dto.customerType?.trim(),
-                            isActive = dto.isActive,
-                            openingBalance = dto.openingBalance,
-                            balanceType = if (dto.balanceType == "credit") "credit" else "debit",
-                            currentBalance = existing.currentBalance
-                        )
-                    )
-                    200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))
-                }
-                method == "DELETE" && path.startsWith("/customers/") -> {
-                    auth.requireAction(AppSection.CUSTOMERS, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    if (dao.countSalesByCustomer(id) > 0) {
-                        400 to toJson(ApiStatusResponse(false, "لا يمكن حذف عميل مرتبط بفواتير مبيعات"))
-                    } else {
-                        dao.deleteCustomer(id)
-                        200 to toJson(ApiStatusResponse(true, "تم حذف العميل"))
-                    }
-                }
-                method == "GET" && path.endsWith("/statement") && path.startsWith("/customers/") -> {
-                    auth.requireAnyView(AppSection.CUSTOMERS, AppSection.REPORTS_CUSTOMERS)
-                    val id = parsePositiveId(path.removePrefix("/customers/").removeSuffix("/statement"))
-                    val lines = dao.getJournalLinesByCustomer(id).map {
-                        JournalLineDto(it.id, it.accountId, it.accountCode, it.accountName, it.debit, it.credit, it.invoiceNo, it.note)
-                    }
-                    200 to listToJson(lines)
-                }
-
-                // Suppliers
-                method == "GET" && path == "/suppliers" -> {
-                    auth.requireAnyView(
-                        AppSection.SUPPLIERS,
-                        AppSection.PURCHASE_INVOICE,
-                        AppSection.PURCHASE_RETURN,
-                        AppSection.REPORTS_SUPPLIERS
-                    )
-                    200 to listToJson(dao.getSuppliers().map {
-                        SupplierDto(it.id, it.no, it.name, it.email, it.phone, it.address, it.commercialReg, it.supplierType, it.isActive, it.openingBalance, it.balanceType, it.currentBalance)
-                    })
-                }
-                method == "POST" && path == "/suppliers" -> {
-                    auth.requireAction(AppSection.SUPPLIERS, PermissionAction.ADD)
-                    val dto = fromJson<SupplierDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم المورد مطلوب")
-                    val no = engine.nextSeq("supplier")
-                    val id = dao.insertSupplier(
-                        SupplierEntity(
-                            no = no,
-                            name = dto.name.trim(),
-                            email = dto.email?.trim(),
-                            phone = dto.phone?.trim(),
-                            address = dto.address?.trim(),
-                            commercialReg = dto.commercialReg?.trim(),
-                            supplierType = dto.supplierType?.trim(),
-                            isActive = dto.isActive,
-                            openingBalance = dto.openingBalance,
-                            balanceType = if (dto.balanceType == "debit") "debit" else "credit",
-                            currentBalance = dto.openingBalance
-                        )
-                    ).toInt()
-                    engine.audit("Supplier", "CREATE", "إضافة مورد ${dto.name.trim()}", auth.entity.username)
-                    201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), currentBalance = dto.openingBalance))
-                }
-                method == "POST" && path == "/suppliers/import" -> {
-                    auth.requireAction(AppSection.SUPPLIERS, PermissionAction.ADD)
-                    val req = fromJson<ImportSuppliersRequest>(body)
-                    if (req.rows.isEmpty()) throw HttpValidationException("قائمة الاستيراد فارغة")
-                    var count = 0
-                    for (s in req.rows) {
-                        if (s.name.isBlank()) continue
-                        val no = engine.nextSeq("supplier")
-                        dao.insertSupplier(SupplierEntity(no = no, name = s.name.trim(), phone = s.phone?.trim(), address = s.address?.trim(), openingBalance = s.openingBalance, balanceType = s.balanceType, currentBalance = s.openingBalance, isActive = true))
-                        count++
-                    }
-                    engine.audit("Supplier", "IMPORT", "استيراد $count موردين", auth.entity.username)
-                    201 to toJson(ImportResponse(count, "تم استيراد $count مورد بنجاح"))
-                }
-                method == "PUT" && path.startsWith("/suppliers/") -> {
-                    auth.requireAction(AppSection.SUPPLIERS, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<SupplierDto>(body)
-                    if (dto.name.isBlank()) throw HttpValidationException("اسم المورد مطلوب")
-                    val existing = dao.getSupplierById(id) ?: throw HttpNotFoundException("المورد غير موجود")
-                    dao.updateSupplier(
-                        SupplierEntity(
-                            id = id,
-                            no = existing.no,
-                            name = dto.name.trim(),
-                            email = dto.email?.trim(),
-                            phone = dto.phone?.trim(),
-                            address = dto.address?.trim(),
-                            commercialReg = dto.commercialReg?.trim(),
-                            supplierType = dto.supplierType?.trim(),
-                            isActive = dto.isActive,
-                            openingBalance = dto.openingBalance,
-                            balanceType = if (dto.balanceType == "debit") "debit" else "credit",
-                            currentBalance = existing.currentBalance
-                        )
-                    )
-                    200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))
-                }
-                method == "DELETE" && path.startsWith("/suppliers/") -> {
-                    auth.requireAction(AppSection.SUPPLIERS, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    if (dao.countPurchasesBySupplier(id) > 0) {
-                        400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مورد مرتبط بفواتير مشتريات"))
-                    } else {
-                        dao.deleteSupplier(id)
-                        200 to toJson(ApiStatusResponse(true, "تم حذف المورد"))
-                    }
-                }
-                method == "GET" && path.endsWith("/statement") && path.startsWith("/suppliers/") -> {
-                    auth.requireAnyView(AppSection.SUPPLIERS, AppSection.REPORTS_SUPPLIERS)
-                    val id = parsePositiveId(path.removePrefix("/suppliers/").removeSuffix("/statement"))
-                    val lines = dao.getJournalLinesBySupplier(id).map {
-                        JournalLineDto(it.id, it.accountId, it.accountCode, it.accountName, it.debit, it.credit, it.invoiceNo, it.note)
-                    }
-                    200 to listToJson(lines)
-                }
-
-                // Products
-                method == "GET" && path == "/products" -> {
-                    auth.requireAnyView(
-                        AppSection.PRODUCTS,
-                        AppSection.SALES_INVOICE,
-                        AppSection.SALES_RETURN,
-                        AppSection.PURCHASE_INVOICE,
-                        AppSection.PURCHASE_RETURN,
-                        AppSection.INVENTORY_COUNT,
-                        AppSection.REPORTS_PRODUCTS
-                    )
-                    val list = engine.getProductsDto().filter {
-                        auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId))
-                    }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/products" -> {
-                    auth.requireAction(AppSection.PRODUCTS, PermissionAction.ADD)
-                    val dto = fromJson<ProductDto>(body)
-                    validateProductDto(dto)
-                    auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-                    201 to toJson(engine.saveProduct(dto.copy(id = 0, name = dto.name.trim())))
-                }
-                method == "POST" && path == "/products/import" -> {
-                    auth.requireAction(AppSection.PRODUCTS, PermissionAction.ADD)
-                    val req = fromJson<ImportProductsRequest>(body)
-                    if (req.rows.isEmpty()) throw HttpValidationException("قائمة المنتجات للاستيراد فارغة")
-                    var count = 0
-                    for (p in req.rows) {
-                        if (p.name.isBlank()) continue
-                        auth.requireBranchMatch(resolveWarehouseBranchId(p.warehouseId))
-                        engine.saveProduct(p.copy(id = 0, name = p.name.trim()))
-                        count++
-                    }
-                    201 to toJson(ImportResponse(count, "تم استيراد $count منتج بنجاح"))
-                }
-                method == "PUT" && path.startsWith("/products/") -> {
-                    auth.requireAction(AppSection.PRODUCTS, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val dto = fromJson<ProductDto>(body)
-                    validateProductDto(dto)
-                    auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-                    200 to toJson(engine.saveProduct(dto.copy(id = id, name = dto.name.trim())))
-                }
-                method == "DELETE" && path.startsWith("/products/") -> {
-                    auth.requireAction(AppSection.PRODUCTS, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    if (dao.countMovementsByProduct(id) > 0) {
-                        400 to toJson(ApiStatusResponse(false, "لا يمكن حذف منتج له حركات مخزنية"))
-                    } else {
-                        dao.getStocksByProduct(id).forEach { dao.deleteProductUnitsByStock(it.id) }
-                        dao.deleteProductStockByProduct(id)
-                        dao.deleteProduct(id)
-                        200 to toJson(ApiStatusResponse(true, "تم حذف المنتج"))
-                    }
-                }
-
-                // Sales Invoices
-                method == "GET" && path == "/sales-invoices" -> {
-                    auth.requireAnyView(AppSection.SALES_INVOICE, AppSection.SALES_RETURN, AppSection.REPORTS_SALES)
-                    val list = dao.getSalesInvoices()
-                        .filter { auth.filterBranchMatch(it.branchId) }
-                        .map { engine.getSalesInvoiceDto(it.id) }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/sales-invoices" -> {
-                    auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.ADD)
-                    val dto = fromJson<SalesInvoiceDto>(body)
-                    validateInvoicePayload(dto.paymentType, dto.items)
-                    val whBranch = resolveWarehouseBranchId(dto.warehouseId)
-                    auth.requireBranchMatch(whBranch)
-                    val effectiveBranch = if (auth.canAccessAllBranches) whBranch else auth.entity.branchId
-                    201 to toJson(engine.saveSalesInvoice(dto.copy(id = 0, branchId = effectiveBranch)))
-                }
-                method == "PUT" && path.startsWith("/sales-invoices/") -> {
-                    auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val existing = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
-                    auth.requireBranchMatch(existing.branchId)
-                    val dto = fromJson<SalesInvoiceDto>(body)
-                    validateInvoicePayload(dto.paymentType, dto.items)
-                    val whBranch = resolveWarehouseBranchId(dto.warehouseId)
-                    auth.requireBranchMatch(whBranch)
-                    200 to toJson(engine.saveSalesInvoice(dto.copy(id = id, branchId = existing.branchId ?: whBranch)))
-                }
-                method == "POST" && path.startsWith("/sales-invoices/") && path.endsWith("/post") -> {
-                    auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.POST)
-                    val id = parsePositiveId(path.removePrefix("/sales-invoices/").removeSuffix("/post"))
-                    val existing = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
-                    auth.requireBranchMatch(existing.branchId)
-                    200 to toJson(engine.postSalesInvoice(id))
-                }
-                method == "DELETE" && path.startsWith("/sales-invoices/") -> {
-                    auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val inv = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
-                    auth.requireBranchMatch(inv.branchId)
-                    if (inv.status == "posted") {
-                        400 to toJson(ApiStatusResponse(false, "لا يمكن حذف فاتورة مرحلة"))
-                    } else {
-                        dao.deleteSalesInvoiceItems(id)
-                        dao.deleteSalesInvoice(id)
-                        200 to toJson(ApiStatusResponse(true, "تم حذف الفاتورة"))
-                    }
-                }
-
-                // Sales Returns
-                method == "GET" && path == "/sales-returns" -> {
-                    auth.requireAnyView(AppSection.SALES_RETURN, AppSection.REPORTS_SALES)
-                    val list = dao.getSalesReturns()
-                        .filter { auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId)) }
-                        .map { engine.getSalesReturnDto(it.id) }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/sales-returns" -> {
-                    auth.requireAction(AppSection.SALES_RETURN, PermissionAction.ADD)
-                    val dto = fromJson<SalesReturnDto>(body)
-                    validateInvoicePayload(dto.paymentType, dto.items)
-                    auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-                    201 to toJson(engine.saveSalesReturn(dto.copy(id = 0)))
-                }
-                method == "POST" && path.startsWith("/sales-returns/") && path.endsWith("/post") -> {
-                    auth.requireAction(AppSection.SALES_RETURN, PermissionAction.POST)
-                    val id = parsePositiveId(path.removePrefix("/sales-returns/").removeSuffix("/post"))
-                    val sr = dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
-                    auth.requireBranchMatch(resolveWarehouseBranchId(sr.warehouseId))
-                    200 to toJson(engine.postSalesReturn(id))
-                }
-                method == "DELETE" && path.startsWith("/sales-returns/") -> {
-                    auth.requireAction(AppSection.SALES_RETURN, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val sr = dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
-                    auth.requireBranchMatch(resolveWarehouseBranchId(sr.warehouseId))
-                    if (sr.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مردود مرحل"))
-                    else {
-                        dao.deleteSalesReturnItems(id)
-                        dao.deleteSalesReturn(id)
-                        200 to toJson(ApiStatusResponse(true, "تم الحذف"))
-                    }
-                }
-
-                // Purchase Invoices
-                method == "GET" && path == "/purchase-invoices" -> {
-                    auth.requireAnyView(AppSection.PURCHASE_INVOICE, AppSection.PURCHASE_RETURN)
-                    val list = dao.getPurchaseInvoices()
-                        .filter { auth.filterBranchMatch(it.branchId) }
-                        .map { engine.getPurchaseInvoiceDto(it.id) }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/purchase-invoices" -> {
-                    auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.ADD)
-                    val dto = fromJson<PurchaseInvoiceDto>(body)
-                    validateInvoicePayload(dto.paymentType, dto.items)
-                    val whBranch = resolveWarehouseBranchId(dto.warehouseId)
-                    auth.requireBranchMatch(whBranch)
-                    val effectiveBranch = if (auth.canAccessAllBranches) whBranch else auth.entity.branchId
-                    201 to toJson(engine.savePurchaseInvoice(dto.copy(id = 0, branchId = effectiveBranch)))
-                }
-                method == "PUT" && path.startsWith("/purchase-invoices/") -> {
-                    auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.EDIT)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val existing = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
-                    auth.requireBranchMatch(existing.branchId)
-                    val dto = fromJson<PurchaseInvoiceDto>(body)
-                    validateInvoicePayload(dto.paymentType, dto.items)
-                    val whBranch = resolveWarehouseBranchId(dto.warehouseId)
-                    auth.requireBranchMatch(whBranch)
-                    200 to toJson(engine.savePurchaseInvoice(dto.copy(id = id, branchId = existing.branchId ?: whBranch)))
-                }
-                method == "POST" && path.startsWith("/purchase-invoices/") && path.endsWith("/post") -> {
-                    auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.POST)
-                    val id = parsePositiveId(path.removePrefix("/purchase-invoices/").removeSuffix("/post"))
-                    val existing = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
-                    auth.requireBranchMatch(existing.branchId)
-                    200 to toJson(engine.postPurchaseInvoice(id))
-                }
-                method == "DELETE" && path.startsWith("/purchase-invoices/") -> {
-                    auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val inv = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
-                    auth.requireBranchMatch(inv.branchId)
-                    if (inv.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف فاتورة مرحلة"))
-                    else {
-                        dao.deletePurchaseInvoiceItems(id)
-                        dao.deletePurchaseInvoice(id)
-                        200 to toJson(ApiStatusResponse(true, "تم الحذف"))
-                    }
-                }
-
-                // Purchase Returns
-                method == "GET" && path == "/purchase-returns" -> {
-                    auth.requireView(AppSection.PURCHASE_RETURN)
-                    val list = dao.getPurchaseReturns()
-                        .filter { auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId)) }
-                        .map { engine.getPurchaseReturnDto(it.id) }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/purchase-returns" -> {
-                    auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.ADD)
-                    val dto = fromJson<PurchaseReturnDto>(body)
-                    validateInvoicePayload(dto.paymentType, dto.items)
-                    auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-                    201 to toJson(engine.savePurchaseReturn(dto.copy(id = 0)))
-                }
-                method == "POST" && path.startsWith("/purchase-returns/") && path.endsWith("/post") -> {
-                    auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.POST)
-                    val id = parsePositiveId(path.removePrefix("/purchase-returns/").removeSuffix("/post"))
-                    val pr = dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
-                    auth.requireBranchMatch(resolveWarehouseBranchId(pr.warehouseId))
-                    200 to toJson(engine.postPurchaseReturn(id))
-                }
-                method == "DELETE" && path.startsWith("/purchase-returns/") -> {
-                    auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.DELETE)
-                    val id = parsePositiveId(path.substringAfterLast("/"))
-                    val pr = dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
-                    auth.requireBranchMatch(resolveWarehouseBranchId(pr.warehouseId))
-                    if (pr.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مردود مرحل"))
-                    else {
-                        dao.deletePurchaseReturnItems(id)
-                        dao.deletePurchaseReturn(id)
-                        200 to toJson(ApiStatusResponse(true, "تم الحذف"))
-                    }
-                }
-
-                // Inventory Adjustments & Stock Movements
-                method == "GET" && path == "/inventory-adjustments" -> {
-                    auth.requireAnyView(AppSection.INVENTORY_COUNT, AppSection.REPORTS_PRODUCTS)
-                    val whs = dao.getWarehouses().associateBy { it.id }
-                    val list = dao.getInventoryAdjustments()
-                        .filter { auth.filterBranchMatch(whs[it.warehouseId]?.branchId) }
-                        .map { adj ->
-                            val items = dao.getInventoryAdjustmentItems(adj.id).map {
-                                InventoryAdjustmentItemDto(it.id, it.productId, it.productName, it.systemQty, it.actualQty, it.quantityDifference, it.unitCost, it.reason)
-                            }
-                            InventoryAdjustmentDto(adj.id, adj.no, adj.date, adj.warehouseId, whs[adj.warehouseId]?.name ?: "", adj.status, adj.note, items)
-                        }
-                    200 to listToJson(list)
-                }
-                method == "POST" && path == "/inventory-adjustments" -> {
-                    auth.requireAction(AppSection.INVENTORY_COUNT, PermissionAction.ADD)
-                    val dto = fromJson<InventoryAdjustmentDto>(body)
-                    if (dto.items.isEmpty() || dto.items.any { it.actualQty < 0.0 }) {
-                        throw HttpValidationException("بنود الجرد المخزني غير صالحة")
-                    }
-                    auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-                    201 to toJson(engine.createAndPostInventoryAdjustment(dto.copy(id = 0)))
-                }
-                method == "GET" && path == "/stock-movements" -> {
-                    auth.requireAnyView(AppSection.INVENTORY_COUNT, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS)
-                    val products = dao.getProducts().associateBy { it.id }
-                    val whs = dao.getWarehouses().associateBy { it.id }
-                    val list = dao.getStockMovements()
-                        .filter { auth.filterBranchMatch(whs[it.warehouseId]?.branchId) }
-                        .map {
-                            StockMovementDto(
-                                id = it.id,
-                                productId = it.productId,
-                                productName = products[it.productId]?.name ?: "",
-                                warehouseName = whs[it.warehouseId]?.name ?: "",
-                                date = it.date,
-                                movementType = it.movementType,
-                                referenceType = it.referenceType,
-                                referenceId = it.referenceId,
-                                quantityBaseIn = it.quantityBaseIn,
-                                quantityBaseOut = it.quantityBaseOut,
-                                beforeQtyBase = it.beforeQtyBase,
-                                afterQtyBase = it.afterQtyBase,
-                                note = it.note
-                            )
-                        }
-                    200 to listToJson(list)
-                }
-
-                // Accounts, Journal Entries, Financial Report, Audit Logs
-                method == "GET" && path == "/accounts" -> {
-                    auth.requireAnyView(AppSection.CHART_OF_ACCOUNTS, AppSection.REPORTS_FINANCIAL)
-                    200 to listToJson(engine.getFinancialReport().trialBalance)
-                }
-                method == "GET" && path == "/journal-entries" -> {
-                    auth.requireAnyView(AppSection.JOURNAL_ENTRIES, AppSection.REPORTS_FINANCIAL)
-                    val entries = dao.getJournalEntries().map { je ->
-                        val lines = dao.getJournalLinesByEntry(je.id).map {
-                            JournalLineDto(it.id, it.accountId, it.accountCode, it.accountName, it.debit, it.credit, it.invoiceNo, it.note)
-                        }
-                        JournalEntryDto(je.id, je.date, je.description, je.sourceType, je.sourceId, je.status, lines)
-                    }
-                    200 to listToJson(entries)
-                }
-                method == "GET" && path == "/reports/financial" -> {
-                    auth.requireAnyView(
-                        AppSection.REPORTS_FINANCIAL,
-                        AppSection.REPORTS_SALES,
-                        AppSection.REPORTS_CUSTOMERS,
-                        AppSection.REPORTS_SUPPLIERS,
-                        AppSection.REPORTS_PRODUCTS
-                    )
-                    200 to toJson(engine.getFinancialReport())
-                }
-                method == "GET" && path == "/audit-logs" -> {
-                    auth.requireAnyView(AppSection.SETTINGS_USERS, AppSection.SETTINGS_GENERAL)
-                    val list = dao.getAuditLogs().map { AuditLogDto(it.id, it.tableName, it.action, it.userName, it.summary, it.createdAt) }
-                    200 to listToJson(list)
-                }
-
-                else -> 404 to toJson(ApiStatusResponse(false, "المسار المطلوب غير موجود"))
+                method == "GET" && path == "/sequences/next" -> 200 to toJson(engine.getNextNumbers())
+                else -> dispatchSettingsAndMasterRoutes(auth, method, path, body)
+                    ?: dispatchPartnerAndInventoryRoutes(auth, method, path, body)
+                    ?: dispatchInvoiceRoutes(auth, method, path, body)
+                    ?: dispatchPhase2AccountingRoutes(auth, method, path, queryParams, body)
+                    ?: (404 to toJson(ApiStatusResponse(false, "المسار المطلوب غير موجود")))
             }
+            response
         } catch (e: HttpUnauthorizedException) {
             401 to toJson(ApiStatusResponse(false, e.message ?: "غير مصرح"))
         } catch (e: HttpForbiddenException) {
@@ -1352,6 +514,1198 @@ class LocalAccountingApiServer(
         } catch (_: Exception) {
             500 to toJson(ApiStatusResponse(false, "حدث خطأ داخلي أثناء معالجة الطلب"))
         }
+    }
+
+    private suspend fun dispatchSettingsAndMasterRoutes(
+        auth: AuthenticatedContext,
+        method: String,
+        path: String,
+        body: String
+    ): Pair<Int, String>? = when {
+        // Branches
+        method == "GET" && path == "/branches" -> {
+            auth.requireAnyView(
+                AppSection.SETTINGS_BRANCHES,
+                AppSection.SETTINGS_WAREHOUSES,
+                AppSection.SETTINGS_GENERAL,
+                AppSection.SETTINGS_USERS
+            )
+            val list = dao.getBranches()
+                .filter { auth.canAccessAllBranches || it.id == auth.entity.branchId }
+                .map { BranchDto(it.id, it.no, it.name, it.address, it.phone, it.managerName) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/branches" -> {
+            auth.requireAction(AppSection.SETTINGS_BRANCHES, PermissionAction.ADD)
+            val dto = fromJson<BranchDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم الفرع مطلوب")
+            val no = engine.nextSeq("branch")
+            val id = dao.insertBranch(
+                BranchEntity(
+                    no = no,
+                    name = dto.name.trim(),
+                    address = dto.address?.trim(),
+                    phone = dto.phone?.trim(),
+                    managerName = dto.managerName?.trim()
+                )
+            ).toInt()
+            engine.audit("Branch", "CREATE", "إضافة فرع ${dto.name.trim()}", auth.entity.username)
+            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim()))
+        }
+        method == "PUT" && path.startsWith("/branches/") -> {
+            auth.requireAction(AppSection.SETTINGS_BRANCHES, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<BranchDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم الفرع مطلوب")
+            val existing = dao.getBranches().firstOrNull { it.id == id }
+                ?: throw HttpNotFoundException("الفرع غير موجود")
+            dao.updateBranch(
+                BranchEntity(
+                    id = id,
+                    no = existing.no,
+                    name = dto.name.trim(),
+                    address = dto.address?.trim(),
+                    phone = dto.phone?.trim(),
+                    managerName = dto.managerName?.trim()
+                )
+            )
+            engine.audit("Branch", "UPDATE", "تحديث فرع ${dto.name.trim()}", auth.entity.username)
+            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim()))
+        }
+        method == "DELETE" && path.startsWith("/branches/") -> {
+            auth.requireAction(AppSection.SETTINGS_BRANCHES, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            dao.getBranches().firstOrNull { it.id == id } ?: throw HttpNotFoundException("الفرع غير موجود")
+            dao.deleteBranch(id)
+            engine.audit("Branch", "DELETE", "حذف فرع #$id", auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم الحذف"))
+        }
+
+        // Warehouses
+        method == "GET" && path == "/warehouses" -> {
+            auth.requireAnyView(
+                AppSection.SETTINGS_WAREHOUSES,
+                AppSection.SALES_INVOICE,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PRODUCTS,
+                AppSection.INVENTORY_COUNT,
+                AppSection.SETTINGS_GENERAL
+            )
+            val branches = dao.getBranches().associateBy { it.id }
+            val list = dao.getWarehouses()
+                .filter { auth.filterBranchMatch(it.branchId) }
+                .map { WarehouseDto(it.id, it.no, it.name, it.address, it.phone, it.branchId, branches[it.branchId]?.name) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/warehouses" -> {
+            auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.ADD)
+            val dto = fromJson<WarehouseDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم المستودع مطلوب")
+            val effectiveBranchId = if (auth.canAccessAllBranches) dto.branchId else auth.entity.branchId
+            auth.requireBranchMatch(effectiveBranchId)
+            val no = engine.nextSeq("warehouse")
+            val id = dao.insertWarehouse(
+                WarehouseEntity(
+                    no = no,
+                    name = dto.name.trim(),
+                    address = dto.address?.trim(),
+                    phone = dto.phone?.trim(),
+                    branchId = effectiveBranchId
+                )
+            ).toInt()
+            engine.audit("Warehouse", "CREATE", "إضافة مستودع ${dto.name.trim()}", auth.entity.username)
+            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), branchId = effectiveBranchId))
+        }
+        method == "PUT" && path.startsWith("/warehouses/") -> {
+            auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<WarehouseDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم المستودع مطلوب")
+            val existing = dao.getWarehouses().firstOrNull { it.id == id }
+                ?: throw HttpNotFoundException("المستودع غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val effectiveBranchId = if (auth.canAccessAllBranches) (dto.branchId ?: existing.branchId) else existing.branchId
+            dao.updateWarehouse(
+                WarehouseEntity(
+                    id = id,
+                    no = existing.no,
+                    name = dto.name.trim(),
+                    address = dto.address?.trim(),
+                    phone = dto.phone?.trim(),
+                    branchId = effectiveBranchId
+                )
+            )
+            engine.audit("Warehouse", "UPDATE", "تحديث مستودع ${dto.name.trim()}", auth.entity.username)
+            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), branchId = effectiveBranchId))
+        }
+        method == "DELETE" && path.startsWith("/warehouses/") -> {
+            auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getWarehouses().firstOrNull { it.id == id }
+                ?: throw HttpNotFoundException("المستودع غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            dao.deleteWarehouse(id)
+            engine.audit("Warehouse", "DELETE", "حذف مستودع #$id", auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم الحذف"))
+        }
+
+        // Categories
+        method == "GET" && path == "/categories" -> {
+            auth.requireAnyView(AppSection.CATEGORIES, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS)
+            200 to listToJson(dao.getCategories().map { CategoryDto(it.id, it.no, it.name, it.description, it.parentId) })
+        }
+        method == "POST" && path == "/categories" -> {
+            auth.requireAction(AppSection.CATEGORIES, PermissionAction.ADD)
+            val dto = fromJson<CategoryDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم التصنيف مطلوب")
+            val no = engine.nextSeq("category")
+            val id = dao.insertCategory(CategoryEntity(no = no, name = dto.name.trim(), description = dto.description?.trim(), parentId = dto.parentId)).toInt()
+            engine.audit("Category", "CREATE", "إضافة تصنيف ${dto.name.trim()}", auth.entity.username)
+            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim()))
+        }
+        method == "PUT" && path.startsWith("/categories/") -> {
+            auth.requireAction(AppSection.CATEGORIES, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<CategoryDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم التصنيف مطلوب")
+            val existing = dao.getCategories().firstOrNull { it.id == id }
+                ?: throw HttpNotFoundException("التصنيف غير موجود")
+            dao.updateCategory(CategoryEntity(id = id, no = existing.no, name = dto.name.trim(), description = dto.description?.trim(), parentId = dto.parentId))
+            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim()))
+        }
+        method == "DELETE" && path.startsWith("/categories/") -> {
+            auth.requireAction(AppSection.CATEGORIES, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            if (dao.countProductsByCategory(id) > 0) {
+                400 to toJson(ApiStatusResponse(false, "لا يمكن حذف تصنيف مرتبط بمنتجات"))
+            } else {
+                dao.deleteCategory(id)
+                200 to toJson(ApiStatusResponse(true, "تم حذف التصنيف"))
+            }
+        }
+
+        // Units
+        method == "GET" && path == "/units" -> {
+            auth.requireAnyView(AppSection.UNITS, AppSection.PRODUCTS)
+            200 to listToJson(dao.getUnits().map { UnitDto(it.id, it.no, it.name, it.description) })
+        }
+        method == "POST" && path == "/units" -> {
+            auth.requireAction(AppSection.UNITS, PermissionAction.ADD)
+            val dto = fromJson<UnitDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم الوحدة مطلوب")
+            val no = engine.nextSeq("unit")
+            val id = dao.insertUnit(UnitEntity(no = no, name = dto.name.trim(), description = dto.description?.trim())).toInt()
+            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim()))
+        }
+        method == "PUT" && path.startsWith("/units/") -> {
+            auth.requireAction(AppSection.UNITS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<UnitDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم الوحدة مطلوب")
+            val existing = dao.getUnits().firstOrNull { it.id == id }
+                ?: throw HttpNotFoundException("الوحدة غير موجودة")
+            dao.updateUnit(UnitEntity(id = id, no = existing.no, name = dto.name.trim(), description = dto.description?.trim()))
+            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim()))
+        }
+        method == "DELETE" && path.startsWith("/units/") -> {
+            auth.requireAction(AppSection.UNITS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            if (dao.countProductUnitsByUnit(id) > 0) {
+                400 to toJson(ApiStatusResponse(false, "لا يمكن حذف وحدة مستخدمة في المنتجات"))
+            } else {
+                dao.deleteUnit(id)
+                200 to toJson(ApiStatusResponse(true, "تم حذف الوحدة"))
+            }
+        }
+
+        // Currencies
+        method == "GET" && path == "/currencies" -> {
+            auth.requireAnyView(
+                AppSection.SETTINGS_CURRENCIES,
+                AppSection.SALES_INVOICE,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.PURCHASE_RETURN,
+                AppSection.RECEIPT_VOUCHERS,
+                AppSection.PAYMENT_VOUCHERS,
+                AppSection.EXPENSES,
+                AppSection.JOURNAL_ENTRIES,
+                AppSection.OPENING_BALANCES,
+                AppSection.SETTINGS_GENERAL
+            )
+            200 to listToJson(dao.getCurrencies().map { CurrencyDto(it.id, it.no, it.code, it.name, it.symbol, it.decimalPlaces, it.exchangeRate, it.isDefault) })
+        }
+        method == "POST" && path == "/currencies" -> {
+            auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.ADD)
+            val dto = fromJson<CurrencyDto>(body)
+            if (dto.name.isBlank() || dto.code.isBlank() || dto.exchangeRate <= 0.0) {
+                throw HttpValidationException("بيانات العملة وسعر الصرف غير صالحة")
+            }
+            val no = engine.nextSeq("currency")
+            val id = dao.insertCurrency(
+                CurrencyEntity(
+                    no = no,
+                    code = dto.code.trim().uppercase(Locale.US),
+                    name = dto.name.trim(),
+                    symbol = dto.symbol.trim(),
+                    decimalPlaces = dto.decimalPlaces.coerceIn(0, 4),
+                    exchangeRate = dto.exchangeRate,
+                    isDefault = dto.isDefault
+                )
+            ).toInt()
+            201 to toJson(dto.copy(id = id, no = no))
+        }
+        method == "PUT" && path.startsWith("/currencies/") -> {
+            auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<CurrencyDto>(body)
+            if (dto.name.isBlank() || dto.code.isBlank() || dto.exchangeRate <= 0.0) {
+                throw HttpValidationException("بيانات العملة وسعر الصرف غير صالحة")
+            }
+            val existing = dao.getCurrencies().firstOrNull { it.id == id }
+                ?: throw HttpNotFoundException("العملة غير موجودة")
+            dao.updateCurrency(
+                CurrencyEntity(
+                    id = id,
+                    no = existing.no,
+                    code = dto.code.trim().uppercase(Locale.US),
+                    name = dto.name.trim(),
+                    symbol = dto.symbol.trim(),
+                    decimalPlaces = dto.decimalPlaces.coerceIn(0, 4),
+                    exchangeRate = dto.exchangeRate,
+                    isDefault = dto.isDefault
+                )
+            )
+            200 to toJson(dto.copy(id = id, no = existing.no))
+        }
+        method == "DELETE" && path.startsWith("/currencies/") -> {
+            auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            dao.deleteCurrency(id)
+            200 to toJson(ApiStatusResponse(true, "تم حذف العملة"))
+        }
+
+        // Users
+        method == "GET" && path == "/users" -> {
+            auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.VIEW)
+            200 to listToJson(dao.getUsers().map { it.toDto() })
+        }
+        method == "POST" && path == "/users" -> {
+            auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.ADD)
+            val req = fromJson<UserCreateRequest>(body)
+            val username = req.username.trim()
+            if (username.length < 3 || req.name.isBlank() || req.email.isBlank()) {
+                throw HttpValidationException("اسم المستخدم والاسم الكامل والبريد مطلوبة")
+            }
+            if (dao.getUserByUsername(username) != null) {
+                throw HttpValidationException("اسم المستخدم مسجل مسبقاً")
+            }
+            val strengthError = PasswordHasher.validateNewPassword(req.password)
+            if (strengthError != null) throw HttpValidationException(strengthError)
+
+            val hashedPassword = PasswordHasher.hashPassword(req.password)
+            val no = engine.nextSeq("user")
+            val permJson = engine.encodePermissions(req.permissions)
+            val decoded = engine.decodePermissions(permJson)
+            val id = dao.insertUser(
+                UserEntity(
+                    no = no,
+                    username = username,
+                    name = req.name.trim(),
+                    email = req.email.trim(),
+                    password = hashedPassword,
+                    roleName = req.role.trim(),
+                    isActive = req.isActive,
+                    branchId = req.branchId,
+                    permissionsJson = permJson,
+                    tokenVersion = 1
+                )
+            ).toInt()
+            engine.audit("User", "CREATE", "إضافة المستخدم ${req.name.trim()}", auth.entity.username)
+            engine.audit("User", "PERMISSION_CHANGE", "تعيين صلاحيات المستخدم $username", auth.entity.username)
+            201 to toJson(UserDto(id, no, username, req.name.trim(), req.email.trim(), req.role.trim(), req.isActive, req.branchId, decoded))
+        }
+        method == "PUT" && path.startsWith("/users/") -> {
+            auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val req = fromJson<UserCreateRequest>(body)
+            val existing = dao.getUserById(id) ?: throw HttpNotFoundException("المستخدم غير موجود")
+            val username = req.username.trim()
+            if (username.length < 3 || req.name.isBlank() || req.email.isBlank()) {
+                throw HttpValidationException("بيانات المستخدم غير مكتملة")
+            }
+            val conflict = dao.getUserByUsername(username)
+            if (conflict != null && conflict.id != id) {
+                throw HttpValidationException("اسم المستخدم مستخدم لحساب آخر")
+            }
+
+            val passwordChanged = req.password.isNotBlank()
+            val newPasswordHash = if (passwordChanged) {
+                val strengthError = PasswordHasher.validateNewPassword(req.password)
+                if (strengthError != null) throw HttpValidationException(strengthError)
+                PasswordHasher.hashPassword(req.password)
+            } else {
+                existing.password
+            }
+
+            val permJson = if (req.permissions.isEmpty()) existing.permissionsJson else engine.encodePermissions(req.permissions)
+            val decoded = engine.decodePermissions(permJson)
+            val permissionsChanged = req.permissions.isNotEmpty() && permJson != existing.permissionsJson
+            val effectiveActive = if (id == 1) true else req.isActive
+            val deactivated = existing.isActive && !effectiveActive
+            val bumpVersion = passwordChanged || deactivated || (permissionsChanged && id != auth.entity.id)
+
+            val updated = existing.copy(
+                username = username,
+                name = req.name.trim(),
+                email = req.email.trim(),
+                password = newPasswordHash,
+                roleName = req.role.trim(),
+                isActive = effectiveActive,
+                branchId = req.branchId ?: existing.branchId,
+                permissionsJson = permJson,
+                tokenVersion = if (bumpVersion) existing.tokenVersion + 1 else existing.tokenVersion
+            )
+            dao.updateUser(updated)
+            engine.audit("User", "UPDATE", "تحديث بيانات المستخدم $username", auth.entity.username)
+            if (passwordChanged) {
+                engine.audit("User", "PASSWORD_CHANGE", "تغيير كلمة مرور المستخدم $username", auth.entity.username)
+            }
+            if (permissionsChanged) {
+                engine.audit("User", "PERMISSION_CHANGE", "تعديل صلاحيات المستخدم $username", auth.entity.username)
+            }
+            if (deactivated) {
+                engine.audit("User", "ACCOUNT_DEACTIVATED", "تعطيل حساب المستخدم $username", auth.entity.username)
+            }
+            200 to toJson(updated.copy(permissionsJson = permJson).toDto().copy(permissions = decoded))
+        }
+        method == "DELETE" && path.startsWith("/users/") -> {
+            auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            if (id == 1 || id == auth.entity.id) {
+                400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مدير النظام الرئيسي أو الحساب النشط حالياً"))
+            } else {
+                dao.deleteUser(id)
+                engine.audit("User", "DELETE", "حذف المستخدم #$id", auth.entity.username)
+                200 to toJson(ApiStatusResponse(true, "تم حذف المستخدم"))
+            }
+        }
+        else -> null
+    }
+
+    private suspend fun dispatchPartnerAndInventoryRoutes(
+        auth: AuthenticatedContext,
+        method: String,
+        path: String,
+        body: String
+    ): Pair<Int, String>? = when {
+        // Customers
+        method == "GET" && path == "/customers" -> {
+            auth.requireAnyView(
+                AppSection.CUSTOMERS,
+                AppSection.SALES_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.RECEIPT_VOUCHERS,
+                AppSection.OPENING_BALANCES,
+                AppSection.REPORTS_CUSTOMERS,
+                AppSection.REPORTS_AGING,
+                AppSection.REPORTS_SALES
+            )
+            200 to listToJson(dao.getCustomers().map {
+                CustomerDto(it.id, it.no, it.name, it.email, it.phone, it.address, it.taxNumber, it.commercialReg, it.customerType, it.isActive, it.openingBalance, it.balanceType, it.currentBalance)
+            })
+        }
+        method == "POST" && path == "/customers" -> {
+            auth.requireAction(AppSection.CUSTOMERS, PermissionAction.ADD)
+            val dto = fromJson<CustomerDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم العميل مطلوب")
+            val no = engine.nextSeq("customer")
+            val id = dao.insertCustomer(
+                CustomerEntity(
+                    no = no,
+                    name = dto.name.trim(),
+                    email = dto.email?.trim(),
+                    phone = dto.phone?.trim(),
+                    address = dto.address?.trim(),
+                    taxNumber = dto.taxNumber?.trim(),
+                    commercialReg = dto.commercialReg?.trim(),
+                    customerType = dto.customerType?.trim(),
+                    isActive = dto.isActive,
+                    openingBalance = dto.openingBalance,
+                    balanceType = if (dto.balanceType == "credit") "credit" else "debit",
+                    currentBalance = dto.openingBalance
+                )
+            ).toInt()
+            engine.audit("Customer", "CREATE", "إضافة عميل ${dto.name.trim()}", auth.entity.username)
+            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), currentBalance = dto.openingBalance))
+        }
+        method == "POST" && path == "/customers/import" -> {
+            auth.requireAction(AppSection.CUSTOMERS, PermissionAction.ADD)
+            val req = fromJson<ImportCustomersRequest>(body)
+            if (req.rows.isEmpty()) throw HttpValidationException("قائمة الاستيراد فارغة")
+            var count = 0
+            for (c in req.rows) {
+                if (c.name.isBlank()) continue
+                val no = engine.nextSeq("customer")
+                dao.insertCustomer(CustomerEntity(no = no, name = c.name.trim(), phone = c.phone?.trim(), address = c.address?.trim(), openingBalance = c.openingBalance, balanceType = c.balanceType, currentBalance = c.openingBalance, isActive = true))
+                count++
+            }
+            engine.audit("Customer", "IMPORT", "استيراد $count عملاء", auth.entity.username)
+            201 to toJson(ImportResponse(count, "تم استيراد $count عميل بنجاح"))
+        }
+        method == "PUT" && path.startsWith("/customers/") -> {
+            auth.requireAction(AppSection.CUSTOMERS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<CustomerDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم العميل مطلوب")
+            val existing = dao.getCustomerById(id) ?: throw HttpNotFoundException("العميل غير موجود")
+            dao.updateCustomer(
+                CustomerEntity(
+                    id = id,
+                    no = existing.no,
+                    name = dto.name.trim(),
+                    email = dto.email?.trim(),
+                    phone = dto.phone?.trim(),
+                    address = dto.address?.trim(),
+                    taxNumber = dto.taxNumber?.trim(),
+                    commercialReg = dto.commercialReg?.trim(),
+                    customerType = dto.customerType?.trim(),
+                    isActive = dto.isActive,
+                    openingBalance = dto.openingBalance,
+                    balanceType = if (dto.balanceType == "credit") "credit" else "debit",
+                    currentBalance = existing.currentBalance
+                )
+            )
+            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))
+        }
+        method == "DELETE" && path.startsWith("/customers/") -> {
+            auth.requireAction(AppSection.CUSTOMERS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            if (dao.countSalesByCustomer(id) > 0) {
+                400 to toJson(ApiStatusResponse(false, "لا يمكن حذف عميل مرتبط بفواتير مبيعات"))
+            } else {
+                dao.deleteCustomer(id)
+                200 to toJson(ApiStatusResponse(true, "تم حذف العميل"))
+            }
+        }
+        method == "GET" && path.endsWith("/statement") && path.startsWith("/customers/") -> {
+            auth.requireAnyView(AppSection.CUSTOMERS, AppSection.REPORTS_CUSTOMERS, AppSection.RECEIPT_VOUCHERS)
+            val id = parsePositiveId(path.removePrefix("/customers/").removeSuffix("/statement"))
+            val postedIds = dao.getJournalEntries().filter { it.status == "posted" || it.status == "reversed" }.map { it.id }.toSet()
+            val lines = dao.getJournalLinesByCustomer(id)
+                .filter { it.journalEntryId in postedIds }
+                .map {
+                    JournalLineDto(
+                        id = it.id, accountId = it.accountId, accountCode = it.accountCode, accountName = it.accountName,
+                        debit = it.debit, credit = it.credit, currencyId = it.currencyId, exchangeRate = it.exchangeRate,
+                        foreignDebit = it.foreignDebit, foreignCredit = it.foreignCredit, customerId = it.customerId,
+                        supplierId = it.supplierId, invoiceNo = it.invoiceNo, note = it.note
+                    )
+                }
+            200 to listToJson(lines)
+        }
+
+        // Suppliers
+        method == "GET" && path == "/suppliers" -> {
+            auth.requireAnyView(
+                AppSection.SUPPLIERS,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PURCHASE_RETURN,
+                AppSection.PAYMENT_VOUCHERS,
+                AppSection.OPENING_BALANCES,
+                AppSection.REPORTS_AGING,
+                AppSection.REPORTS_SUPPLIERS
+            )
+            200 to listToJson(dao.getSuppliers().map {
+                SupplierDto(it.id, it.no, it.name, it.email, it.phone, it.address, it.commercialReg, it.supplierType, it.isActive, it.openingBalance, it.balanceType, it.currentBalance)
+            })
+        }
+        method == "POST" && path == "/suppliers" -> {
+            auth.requireAction(AppSection.SUPPLIERS, PermissionAction.ADD)
+            val dto = fromJson<SupplierDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم المورد مطلوب")
+            val no = engine.nextSeq("supplier")
+            val id = dao.insertSupplier(
+                SupplierEntity(
+                    no = no,
+                    name = dto.name.trim(),
+                    email = dto.email?.trim(),
+                    phone = dto.phone?.trim(),
+                    address = dto.address?.trim(),
+                    commercialReg = dto.commercialReg?.trim(),
+                    supplierType = dto.supplierType?.trim(),
+                    isActive = dto.isActive,
+                    openingBalance = dto.openingBalance,
+                    balanceType = if (dto.balanceType == "debit") "debit" else "credit",
+                    currentBalance = dto.openingBalance
+                )
+            ).toInt()
+            engine.audit("Supplier", "CREATE", "إضافة مورد ${dto.name.trim()}", auth.entity.username)
+            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), currentBalance = dto.openingBalance))
+        }
+        method == "POST" && path == "/suppliers/import" -> {
+            auth.requireAction(AppSection.SUPPLIERS, PermissionAction.ADD)
+            val req = fromJson<ImportSuppliersRequest>(body)
+            if (req.rows.isEmpty()) throw HttpValidationException("قائمة الاستيراد فارغة")
+            var count = 0
+            for (s in req.rows) {
+                if (s.name.isBlank()) continue
+                val no = engine.nextSeq("supplier")
+                dao.insertSupplier(SupplierEntity(no = no, name = s.name.trim(), phone = s.phone?.trim(), address = s.address?.trim(), openingBalance = s.openingBalance, balanceType = s.balanceType, currentBalance = s.openingBalance, isActive = true))
+                count++
+            }
+            engine.audit("Supplier", "IMPORT", "استيراد $count موردين", auth.entity.username)
+            201 to toJson(ImportResponse(count, "تم استيراد $count مورد بنجاح"))
+        }
+        method == "PUT" && path.startsWith("/suppliers/") -> {
+            auth.requireAction(AppSection.SUPPLIERS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<SupplierDto>(body)
+            if (dto.name.isBlank()) throw HttpValidationException("اسم المورد مطلوب")
+            val existing = dao.getSupplierById(id) ?: throw HttpNotFoundException("المورد غير موجود")
+            dao.updateSupplier(
+                SupplierEntity(
+                    id = id,
+                    no = existing.no,
+                    name = dto.name.trim(),
+                    email = dto.email?.trim(),
+                    phone = dto.phone?.trim(),
+                    address = dto.address?.trim(),
+                    commercialReg = dto.commercialReg?.trim(),
+                    supplierType = dto.supplierType?.trim(),
+                    isActive = dto.isActive,
+                    openingBalance = dto.openingBalance,
+                    balanceType = if (dto.balanceType == "debit") "debit" else "credit",
+                    currentBalance = existing.currentBalance
+                )
+            )
+            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))
+        }
+        method == "DELETE" && path.startsWith("/suppliers/") -> {
+            auth.requireAction(AppSection.SUPPLIERS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            if (dao.countPurchasesBySupplier(id) > 0) {
+                400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مورد مرتبط بفواتير مشتريات"))
+            } else {
+                dao.deleteSupplier(id)
+                200 to toJson(ApiStatusResponse(true, "تم حذف المورد"))
+            }
+        }
+        method == "GET" && path.endsWith("/statement") && path.startsWith("/suppliers/") -> {
+            auth.requireAnyView(AppSection.SUPPLIERS, AppSection.REPORTS_SUPPLIERS, AppSection.PAYMENT_VOUCHERS)
+            val id = parsePositiveId(path.removePrefix("/suppliers/").removeSuffix("/statement"))
+            val postedIds = dao.getJournalEntries().filter { it.status == "posted" || it.status == "reversed" }.map { it.id }.toSet()
+            val lines = dao.getJournalLinesBySupplier(id)
+                .filter { it.journalEntryId in postedIds }
+                .map {
+                    JournalLineDto(
+                        id = it.id, accountId = it.accountId, accountCode = it.accountCode, accountName = it.accountName,
+                        debit = it.debit, credit = it.credit, currencyId = it.currencyId, exchangeRate = it.exchangeRate,
+                        foreignDebit = it.foreignDebit, foreignCredit = it.foreignCredit, customerId = it.customerId,
+                        supplierId = it.supplierId, invoiceNo = it.invoiceNo, note = it.note
+                    )
+                }
+            200 to listToJson(lines)
+        }
+
+        // Products
+        method == "GET" && path == "/products" -> {
+            auth.requireAnyView(
+                AppSection.PRODUCTS,
+                AppSection.SALES_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PURCHASE_RETURN,
+                AppSection.INVENTORY_COUNT,
+                AppSection.REPORTS_PRODUCTS
+            )
+            val list = engine.getProductsDto().filter {
+                auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId))
+            }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/products" -> {
+            auth.requireAction(AppSection.PRODUCTS, PermissionAction.ADD)
+            val dto = fromJson<ProductDto>(body)
+            validateProductDto(dto)
+            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
+            201 to toJson(engine.saveProduct(dto.copy(id = 0, name = dto.name.trim())))
+        }
+        method == "POST" && path == "/products/import" -> {
+            auth.requireAction(AppSection.PRODUCTS, PermissionAction.ADD)
+            val req = fromJson<ImportProductsRequest>(body)
+            if (req.rows.isEmpty()) throw HttpValidationException("قائمة المنتجات للاستيراد فارغة")
+            var count = 0
+            for (p in req.rows) {
+                if (p.name.isBlank()) continue
+                auth.requireBranchMatch(resolveWarehouseBranchId(p.warehouseId))
+                engine.saveProduct(p.copy(id = 0, name = p.name.trim()))
+                count++
+            }
+            201 to toJson(ImportResponse(count, "تم استيراد $count منتج بنجاح"))
+        }
+        method == "PUT" && path.startsWith("/products/") -> {
+            auth.requireAction(AppSection.PRODUCTS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<ProductDto>(body)
+            validateProductDto(dto)
+            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
+            200 to toJson(engine.saveProduct(dto.copy(id = id, name = dto.name.trim())))
+        }
+        method == "DELETE" && path.startsWith("/products/") -> {
+            auth.requireAction(AppSection.PRODUCTS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            if (dao.countMovementsByProduct(id) > 0) {
+                400 to toJson(ApiStatusResponse(false, "لا يمكن حذف منتج له حركات مخزنية"))
+            } else {
+                dao.getStocksByProduct(id).forEach { dao.deleteProductUnitsByStock(it.id) }
+                dao.deleteProductStockByProduct(id)
+                dao.deleteProduct(id)
+                200 to toJson(ApiStatusResponse(true, "تم حذف المنتج"))
+            }
+        }
+
+        // Inventory Adjustments & Stock Movements
+        method == "GET" && path == "/inventory-adjustments" -> {
+            auth.requireAnyView(AppSection.INVENTORY_COUNT, AppSection.REPORTS_PRODUCTS)
+            val whs = dao.getWarehouses().associateBy { it.id }
+            val list = dao.getInventoryAdjustments()
+                .filter { auth.filterBranchMatch(whs[it.warehouseId]?.branchId) }
+                .map { adj ->
+                    val items = dao.getInventoryAdjustmentItems(adj.id).map {
+                        InventoryAdjustmentItemDto(it.id, it.productId, it.productName, it.systemQty, it.actualQty, it.quantityDifference, it.unitCost, it.reason)
+                    }
+                    InventoryAdjustmentDto(adj.id, adj.no, adj.date, adj.warehouseId, whs[adj.warehouseId]?.name ?: "", adj.status, adj.note, items)
+                }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/inventory-adjustments" -> {
+            auth.requireAction(AppSection.INVENTORY_COUNT, PermissionAction.ADD)
+            val dto = fromJson<InventoryAdjustmentDto>(body)
+            if (dto.items.isEmpty() || dto.items.any { it.actualQty < 0.0 }) {
+                throw HttpValidationException("بنود الجرد المخزني غير صالحة")
+            }
+            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
+            201 to toJson(engine.createAndPostInventoryAdjustment(dto.copy(id = 0)))
+        }
+        method == "GET" && path == "/stock-movements" -> {
+            auth.requireAnyView(AppSection.INVENTORY_COUNT, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS)
+            val products = dao.getProducts().associateBy { it.id }
+            val whs = dao.getWarehouses().associateBy { it.id }
+            val list = dao.getStockMovements()
+                .filter { auth.filterBranchMatch(whs[it.warehouseId]?.branchId) }
+                .map {
+                    StockMovementDto(
+                        id = it.id, productId = it.productId, productName = products[it.productId]?.name ?: "",
+                        warehouseName = whs[it.warehouseId]?.name ?: "", date = it.date, movementType = it.movementType,
+                        referenceType = it.referenceType, referenceId = it.referenceId, quantityBaseIn = it.quantityBaseIn,
+                        quantityBaseOut = it.quantityBaseOut, beforeQtyBase = it.beforeQtyBase, afterQtyBase = it.afterQtyBase,
+                        note = it.note
+                    )
+                }
+            200 to listToJson(list)
+        }
+        else -> null
+    }
+
+    private suspend fun dispatchInvoiceRoutes(
+        auth: AuthenticatedContext,
+        method: String,
+        path: String,
+        body: String
+    ): Pair<Int, String>? = when {
+        // Sales Invoices
+        method == "GET" && path == "/sales-invoices" -> {
+            auth.requireAnyView(AppSection.SALES_INVOICE, AppSection.SALES_RETURN, AppSection.REPORTS_SALES)
+            val list = dao.getSalesInvoices()
+                .filter { auth.filterBranchMatch(it.branchId) }
+                .map { engine.getSalesInvoiceDto(it.id) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/sales-invoices" -> {
+            auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.ADD)
+            val dto = fromJson<SalesInvoiceDto>(body)
+            validateInvoicePayload(dto.paymentType, dto.items)
+            val whBranch = resolveWarehouseBranchId(dto.warehouseId)
+            auth.requireBranchMatch(whBranch)
+            val effectiveBranch = if (auth.canAccessAllBranches) whBranch else auth.entity.branchId
+            201 to toJson(engine.saveSalesInvoice(dto.copy(id = 0, branchId = effectiveBranch)))
+        }
+        method == "PUT" && path.startsWith("/sales-invoices/") -> {
+            auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
+            auth.requireBranchMatch(existing.branchId)
+            val dto = fromJson<SalesInvoiceDto>(body)
+            validateInvoicePayload(dto.paymentType, dto.items)
+            val whBranch = resolveWarehouseBranchId(dto.warehouseId)
+            auth.requireBranchMatch(whBranch)
+            200 to toJson(engine.saveSalesInvoice(dto.copy(id = id, branchId = existing.branchId ?: whBranch)))
+        }
+        method == "POST" && path.startsWith("/sales-invoices/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/sales-invoices/").removeSuffix("/post"))
+            val existing = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
+            auth.requireBranchMatch(existing.branchId)
+            200 to toJson(engine.postSalesInvoice(id))
+        }
+        method == "DELETE" && path.startsWith("/sales-invoices/") -> {
+            auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val inv = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
+            auth.requireBranchMatch(inv.branchId)
+            if (inv.status == "posted") {
+                400 to toJson(ApiStatusResponse(false, "لا يمكن حذف فاتورة مرحلة"))
+            } else {
+                dao.deleteSalesInvoiceItems(id)
+                dao.deleteSalesInvoice(id)
+                200 to toJson(ApiStatusResponse(true, "تم حذف الفاتورة"))
+            }
+        }
+
+        // Sales Returns
+        method == "GET" && path == "/sales-returns" -> {
+            auth.requireAnyView(AppSection.SALES_RETURN, AppSection.REPORTS_SALES)
+            val list = dao.getSalesReturns()
+                .filter { auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId)) }
+                .map { engine.getSalesReturnDto(it.id) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/sales-returns" -> {
+            auth.requireAction(AppSection.SALES_RETURN, PermissionAction.ADD)
+            val dto = fromJson<SalesReturnDto>(body)
+            validateInvoicePayload(dto.paymentType, dto.items)
+            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
+            201 to toJson(engine.saveSalesReturn(dto.copy(id = 0)))
+        }
+        method == "POST" && path.startsWith("/sales-returns/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.SALES_RETURN, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/sales-returns/").removeSuffix("/post"))
+            val sr = dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
+            auth.requireBranchMatch(resolveWarehouseBranchId(sr.warehouseId))
+            200 to toJson(engine.postSalesReturn(id))
+        }
+        method == "DELETE" && path.startsWith("/sales-returns/") -> {
+            auth.requireAction(AppSection.SALES_RETURN, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val sr = dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
+            auth.requireBranchMatch(resolveWarehouseBranchId(sr.warehouseId))
+            if (sr.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مردود مرحل"))
+            else {
+                dao.deleteSalesReturnItems(id)
+                dao.deleteSalesReturn(id)
+                200 to toJson(ApiStatusResponse(true, "تم الحذف"))
+            }
+        }
+
+        // Purchase Invoices
+        method == "GET" && path == "/purchase-invoices" -> {
+            auth.requireAnyView(AppSection.PURCHASE_INVOICE, AppSection.PURCHASE_RETURN)
+            val list = dao.getPurchaseInvoices()
+                .filter { auth.filterBranchMatch(it.branchId) }
+                .map { engine.getPurchaseInvoiceDto(it.id) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/purchase-invoices" -> {
+            auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.ADD)
+            val dto = fromJson<PurchaseInvoiceDto>(body)
+            validateInvoicePayload(dto.paymentType, dto.items)
+            val whBranch = resolveWarehouseBranchId(dto.warehouseId)
+            auth.requireBranchMatch(whBranch)
+            val effectiveBranch = if (auth.canAccessAllBranches) whBranch else auth.entity.branchId
+            201 to toJson(engine.savePurchaseInvoice(dto.copy(id = 0, branchId = effectiveBranch)))
+        }
+        method == "PUT" && path.startsWith("/purchase-invoices/") -> {
+            auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
+            auth.requireBranchMatch(existing.branchId)
+            val dto = fromJson<PurchaseInvoiceDto>(body)
+            validateInvoicePayload(dto.paymentType, dto.items)
+            val whBranch = resolveWarehouseBranchId(dto.warehouseId)
+            auth.requireBranchMatch(whBranch)
+            200 to toJson(engine.savePurchaseInvoice(dto.copy(id = id, branchId = existing.branchId ?: whBranch)))
+        }
+        method == "POST" && path.startsWith("/purchase-invoices/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/purchase-invoices/").removeSuffix("/post"))
+            val existing = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
+            auth.requireBranchMatch(existing.branchId)
+            200 to toJson(engine.postPurchaseInvoice(id))
+        }
+        method == "DELETE" && path.startsWith("/purchase-invoices/") -> {
+            auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val inv = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
+            auth.requireBranchMatch(inv.branchId)
+            if (inv.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف فاتورة مرحلة"))
+            else {
+                dao.deletePurchaseInvoiceItems(id)
+                dao.deletePurchaseInvoice(id)
+                200 to toJson(ApiStatusResponse(true, "تم الحذف"))
+            }
+        }
+
+        // Purchase Returns
+        method == "GET" && path == "/purchase-returns" -> {
+            auth.requireView(AppSection.PURCHASE_RETURN)
+            val list = dao.getPurchaseReturns()
+                .filter { auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId)) }
+                .map { engine.getPurchaseReturnDto(it.id) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/purchase-returns" -> {
+            auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.ADD)
+            val dto = fromJson<PurchaseReturnDto>(body)
+            validateInvoicePayload(dto.paymentType, dto.items)
+            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
+            201 to toJson(engine.savePurchaseReturn(dto.copy(id = 0)))
+        }
+        method == "POST" && path.startsWith("/purchase-returns/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/purchase-returns/").removeSuffix("/post"))
+            val pr = dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
+            auth.requireBranchMatch(resolveWarehouseBranchId(pr.warehouseId))
+            200 to toJson(engine.postPurchaseReturn(id))
+        }
+        method == "DELETE" && path.startsWith("/purchase-returns/") -> {
+            auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val pr = dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
+            auth.requireBranchMatch(resolveWarehouseBranchId(pr.warehouseId))
+            if (pr.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مردود مرحل"))
+            else {
+                dao.deletePurchaseReturnItems(id)
+                dao.deletePurchaseReturn(id)
+                200 to toJson(ApiStatusResponse(true, "تم الحذف"))
+            }
+        }
+        else -> null
+    }
+
+    private suspend fun dispatchPhase2AccountingRoutes(
+        auth: AuthenticatedContext,
+        method: String,
+        path: String,
+        queryParams: Map<String, String>,
+        body: String
+    ): Pair<Int, String>? = when {
+        // Chart of Accounts & Account Ledger
+        method == "GET" && path == "/accounts" -> {
+            auth.requireAnyView(
+                AppSection.CHART_OF_ACCOUNTS,
+                AppSection.JOURNAL_ENTRIES,
+                AppSection.RECEIPT_VOUCHERS,
+                AppSection.PAYMENT_VOUCHERS,
+                AppSection.EXPENSES,
+                AppSection.OPENING_BALANCES,
+                AppSection.REPORTS_FINANCIAL,
+                AppSection.REPORTS_AGING
+            )
+            200 to listToJson(phase2.getAccounts())
+        }
+        method == "POST" && path == "/accounts" -> {
+            auth.requireAction(AppSection.CHART_OF_ACCOUNTS, PermissionAction.ADD)
+            val req = fromJson<AccountSaveRequest>(body)
+            201 to toJson(phase2.saveAccount(req.copy(id = 0), auth.entity.username))
+        }
+        method == "GET" && path.startsWith("/accounts/") && path.endsWith("/ledger") -> {
+            auth.requireAnyView(AppSection.CHART_OF_ACCOUNTS, AppSection.REPORTS_FINANCIAL)
+            val id = parsePositiveId(path.removePrefix("/accounts/").removeSuffix("/ledger"))
+            200 to toJson(phase2.getAccountLedger(id, queryParams["from"], queryParams["to"]))
+        }
+        method == "POST" && path.startsWith("/accounts/") && path.endsWith("/toggle-active") -> {
+            auth.requireAction(AppSection.CHART_OF_ACCOUNTS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.removePrefix("/accounts/").removeSuffix("/toggle-active"))
+            200 to toJson(phase2.toggleAccountActive(id, auth.entity.username))
+        }
+        method == "PUT" && path.startsWith("/accounts/") -> {
+            auth.requireAction(AppSection.CHART_OF_ACCOUNTS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val req = fromJson<AccountSaveRequest>(body)
+            200 to toJson(phase2.saveAccount(req.copy(id = id), auth.entity.username))
+        }
+        method == "DELETE" && path.startsWith("/accounts/") -> {
+            auth.requireAction(AppSection.CHART_OF_ACCOUNTS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            phase2.deleteAccount(id, auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم حذف الحساب بنجاح"))
+        }
+
+        // Journal Entries (Manual Draft, Post, Reverse)
+        method == "GET" && path == "/journal-entries" -> {
+            auth.requireAnyView(AppSection.JOURNAL_ENTRIES, AppSection.REPORTS_FINANCIAL, AppSection.FISCAL_PERIODS)
+            val list = phase2.getJournalEntries().filter { auth.filterBranchMatch(it.branchId) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/journal-entries" -> {
+            auth.requireAction(AppSection.JOURNAL_ENTRIES, PermissionAction.ADD)
+            val req = fromJson<JournalEntrySaveRequest>(body)
+            val effBranch = if (auth.canAccessAllBranches) (req.branchId ?: 1) else auth.entity.branchId
+            auth.requireBranchMatch(effBranch)
+            201 to toJson(phase2.saveManualJournalEntry(req.copy(id = 0, branchId = effBranch), auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/journal-entries/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.JOURNAL_ENTRIES, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/journal-entries/").removeSuffix("/post"))
+            val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            200 to toJson(phase2.postJournalEntry(id, auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/journal-entries/") && path.endsWith("/reverse") -> {
+            auth.requireAction(AppSection.JOURNAL_ENTRIES, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/journal-entries/").removeSuffix("/reverse"))
+            val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val req = if (body.isBlank()) ReversalRequest() else fromJson<ReversalRequest>(body)
+            200 to toJson(phase2.reverseJournalEntry(id, req, auth.entity.username))
+        }
+        method == "PUT" && path.startsWith("/journal-entries/") -> {
+            auth.requireAction(AppSection.JOURNAL_ENTRIES, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val req = fromJson<JournalEntrySaveRequest>(body)
+            200 to toJson(phase2.saveManualJournalEntry(req.copy(id = id, branchId = existing.branchId), auth.entity.username))
+        }
+        method == "DELETE" && path.startsWith("/journal-entries/") -> {
+            auth.requireAction(AppSection.JOURNAL_ENTRIES, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            phase2.deleteDraftJournalEntry(id, auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم حذف مسودة القيد"))
+        }
+
+        // Customer Receipt Vouchers
+        method == "GET" && path == "/receipt-vouchers" -> {
+            auth.requireAnyView(AppSection.RECEIPT_VOUCHERS, AppSection.CUSTOMERS, AppSection.REPORTS_CUSTOMERS)
+            val list = voucherEngine.getReceiptVouchers().filter { auth.filterBranchMatch(it.branchId) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/receipt-vouchers" -> {
+            auth.requireAction(AppSection.RECEIPT_VOUCHERS, PermissionAction.ADD)
+            val dto = fromJson<ReceiptVoucherDto>(body)
+            val effBranch = if (auth.canAccessAllBranches) (dto.branchId ?: 1) else auth.entity.branchId
+            auth.requireBranchMatch(effBranch)
+            201 to toJson(voucherEngine.saveReceiptVoucher(dto.copy(id = 0, branchId = effBranch), auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/receipt-vouchers/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.RECEIPT_VOUCHERS, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/receipt-vouchers/").removeSuffix("/post"))
+            val existing = dao.getReceiptVoucherById(id) ?: throw HttpNotFoundException("سند القبض غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            200 to toJson(voucherEngine.postReceiptVoucher(id, auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/receipt-vouchers/") && path.endsWith("/reverse") -> {
+            auth.requireAction(AppSection.RECEIPT_VOUCHERS, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/receipt-vouchers/").removeSuffix("/reverse"))
+            val existing = dao.getReceiptVoucherById(id) ?: throw HttpNotFoundException("سند القبض غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val req = if (body.isBlank()) ReversalRequest() else fromJson<ReversalRequest>(body)
+            200 to toJson(voucherEngine.reverseReceiptVoucher(id, req, auth.entity.username))
+        }
+        method == "PUT" && path.startsWith("/receipt-vouchers/") -> {
+            auth.requireAction(AppSection.RECEIPT_VOUCHERS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getReceiptVoucherById(id) ?: throw HttpNotFoundException("سند القبض غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val dto = fromJson<ReceiptVoucherDto>(body)
+            200 to toJson(voucherEngine.saveReceiptVoucher(dto.copy(id = id, branchId = existing.branchId), auth.entity.username))
+        }
+        method == "DELETE" && path.startsWith("/receipt-vouchers/") -> {
+            auth.requireAction(AppSection.RECEIPT_VOUCHERS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getReceiptVoucherById(id) ?: throw HttpNotFoundException("سند القبض غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            voucherEngine.deleteReceiptVoucher(id, auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم حذف سند القبض"))
+        }
+
+        // Supplier & General Payment Vouchers
+        method == "GET" && path == "/payment-vouchers" -> {
+            auth.requireAnyView(AppSection.PAYMENT_VOUCHERS, AppSection.SUPPLIERS, AppSection.REPORTS_SUPPLIERS)
+            val list = voucherEngine.getPaymentVouchers().filter { auth.filterBranchMatch(it.branchId) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/payment-vouchers" -> {
+            auth.requireAction(AppSection.PAYMENT_VOUCHERS, PermissionAction.ADD)
+            val dto = fromJson<PaymentVoucherDto>(body)
+            val effBranch = if (auth.canAccessAllBranches) (dto.branchId ?: 1) else auth.entity.branchId
+            auth.requireBranchMatch(effBranch)
+            201 to toJson(voucherEngine.savePaymentVoucher(dto.copy(id = 0, branchId = effBranch), auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/payment-vouchers/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.PAYMENT_VOUCHERS, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/payment-vouchers/").removeSuffix("/post"))
+            val existing = dao.getPaymentVoucherById(id) ?: throw HttpNotFoundException("سند الصرف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            200 to toJson(voucherEngine.postPaymentVoucher(id, auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/payment-vouchers/") && path.endsWith("/reverse") -> {
+            auth.requireAction(AppSection.PAYMENT_VOUCHERS, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/payment-vouchers/").removeSuffix("/reverse"))
+            val existing = dao.getPaymentVoucherById(id) ?: throw HttpNotFoundException("سند الصرف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val req = if (body.isBlank()) ReversalRequest() else fromJson<ReversalRequest>(body)
+            200 to toJson(voucherEngine.reversePaymentVoucher(id, req, auth.entity.username))
+        }
+        method == "PUT" && path.startsWith("/payment-vouchers/") -> {
+            auth.requireAction(AppSection.PAYMENT_VOUCHERS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getPaymentVoucherById(id) ?: throw HttpNotFoundException("سند الصرف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val dto = fromJson<PaymentVoucherDto>(body)
+            200 to toJson(voucherEngine.savePaymentVoucher(dto.copy(id = id, branchId = existing.branchId), auth.entity.username))
+        }
+        method == "DELETE" && path.startsWith("/payment-vouchers/") -> {
+            auth.requireAction(AppSection.PAYMENT_VOUCHERS, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getPaymentVoucherById(id) ?: throw HttpNotFoundException("سند الصرف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            voucherEngine.deletePaymentVoucher(id, auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم حذف سند الصرف"))
+        }
+
+        // Expenses
+        method == "GET" && path == "/expenses" -> {
+            auth.requireAnyView(AppSection.EXPENSES, AppSection.PAYMENT_VOUCHERS, AppSection.REPORTS_FINANCIAL)
+            val list = voucherEngine.getExpenses().filter { auth.filterBranchMatch(it.branchId) }
+            200 to listToJson(list)
+        }
+        method == "POST" && path == "/expenses" -> {
+            auth.requireAction(AppSection.EXPENSES, PermissionAction.ADD)
+            val dto = fromJson<ExpenseDto>(body)
+            val effBranch = if (auth.canAccessAllBranches) (dto.branchId ?: 1) else auth.entity.branchId
+            auth.requireBranchMatch(effBranch)
+            201 to toJson(voucherEngine.saveExpense(dto.copy(id = 0, branchId = effBranch), auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/expenses/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.EXPENSES, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/expenses/").removeSuffix("/post"))
+            val existing = dao.getExpenseById(id) ?: throw HttpNotFoundException("المصروف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            200 to toJson(voucherEngine.postExpense(id, auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/expenses/") && path.endsWith("/reverse") -> {
+            auth.requireAction(AppSection.EXPENSES, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/expenses/").removeSuffix("/reverse"))
+            val existing = dao.getExpenseById(id) ?: throw HttpNotFoundException("المصروف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val req = if (body.isBlank()) ReversalRequest() else fromJson<ReversalRequest>(body)
+            200 to toJson(voucherEngine.reverseExpense(id, req, auth.entity.username))
+        }
+        method == "PUT" && path.startsWith("/expenses/") -> {
+            auth.requireAction(AppSection.EXPENSES, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getExpenseById(id) ?: throw HttpNotFoundException("المصروف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            val dto = fromJson<ExpenseDto>(body)
+            200 to toJson(voucherEngine.saveExpense(dto.copy(id = id, branchId = existing.branchId), auth.entity.username))
+        }
+        method == "DELETE" && path.startsWith("/expenses/") -> {
+            auth.requireAction(AppSection.EXPENSES, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val existing = dao.getExpenseById(id) ?: throw HttpNotFoundException("المصروف غير موجود")
+            auth.requireBranchMatch(existing.branchId)
+            voucherEngine.deleteExpense(id, auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم حذف المصروف"))
+        }
+
+        // Opening Balances
+        method == "GET" && path == "/opening-balances" -> {
+            auth.requireView(AppSection.OPENING_BALANCES)
+            200 to listToJson(phase2.getOpeningBalances())
+        }
+        method == "POST" && path == "/opening-balances" -> {
+            auth.requireAction(AppSection.OPENING_BALANCES, PermissionAction.ADD)
+            val dto = fromJson<OpeningBalanceBatchDto>(body)
+            201 to toJson(phase2.saveOpeningBalance(dto.copy(id = 0), auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/opening-balances/") && path.endsWith("/post") -> {
+            auth.requireAction(AppSection.OPENING_BALANCES, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/opening-balances/").removeSuffix("/post"))
+            200 to toJson(phase2.postOpeningBalance(id, auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/opening-balances/") && path.endsWith("/reverse") -> {
+            auth.requireAction(AppSection.OPENING_BALANCES, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/opening-balances/").removeSuffix("/reverse"))
+            val req = if (body.isBlank()) ReversalRequest() else fromJson<ReversalRequest>(body)
+            200 to toJson(phase2.reverseOpeningBalance(id, req, auth.entity.username))
+        }
+        method == "PUT" && path.startsWith("/opening-balances/") -> {
+            auth.requireAction(AppSection.OPENING_BALANCES, PermissionAction.EDIT)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            val dto = fromJson<OpeningBalanceBatchDto>(body)
+            200 to toJson(phase2.saveOpeningBalance(dto.copy(id = id), auth.entity.username))
+        }
+        method == "DELETE" && path.startsWith("/opening-balances/") -> {
+            auth.requireAction(AppSection.OPENING_BALANCES, PermissionAction.DELETE)
+            val id = parsePositiveId(path.substringAfterLast("/"))
+            phase2.deleteOpeningBalance(id, auth.entity.username)
+            200 to toJson(ApiStatusResponse(true, "تم حذف دفعة الأرصدة الافتتاحية"))
+        }
+
+        // Fiscal Years & Financial Periods
+        method == "GET" && path == "/fiscal-years" -> {
+            auth.requireAnyView(AppSection.FISCAL_PERIODS, AppSection.OPENING_BALANCES, AppSection.JOURNAL_ENTRIES)
+            200 to listToJson(phase2.getFiscalYears())
+        }
+        method == "POST" && path == "/fiscal-years" -> {
+            auth.requireAction(AppSection.FISCAL_PERIODS, PermissionAction.ADD)
+            val req = fromJson<FiscalYearCreateRequest>(body)
+            201 to toJson(phase2.createFiscalYear(req, auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/fiscal-years/") && path.endsWith("/close") -> {
+            auth.requireAction(AppSection.FISCAL_PERIODS, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/fiscal-years/").removeSuffix("/close"))
+            200 to toJson(phase2.closeFiscalYear(id, auth.entity.username))
+        }
+        method == "GET" && path.startsWith("/financial-periods/") && path.endsWith("/close-preview") -> {
+            auth.requireView(AppSection.FISCAL_PERIODS)
+            val id = parsePositiveId(path.removePrefix("/financial-periods/").removeSuffix("/close-preview"))
+            200 to toJson(phase2.previewClosePeriod(id))
+        }
+        method == "POST" && path.startsWith("/financial-periods/") && path.endsWith("/close") -> {
+            auth.requireAction(AppSection.FISCAL_PERIODS, PermissionAction.POST)
+            val id = parsePositiveId(path.removePrefix("/financial-periods/").removeSuffix("/close"))
+            200 to toJson(phase2.closePeriod(id, auth.entity.username))
+        }
+        method == "POST" && path.startsWith("/financial-periods/") && path.endsWith("/reopen") -> {
+            auth.requireAction(AppSection.FISCAL_PERIODS, PermissionAction.EDIT)
+            val id = parsePositiveId(path.removePrefix("/financial-periods/").removeSuffix("/reopen"))
+            val req = fromJson<ReopenPeriodRequest>(body)
+            200 to toJson(phase2.reopenPeriod(id, req.reason, auth.entity.username))
+        }
+
+        // Reports & Audit
+        method == "GET" && path == "/reports/financial" -> {
+            auth.requireAnyView(
+                AppSection.REPORTS_FINANCIAL,
+                AppSection.REPORTS_SALES,
+                AppSection.REPORTS_CUSTOMERS,
+                AppSection.REPORTS_SUPPLIERS,
+                AppSection.REPORTS_PRODUCTS,
+                AppSection.REPORTS_AGING
+            )
+            200 to toJson(engine.getFinancialReport())
+        }
+        method == "GET" && path == "/reports/aging" -> {
+            auth.requireAnyView(AppSection.REPORTS_AGING, AppSection.REPORTS_CUSTOMERS, AppSection.REPORTS_SUPPLIERS, AppSection.REPORTS_FINANCIAL)
+            val type = queryParams["type"] ?: "customer"
+            val asOf = queryParams["asOf"]
+            200 to toJson(phase2.getAgingReport(type, asOf))
+        }
+        method == "GET" && path == "/reports/cash-bank" -> {
+            auth.requireAnyView(AppSection.REPORTS_AGING, AppSection.REPORTS_FINANCIAL, AppSection.RECEIPT_VOUCHERS, AppSection.PAYMENT_VOUCHERS)
+            200 to toJson(phase2.getCashBankSummary(queryParams["from"], queryParams["to"]))
+        }
+        method == "GET" && path == "/audit-logs" -> {
+            auth.requireAnyView(AppSection.SETTINGS_USERS, AppSection.SETTINGS_GENERAL)
+            val list = dao.getAuditLogs().map { AuditLogDto(it.id, it.tableName, it.action, it.userName, it.summary, it.createdAt) }
+            200 to listToJson(list)
+        }
+        else -> null
     }
 
     private fun validateProductDto(dto: ProductDto) {

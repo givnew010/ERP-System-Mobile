@@ -1,11 +1,23 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import { AccountType, Prisma, SystemAccountKey } from '@prisma/client';
 import {
   prisma,
+  DomainError,
+  computeTaxAndNet,
+  dec,
+  findFinancialPeriodForDate,
+  getSystemAccountId,
   nextSequence,
   postSalesInvoice,
   postPurchaseInvoice,
   recordAuditLog,
+  resolveCurrencyAndRate,
+  roundMoney,
+  toBaseAmount,
+  toUtcDateOnly,
 } from '../services/accountingService';
+import { getAccountsTree } from '../services/accountingPhase2Service';
+import phase2Routes from './phase2Routes';
 import {
   buildSectionPermissionsDto,
   issueJwt,
@@ -52,6 +64,9 @@ const asyncHandler =
     Promise.resolve(fn(req, res, next)).catch((err) => handleRouteError(res, err));
 
 function handleRouteError(res: Response, err: any) {
+  if (err instanceof DomainError) {
+    return res.status(err.statusCode).json({ error: err.message });
+  }
   if (err && typeof err.code === 'string') {
     if (err.code === 'P2002') {
       return res.status(400).json({ error: 'توجد قيمة مكررة تتعارض مع سجل حالي' });
@@ -289,43 +304,88 @@ router.get(
       ? {}
       : { branchId: auth.branchId };
 
-    const [salesAgg, purchasesAgg, productsCount, customersCount, suppliersCount, stocks] =
-      await Promise.all([
-        prisma.invoiceSales.aggregate({
-          where: { status: 'posted', ...branchFilter },
-          _sum: { netAmount: true },
-          _count: true,
-        }),
-        prisma.invoicePurchase.aggregate({
-          where: { status: 'posted', ...branchFilter },
-          _sum: { netAmount: true },
-          _count: true,
-        }),
-        prisma.product.count(),
-        prisma.customer.count(),
-        prisma.supplier.count(),
-        prisma.productStock.findMany({
-          where: canAccessAllBranches(auth)
-            ? {}
-            : { warehouse: { branchId: auth.branchId } },
-          include: { productUnits: true },
-        }),
-      ]);
-
-    const inventoryValue = stocks.reduce((sum, st) => {
-      const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
-      return sum + st.quantity * (base?.costPrice ?? 0);
-    }, 0);
-
-    res.json({
-      totalSales: salesAgg._sum.netAmount ?? 0,
-      postedSalesCount: salesAgg._count,
-      totalPurchases: purchasesAgg._sum.netAmount ?? 0,
-      postedPurchasesCount: purchasesAgg._count,
-      inventoryValue,
+    const [
+      salesRows,
+      purchasesRows,
+      salesReturnsRows,
+      purchaseReturnsRows,
       productsCount,
       customersCount,
       suppliersCount,
+      stocks,
+      cashAccId,
+    ] = await Promise.all([
+      prisma.invoiceSales.findMany({
+        where: { status: 'posted', ...branchFilter },
+        select: { netAmount: true, baseNetAmount: true },
+      }),
+      prisma.invoicePurchase.findMany({
+        where: { status: 'posted', ...branchFilter },
+        select: { netAmount: true, baseNetAmount: true },
+      }),
+      prisma.salesReturn.findMany({
+        where: { status: 'posted', ...branchFilter },
+        select: { netAmount: true, baseNetAmount: true },
+      }),
+      prisma.purchaseReturn.findMany({
+        where: { status: 'posted', ...branchFilter },
+        select: { netAmount: true, baseNetAmount: true },
+      }),
+      prisma.product.count(),
+      prisma.customer.count(),
+      prisma.supplier.count(),
+      prisma.productStock.findMany({
+        where: canAccessAllBranches(auth)
+          ? {}
+          : { warehouse: { branchId: auth.branchId } },
+        include: { productUnits: true },
+      }),
+      getSystemAccountId(SystemAccountKey.CASH).catch(() => null),
+    ]);
+
+    const sumBaseOrNet = (rows: Array<{ netAmount: number; baseNetAmount: Prisma.Decimal }>) =>
+      roundMoney(
+        rows.reduce((acc, r) => {
+          const base = Number(r.baseNetAmount ?? 0);
+          return acc.add(dec(base > 0 ? base : r.netAmount));
+        }, new Prisma.Decimal(0))
+      );
+
+    const inventoryValue = roundMoney(
+      stocks.reduce((sum, st) => {
+        const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
+        return sum.add(dec(st.quantity).mul(dec(base?.costPrice ?? 0)));
+      }, new Prisma.Decimal(0))
+    );
+
+    let cashBalance = 0;
+    if (cashAccId) {
+      const cashLines = await prisma.journalLine.findMany({
+        where: {
+          accountId: cashAccId,
+          ...branchFilter,
+          journalEntry: { status: { in: ['posted', 'reversed'] } },
+        },
+        select: { debit: true, credit: true },
+      });
+      const totalD = cashLines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0));
+      const totalC = cashLines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0));
+      cashBalance = roundMoney(totalD.sub(totalC));
+    }
+
+    res.json({
+      totalSales: sumBaseOrNet(salesRows),
+      postedSalesCount: salesRows.length,
+      totalPurchases: sumBaseOrNet(purchasesRows),
+      postedPurchasesCount: purchasesRows.length,
+      totalSalesReturns: sumBaseOrNet(salesReturnsRows),
+      totalPurchaseReturns: sumBaseOrNet(purchaseReturnsRows),
+      inventoryValue,
+      cashBalance,
+      productsCount,
+      customersCount,
+      suppliersCount,
+      lowStockCount: stocks.filter((s) => s.quantity <= 5).length,
     });
   })
 );
@@ -349,6 +409,11 @@ router.get(
       purchaseInvoice,
       purchaseReturn,
       adjustment,
+      journalEntry,
+      receiptVoucher,
+      paymentVoucher,
+      expense,
+      openingBatch,
     ] = await Promise.all([
       prisma.branch.aggregate({ _max: { no: true } }),
       prisma.warehouse.aggregate({ _max: { no: true } }),
@@ -364,6 +429,11 @@ router.get(
       prisma.invoicePurchase.aggregate({ _max: { invoiceNo: true } }),
       prisma.purchaseReturn.aggregate({ _max: { invoiceNo: true } }),
       prisma.inventoryAdjustment.aggregate({ _max: { id: true } }),
+      prisma.journalEntry.aggregate({ _max: { entryNo: true, id: true } }),
+      prisma.receiptVoucher.aggregate({ _max: { no: true } }),
+      prisma.paymentVoucher.aggregate({ _max: { no: true } }),
+      prisma.expense.aggregate({ _max: { no: true } }),
+      prisma.openingBalanceBatch.aggregate({ _max: { no: true } }),
     ]);
     res.json({
       branch: (branch._max.no ?? 0) + 1,
@@ -380,6 +450,11 @@ router.get(
       purchaseInvoice: (purchaseInvoice._max.invoiceNo ?? 100) + 1,
       purchaseReturn: (purchaseReturn._max.invoiceNo ?? 100) + 1,
       adjustment: (adjustment._max.id ?? 100) + 1,
+      journalEntry: Math.max(journalEntry._max.entryNo ?? 0, journalEntry._max.id ?? 0) + 1,
+      receiptVoucher: (receiptVoucher._max.no ?? 0) + 1,
+      paymentVoucher: (paymentVoucher._max.no ?? 0) + 1,
+      expense: (expense._max.no ?? 0) + 1,
+      openingBatch: (openingBatch._max.no ?? 0) + 1,
     });
   })
 );
@@ -663,6 +738,11 @@ router.get(
     'sales_return',
     'purchase_return',
     'settings_general',
+    'journal_entries',
+    'receipt_vouchers',
+    'payment_vouchers',
+    'expenses',
+    'opening_balances',
   ]),
   asyncHandler(async (_req, res) => {
     res.json(await prisma.currency.findMany({ orderBy: { id: 'desc' } }));
@@ -896,6 +976,9 @@ router.get(
     'sales_return',
     'reports_customers',
     'reports_sales',
+    'receipt_vouchers',
+    'opening_balances',
+    'reports_aging',
   ]),
   asyncHandler(async (_req, res) => {
     res.json(await prisma.customer.findMany({ orderBy: { id: 'desc' } }));
@@ -1004,6 +1087,9 @@ router.get(
     'purchase_invoice',
     'purchase_return',
     'reports_suppliers',
+    'payment_vouchers',
+    'opening_balances',
+    'reports_aging',
   ]),
   asyncHandler(async (_req, res) => {
     res.json(await prisma.supplier.findMany({ orderBy: { id: 'desc' } }));
@@ -1197,17 +1283,32 @@ router.post(
       ? whBranchId ?? auth.branchId
       : auth.branchId;
 
+    const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
+    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      body.currencyId,
+      body.exchangeRate ?? null
+    );
+    const period = await findFinancialPeriodForDate(invDate);
     const no = await nextSequence('sales_invoice');
-    const totalAmount = body.items.reduce((s, i) => s + i.quantity * i.price, 0);
-    const discountTotal = body.items.reduce((s, i) => s + i.discount, 0);
-    const taxable = Math.max(0, totalAmount - discountTotal);
-    const taxAmount = Number((taxable * 0.15).toFixed(2));
-    const netAmount = Number((taxable + taxAmount).toFixed(2));
+    const totalAmount = roundMoney(
+      body.items.reduce(
+        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
+        new Prisma.Decimal(0)
+      ),
+      currency.decimal
+    );
+    const discountTotal = roundMoney(
+      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
+      currency.decimal
+    );
+    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
+    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
+    const baseNetAmount = toBaseAmount(netAmount, fxRate);
 
     const created = await prisma.invoiceSales.create({
       data: {
         no,
-        date: body.date ? new Date(body.date) : new Date(),
+        date: invDate,
         isCash: body.paymentType === 'cash',
         paymentType: body.paymentType,
         status: 'draft',
@@ -1215,11 +1316,15 @@ router.post(
         warehouseId: body.warehouseId,
         branchId: effectiveBranchId,
         userId: auth.id,
-        currencyId: body.currencyId,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        financialPeriodId: period?.id ?? null,
         totalAmount,
         discountTotal,
         taxAmount,
         netAmount,
+        baseNetAmount,
+        paidAmount: 0,
         note: body.note ?? null,
         items: {
           create: body.items.map((i) => ({
@@ -1232,9 +1337,78 @@ router.post(
           })),
         },
       },
-      include: { items: true, customer: true },
+      include: { items: true, customer: true, currency: true },
     });
     res.status(201).json(created);
+  })
+);
+router.put(
+  '/sales-invoices/:id',
+  requirePermission('sales_invoice', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const existing = await prisma.invoiceSales.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    if (existing.status !== 'draft') {
+      return res.status(400).json({ error: 'لا يمكن تعديل فاتورة مبيعات مرحلة' });
+    }
+    const body = parseBody(salesInvoiceSchema, req, res);
+    if (!body) return;
+    const invDate = body.date ? toUtcDateOnly(body.date) : existing.date ?? toUtcDateOnly(new Date());
+    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      body.currencyId,
+      body.exchangeRate ?? null
+    );
+    const period = await findFinancialPeriodForDate(invDate);
+    const totalAmount = roundMoney(
+      body.items.reduce(
+        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
+        new Prisma.Decimal(0)
+      ),
+      currency.decimal
+    );
+    const discountTotal = roundMoney(
+      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
+      currency.decimal
+    );
+    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
+    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
+    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+
+    await prisma.invoiceSalesItem.deleteMany({ where: { invoiceId: id } });
+    const updated = await prisma.invoiceSales.update({
+      where: { id },
+      data: {
+        date: invDate,
+        isCash: body.paymentType === 'cash',
+        paymentType: body.paymentType,
+        customerId: body.customerId ?? null,
+        warehouseId: body.warehouseId,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        financialPeriodId: period?.id ?? null,
+        totalAmount,
+        discountTotal,
+        taxAmount,
+        netAmount,
+        baseNetAmount,
+        note: body.note ?? null,
+        items: {
+          create: body.items.map((i) => ({
+            productStockId: i.productStockId,
+            unitName: i.unitName,
+            factor: i.factor,
+            quantity: i.quantity,
+            price: i.price,
+            discount: i.discount,
+          })),
+        },
+      },
+      include: { items: true, customer: true, currency: true },
+    });
+    res.json(updated);
   })
 );
 router.post(
@@ -1247,11 +1421,7 @@ router.post(
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
     if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
 
-    try {
-      res.json(await postSalesInvoice(id, req.auth!.id));
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'تعذر ترحيل الفاتورة' });
-    }
+    res.json(await postSalesInvoice(id, req.auth!.id, req.auth!.username));
   })
 );
 router.delete(
@@ -1296,46 +1466,148 @@ router.post(
       ? whBranchId ?? auth.branchId
       : auth.branchId;
 
+    const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
+    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      body.currencyId,
+      body.exchangeRate ?? null
+    );
+    const period = await findFinancialPeriodForDate(invDate);
     const invoiceNo = await nextSequence('purchase_invoice');
-    const totalAmount = body.items.reduce((s, i) => s + i.quantity * i.price, 0);
-    const discountTotal = body.items.reduce((s, i) => s + i.discount, 0);
-    const taxable = Math.max(0, totalAmount - discountTotal);
-    const taxAmount = Number((taxable * 0.15).toFixed(2));
-    const netAmount = Number((taxable + taxAmount).toFixed(2));
+    const totalAmount = roundMoney(
+      body.items.reduce(
+        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
+        new Prisma.Decimal(0)
+      ),
+      currency.decimal
+    );
+    const discountTotal = roundMoney(
+      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
+      currency.decimal
+    );
+    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
+    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
+    const baseNetAmount = toBaseAmount(netAmount, fxRate);
 
     const created = await prisma.invoicePurchase.create({
       data: {
         invoiceNo,
-        date: body.date ? new Date(body.date) : new Date(),
+        date: invDate,
         supplierId: body.supplierId,
         warehouseId: body.warehouseId,
         branchId: effectiveBranchId,
         userId: auth.id,
-        currencyId: body.currencyId,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
         total: netAmount,
         totalAmount,
         discountTotal,
         taxAmount,
         netAmount,
+        baseNetAmount,
+        paidAmount: 0,
         note: body.note ?? null,
         status: 'draft',
         items: {
-          create: body.items.map((i) => ({
-            productId: i.productId,
-            unitId: i.unitId ?? null,
-            productUnitId: i.productUnitId ?? null,
-            quantity: i.quantity,
-            price: i.price,
-            discount: i.discount,
-            total: Math.max(0, i.quantity * i.price - i.discount),
-            totalLineAmount: Math.max(0, i.quantity * i.price - i.discount),
-          })),
+          create: body.items.map((i) => {
+            const lineTotal = Math.max(
+              0,
+              roundMoney(dec(i.quantity).mul(dec(i.price)).sub(dec(i.discount)).toNumber(), currency.decimal)
+            );
+            return {
+              productId: i.productId,
+              unitId: i.unitId ?? null,
+              productUnitId: i.productUnitId ?? null,
+              quantity: i.quantity,
+              price: i.price,
+              discount: i.discount,
+              total: lineTotal,
+              totalLineAmount: lineTotal,
+            };
+          }),
         },
       },
-      include: { items: true, supplier: true },
+      include: { items: true, supplier: true, currency: true },
     });
     res.status(201).json(created);
+  })
+);
+router.put(
+  '/purchase-invoices/:id',
+  requirePermission('purchase_invoice', 'edit'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const existing = await prisma.invoicePurchase.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    if (existing.status !== 'draft') {
+      return res.status(400).json({ error: 'لا يمكن تعديل فاتورة مشتريات مرحلة' });
+    }
+    const body = parseBody(purchaseInvoiceSchema, req, res);
+    if (!body) return;
+    const invDate = body.date ? toUtcDateOnly(body.date) : existing.date ?? toUtcDateOnly(new Date());
+    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      body.currencyId,
+      body.exchangeRate ?? null
+    );
+    const period = await findFinancialPeriodForDate(invDate);
+    const totalAmount = roundMoney(
+      body.items.reduce(
+        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
+        new Prisma.Decimal(0)
+      ),
+      currency.decimal
+    );
+    const discountTotal = roundMoney(
+      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
+      currency.decimal
+    );
+    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
+    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
+    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+
+    await prisma.invoicePurchaseItem.deleteMany({ where: { invoiceId: id } });
+    const updated = await prisma.invoicePurchase.update({
+      where: { id },
+      data: {
+        date: invDate,
+        supplierId: body.supplierId,
+        warehouseId: body.warehouseId,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        financialPeriodId: period?.id ?? null,
+        paymentType: body.paymentType,
+        total: netAmount,
+        totalAmount,
+        discountTotal,
+        taxAmount,
+        netAmount,
+        baseNetAmount,
+        note: body.note ?? null,
+        items: {
+          create: body.items.map((i) => {
+            const lineTotal = Math.max(
+              0,
+              roundMoney(dec(i.quantity).mul(dec(i.price)).sub(dec(i.discount)).toNumber(), currency.decimal)
+            );
+            return {
+              productId: i.productId,
+              unitId: i.unitId ?? null,
+              productUnitId: i.productUnitId ?? null,
+              quantity: i.quantity,
+              price: i.price,
+              discount: i.discount,
+              total: lineTotal,
+              totalLineAmount: lineTotal,
+            };
+          }),
+        },
+      },
+      include: { items: true, supplier: true, currency: true },
+    });
+    res.json(updated);
   })
 );
 router.post(
@@ -1348,36 +1620,14 @@ router.post(
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
     if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
 
-    try {
-      res.json(await postPurchaseInvoice(id, req.auth!.id));
-    } catch (err: any) {
-      res.status(400).json({ error: err?.message || 'تعذر ترحيل الفاتورة' });
-    }
+    res.json(await postPurchaseInvoice(id, req.auth!.id, req.auth!.username));
   })
 );
 
-// ==================== Chart of Accounts, Journal Entries, Financial Reports, Audit Logs ====================
-router.get(
-  '/accounts',
-  requireAnyView(['chart_of_accounts', 'reports_financial']),
-  asyncHandler(async (_req, res) => {
-    res.json(await prisma.account.findMany({ orderBy: { code: 'asc' } }));
-  })
-);
-router.get(
-  '/journal-entries',
-  requireAnyView(['journal_entries', 'reports_financial']),
-  asyncHandler(async (req, res) => {
-    const auth = req.auth!;
-    res.json(
-      await prisma.journalEntry.findMany({
-        where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
-        include: { lines: { include: { account: true } } },
-        orderBy: { id: 'desc' },
-      })
-    );
-  })
-);
+// ==================== Phase 2 Routes (COA, Manual JEs, Vouchers, Expenses, Opening Balances, Periods, Aging/Cash Reports) ====================
+router.use(phase2Routes);
+
+// ==================== Financial Reports & Audit Logs ====================
 router.get(
   '/reports/financial',
   requireAnyView([
@@ -1386,23 +1636,39 @@ router.get(
     'reports_customers',
     'reports_suppliers',
     'reports_products',
+    'reports_aging',
   ]),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
-    const accounts = await prisma.account.findMany({
-      include: {
-        journalLines: {
-          where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
-        },
-      },
-      orderBy: { code: 'asc' },
+    const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
+    const trialBalance = await getAccountsTree(branchId);
+
+    const leafSum = (type: AccountType, creditFirst: boolean) =>
+      roundMoney(
+        trialBalance
+          .filter((a) => a.type === type && a.isLeaf)
+          .reduce(
+            (s, a) =>
+              s.add(creditFirst ? dec(a.creditTotal).sub(dec(a.debitTotal)) : dec(a.debitTotal).sub(dec(a.creditTotal))),
+            new Prisma.Decimal(0)
+          )
+      );
+
+    const totalRevenue = leafSum(AccountType.REVENUE, true);
+    const totalExpense = leafSum(AccountType.EXPENSE, false);
+    const totalAssets = leafSum(AccountType.ASSET, false);
+    const totalLiabilities = leafSum(AccountType.LIABILITY, true);
+    const totalEquity = leafSum(AccountType.EQUITY, true);
+
+    res.json({
+      trialBalance,
+      totalRevenue,
+      totalExpense,
+      netProfit: roundMoney(totalRevenue - totalExpense),
+      totalAssets,
+      totalLiabilities,
+      totalEquity,
     });
-    const trialBalance = accounts.map((a) => {
-      const debit = a.journalLines.reduce((s, l) => s + Number(l.debit), 0);
-      const credit = a.journalLines.reduce((s, l) => s + Number(l.credit), 0);
-      return { code: a.code, name: a.name, type: a.type, debit, credit, balance: debit - credit };
-    });
-    res.json({ trialBalance });
   })
 );
 router.get(

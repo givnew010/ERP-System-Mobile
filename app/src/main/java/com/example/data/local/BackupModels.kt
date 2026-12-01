@@ -97,6 +97,15 @@ data class JsonBackupTables(
     @Json(name = "accounts") val accounts: List<AccountEntity> = emptyList(),
     @Json(name = "journal_entries") val journal_entries: List<JournalEntryEntity> = emptyList(),
     @Json(name = "journal_lines") val journal_lines: List<JournalLineEntity> = emptyList(),
+    @Json(name = "fiscal_years") val fiscal_years: List<FiscalYearEntity> = emptyList(),
+    @Json(name = "financial_periods") val financial_periods: List<FinancialPeriodEntity> = emptyList(),
+    @Json(name = "receipt_vouchers") val receipt_vouchers: List<ReceiptVoucherEntity> = emptyList(),
+    @Json(name = "receipt_voucher_allocations") val receipt_voucher_allocations: List<ReceiptVoucherAllocationEntity> = emptyList(),
+    @Json(name = "payment_vouchers") val payment_vouchers: List<PaymentVoucherEntity> = emptyList(),
+    @Json(name = "payment_voucher_allocations") val payment_voucher_allocations: List<PaymentVoucherAllocationEntity> = emptyList(),
+    @Json(name = "expenses") val expenses: List<ExpenseEntity> = emptyList(),
+    @Json(name = "opening_balance_batches") val opening_balance_batches: List<OpeningBalanceBatchEntity> = emptyList(),
+    @Json(name = "opening_balance_lines") val opening_balance_lines: List<OpeningBalanceLineEntity> = emptyList(),
     @Json(name = "audit_logs") val audit_logs: List<AuditLogEntity> = emptyList(),
     @Json(name = "sequences") val sequences: List<SequenceEntity> = emptyList()
 ) {
@@ -126,6 +135,15 @@ data class JsonBackupTables(
         "accounts" to accounts.size,
         "journal_entries" to journal_entries.size,
         "journal_lines" to journal_lines.size,
+        "fiscal_years" to fiscal_years.size,
+        "financial_periods" to financial_periods.size,
+        "receipt_vouchers" to receipt_vouchers.size,
+        "receipt_voucher_allocations" to receipt_voucher_allocations.size,
+        "payment_vouchers" to payment_vouchers.size,
+        "payment_voucher_allocations" to payment_voucher_allocations.size,
+        "expenses" to expenses.size,
+        "opening_balance_batches" to opening_balance_batches.size,
+        "opening_balance_lines" to opening_balance_lines.size,
         "audit_logs" to audit_logs.size,
         "sequences" to sequences.size
     )

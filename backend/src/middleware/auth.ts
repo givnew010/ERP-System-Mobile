@@ -53,20 +53,26 @@ const ALL_SECTION_ROUTES = [
   'customers',
   'sales_invoice',
   'sales_return',
+  'receipt_vouchers',
   'suppliers',
   'purchase_invoice',
   'purchase_return',
+  'payment_vouchers',
   'categories',
   'units',
   'products',
   'inventory_count',
   'chart_of_accounts',
   'journal_entries',
+  'expenses',
+  'opening_balances',
+  'fiscal_periods',
   'reports_sales',
   'reports_products',
   'reports_suppliers',
   'reports_customers',
   'reports_financial',
+  'reports_aging',
   'settings_users',
   'settings_currencies',
   'settings_branches',
@@ -74,6 +80,16 @@ const ALL_SECTION_ROUTES = [
   'settings_general',
   'settings_backup',
 ] as const;
+
+const FALLBACK_PARENT_ROUTE: Partial<Record<string, string>> = {
+  receipt_vouchers: 'sales_invoice',
+  payment_vouchers: 'purchase_invoice',
+  expenses: 'journal_entries',
+  opening_balances: 'journal_entries',
+  fiscal_periods: 'journal_entries',
+  reports_aging: 'reports_financial',
+  settings_backup: 'settings_general',
+};
 
 export interface AuthUserContext {
   id: number;
@@ -124,6 +140,15 @@ export function buildSectionPermissionsDto(
   // If DB RolePermission table has no explicit permission entries assigned for a non-admin role,
   // grant balanced accountant defaults (excluding sensitive admin settings).
   const hasExplicitCodes = codes.size > 0;
+  const routeActions = (r: string) => ({
+    canView: codes.has(`${r}:view`),
+    canAdd: codes.has(`${r}:add`),
+    canEdit: codes.has(`${r}:edit`),
+    canDelete: codes.has(`${r}:delete`),
+    canPost: codes.has(`${r}:post`),
+    canPrint: codes.has(`${r}:print`),
+  });
+
   const permissionsDto: SectionPermissionDto[] = ALL_SECTION_ROUTES.map((route) => {
     if (!hasExplicitCodes) {
       const restricted =
@@ -140,15 +165,18 @@ export function buildSectionPermissionsDto(
         canPrint: !restricted,
       };
     }
-    const canView = codes.has(`${route}:view`);
+    const hasExact = Array.from(codes).some((c) => c.startsWith(`${route}:`));
+    const effectiveRoute =
+      hasExact || !FALLBACK_PARENT_ROUTE[route] ? route : FALLBACK_PARENT_ROUTE[route]!;
+    const acts = routeActions(effectiveRoute);
     return {
       sectionRoute: route,
-      canView,
-      canAdd: canView && codes.has(`${route}:add`),
-      canEdit: canView && codes.has(`${route}:edit`),
-      canDelete: canView && codes.has(`${route}:delete`),
-      canPost: canView && codes.has(`${route}:post`),
-      canPrint: canView && codes.has(`${route}:print`),
+      canView: acts.canView,
+      canAdd: acts.canView && acts.canAdd,
+      canEdit: acts.canView && acts.canEdit,
+      canDelete: acts.canView && acts.canDelete,
+      canPost: acts.canView && acts.canPost,
+      canPrint: acts.canView && acts.canPrint,
     };
   });
 

@@ -66,20 +66,26 @@ model Unit {
 }
 
 model Currency {
-  id               Int               @id @default(autoincrement())
-  no               Int?              @unique
-  code             String            @unique
-  name             String
-  symbol           String?
-  decimal          Int               @default(2)
-  exchangeRate     Float             @default(1)
-  isDefault        Boolean           @default(false)
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-  invoiceSales     InvoiceSales[]
-  invoicePurchases InvoicePurchase[]
-  salesReturns     SalesReturn[]
-  purchaseReturns  PurchaseReturn[]
+  id                  Int                  @id @default(autoincrement())
+  no                  Int?                 @unique
+  code                String               @unique
+  name                String
+  symbol              String?
+  decimal             Int                  @default(2)
+  exchangeRate        Float                @default(1)
+  isDefault           Boolean              @default(false)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  invoiceSales        InvoiceSales[]
+  invoicePurchases    InvoicePurchase[]
+  salesReturns        SalesReturn[]
+  purchaseReturns     PurchaseReturn[]
+  journalEntries      JournalEntry[]
+  journalLines        JournalLine[]
+  receiptVouchers     ReceiptVoucher[]
+  paymentVouchers     PaymentVoucher[]
+  expenses            Expense[]
+  openingBalanceLines OpeningBalanceLine[]
 }
 
 model User {
@@ -178,42 +184,46 @@ model ProductUnit {
 }
 
 model Customer {
-  id             Int            @id @default(autoincrement())
-  no             Int?           @unique
-  name           String
-  email          String?
-  phone          String?
-  address        String?
-  taxNumber      String?
-  commercialReg  String?
-  customerType   String?
-  isActive       Boolean        @default(true)
-  openingBalance Float          @default(0)
-  balanceType    String         @default("debit")
-  currentBalance Float          @default(0)
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  salesInvoices  InvoiceSales[]
-  salesReturns   SalesReturn[]
+  id                  Int                  @id @default(autoincrement())
+  no                  Int?                 @unique
+  name                String
+  email               String?
+  phone               String?
+  address             String?
+  taxNumber           String?
+  commercialReg       String?
+  customerType        String?
+  isActive            Boolean              @default(true)
+  openingBalance      Float                @default(0)
+  balanceType         String               @default("debit")
+  currentBalance      Float                @default(0)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  salesInvoices       InvoiceSales[]
+  salesReturns        SalesReturn[]
+  receiptVouchers     ReceiptVoucher[]
+  openingBalanceLines OpeningBalanceLine[]
 }
 
 model Supplier {
-  id               Int               @id @default(autoincrement())
-  no               Int?              @unique
-  name             String
-  email            String?
-  phone            String?
-  address          String?
-  commercialReg    String?
-  supplierType     String?
-  isActive         Boolean           @default(true)
-  openingBalance   Float             @default(0)
-  balanceType      String            @default("credit")
-  currentBalance   Float             @default(0)
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-  purchaseInvoices InvoicePurchase[]
-  purchaseReturns  PurchaseReturn[]
+  id                  Int                  @id @default(autoincrement())
+  no                  Int?                 @unique
+  name                String
+  email               String?
+  phone               String?
+  address             String?
+  commercialReg       String?
+  supplierType        String?
+  isActive            Boolean              @default(true)
+  openingBalance      Float                @default(0)
+  balanceType         String               @default("credit")
+  currentBalance      Float                @default(0)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  purchaseInvoices    InvoicePurchase[]
+  purchaseReturns     PurchaseReturn[]
+  paymentVouchers     PaymentVoucher[]
+  openingBalanceLines OpeningBalanceLine[]
 }
 
 model Discount {
@@ -303,26 +313,32 @@ model InventoryAdjustmentItem {
 
 // #region الجداول الفواتير
 model InvoiceSales {
-  id           Int                @id @default(autoincrement())
-  no           Int?               @unique
-  date         DateTime?          @db.Date
-  isCash       Boolean            @default(false)
-  paymentType  String             @default("cash")
-  status       String             @default("draft")
-  customer     Customer?          @relation(fields: [customerId], references: [id])
-  customerId   Int?
-  currencyId   Int?
-  currency     Currency?          @relation(fields: [currencyId], references: [id])
-  warehouseId  Int?
-  userId       Int?
-  branchId     Int?
-  totalAmount  Float              @default(0)
-  discountTotal Float             @default(0)
-  taxAmount    Float              @default(0)
-  netAmount    Float              @default(0)
-  note         String?
-  items        InvoiceSalesItem[]
-  salesReturns SalesReturn[]
+  id                 Int                        @id @default(autoincrement())
+  no                 Int?                       @unique
+  date               DateTime?                  @db.Date
+  isCash             Boolean                    @default(false)
+  paymentType        String                     @default("cash")
+  status             String                     @default("draft")
+  customer           Customer?                  @relation(fields: [customerId], references: [id])
+  customerId         Int?
+  currencyId         Int?
+  currency           Currency?                  @relation(fields: [currencyId], references: [id])
+  exchangeRate       Decimal                    @default(1) @db.Decimal(18, 6)
+  warehouseId        Int?
+  userId             Int?
+  branchId           Int?
+  financialPeriodId  Int?
+  financialPeriod    FinancialPeriod?           @relation(fields: [financialPeriodId], references: [id])
+  totalAmount        Float                      @default(0)
+  discountTotal      Float                      @default(0)
+  taxAmount          Float                      @default(0)
+  netAmount          Float                      @default(0)
+  baseNetAmount      Decimal                    @default(0) @db.Decimal(18, 2)
+  paidAmount         Decimal                    @default(0) @db.Decimal(18, 2)
+  note               String?
+  items              InvoiceSalesItem[]
+  salesReturns       SalesReturn[]
+  receiptAllocations ReceiptVoucherAllocation[]
 }
 
 model InvoiceSalesItem {
@@ -339,26 +355,32 @@ model InvoiceSalesItem {
 }
 
 model InvoicePurchase {
-  id              Int                   @id @default(autoincrement())
-  date            DateTime              @default(now())
-  supplier        Supplier              @relation(fields: [supplierId], references: [id])
-  supplierId      Int
-  currencyId      Int?
-  currency        Currency?             @relation(fields: [currencyId], references: [id])
-  userId          Int?
-  warehouseId     Int
-  branchId        Int?
-  total           Decimal               @db.Decimal(18, 2)
-  invoiceNo       Int?                  @unique
-  note            String?
-  paymentType     String?
-  totalAmount     Float                 @default(0)
-  discountTotal   Float                 @default(0)
-  netAmount       Float                 @default(0)
-  taxAmount       Float                 @default(0)
-  status          String                @default("draft")
-  items           InvoicePurchaseItem[]
-  purchaseReturns PurchaseReturn[]
+  id                 Int                         @id @default(autoincrement())
+  date               DateTime                    @default(now())
+  supplier           Supplier                    @relation(fields: [supplierId], references: [id])
+  supplierId         Int
+  currencyId         Int?
+  currency           Currency?                   @relation(fields: [currencyId], references: [id])
+  exchangeRate       Decimal                     @default(1) @db.Decimal(18, 6)
+  userId             Int?
+  warehouseId        Int
+  branchId           Int?
+  financialPeriodId  Int?
+  financialPeriod    FinancialPeriod?            @relation(fields: [financialPeriodId], references: [id])
+  total              Decimal                     @db.Decimal(18, 2)
+  invoiceNo          Int?                        @unique
+  note               String?
+  paymentType        String?
+  totalAmount        Float                       @default(0)
+  discountTotal      Float                       @default(0)
+  netAmount          Float                       @default(0)
+  baseNetAmount      Decimal                     @default(0) @db.Decimal(18, 2)
+  paidAmount         Decimal                     @default(0) @db.Decimal(18, 2)
+  taxAmount          Float                       @default(0)
+  status             String                      @default("draft")
+  items              InvoicePurchaseItem[]
+  purchaseReturns    PurchaseReturn[]
+  paymentAllocations PaymentVoucherAllocation[]
 }
 
 model InvoicePurchaseItem {
@@ -379,28 +401,32 @@ model InvoicePurchaseItem {
 }
 
 model PurchaseReturn {
-  id              Int                  @id @default(autoincrement())
-  invoiceNo       Int?                 @unique
-  date            DateTime             @default(now())
-  purchaseId      Int
-  supplierId      Int
-  userId          Int?
-  warehouseId     Int
-  branchId        Int?
-  paymentType     String               @default("cash")
-  status          String               @default("draft")
-  total           Decimal              @db.Decimal(18, 2)
-  taxAmount       Float                @default(0)
-  netAmount       Float                @default(0)
-  note            String?
-  currencyId      Int?
-  invoicePurchase InvoicePurchase      @relation(fields: [purchaseId], references: [id])
-  currency        Currency?            @relation(fields: [currencyId], references: [id])
-  supplier        Supplier             @relation(fields: [supplierId], references: [id])
-  user            User?                @relation(fields: [userId], references: [id])
-  warehouse       Warehouse            @relation(fields: [warehouseId], references: [id])
-  branch          Branch?              @relation(fields: [branchId], references: [id])
-  items           PurchaseReturnItem[]
+  id                Int                  @id @default(autoincrement())
+  invoiceNo         Int?                 @unique
+  date              DateTime             @default(now())
+  purchaseId        Int
+  supplierId        Int
+  userId            Int?
+  warehouseId       Int
+  branchId          Int?
+  financialPeriodId Int?
+  paymentType       String               @default("cash")
+  status            String               @default("draft")
+  total             Decimal              @db.Decimal(18, 2)
+  taxAmount         Float                @default(0)
+  netAmount         Float                @default(0)
+  baseNetAmount     Decimal              @default(0) @db.Decimal(18, 2)
+  note              String?
+  currencyId        Int?
+  exchangeRate      Decimal              @default(1) @db.Decimal(18, 6)
+  invoicePurchase   InvoicePurchase      @relation(fields: [purchaseId], references: [id])
+  currency          Currency?            @relation(fields: [currencyId], references: [id])
+  supplier          Supplier             @relation(fields: [supplierId], references: [id])
+  user              User?                @relation(fields: [userId], references: [id])
+  warehouse         Warehouse            @relation(fields: [warehouseId], references: [id])
+  branch            Branch?              @relation(fields: [branchId], references: [id])
+  financialPeriod   FinancialPeriod?     @relation(fields: [financialPeriodId], references: [id])
+  items             PurchaseReturnItem[]
 }
 
 model PurchaseReturnItem {
@@ -417,28 +443,32 @@ model PurchaseReturnItem {
 }
 
 model SalesReturn {
-  id           Int               @id @default(autoincrement())
-  date         DateTime          @default(now())
-  saleId       Int
-  customerId   Int
-  userId       Int?
-  warehouseId  Int
-  branchId     Int?
-  paymentType  String            @default("cash")
-  status       String            @default("draft")
-  total        Decimal           @db.Decimal(18, 2)
-  taxAmount    Float             @default(0)
-  netAmount    Float             @default(0)
-  invoiceNo    Int?              @unique
-  note         String?
-  currencyId   Int?
-  invoiceSales InvoiceSales      @relation(fields: [saleId], references: [id])
-  currency     Currency?         @relation(fields: [currencyId], references: [id])
-  customer     Customer          @relation(fields: [customerId], references: [id])
-  user         User?             @relation(fields: [userId], references: [id])
-  warehouse    Warehouse         @relation(fields: [warehouseId], references: [id])
-  branch       Branch?           @relation(fields: [branchId], references: [id])
-  items        SalesReturnItem[]
+  id                Int               @id @default(autoincrement())
+  date              DateTime          @default(now())
+  saleId            Int
+  customerId        Int
+  userId            Int?
+  warehouseId       Int
+  branchId          Int?
+  financialPeriodId Int?
+  paymentType       String            @default("cash")
+  status            String            @default("draft")
+  total             Decimal           @db.Decimal(18, 2)
+  taxAmount         Float             @default(0)
+  netAmount         Float             @default(0)
+  baseNetAmount     Decimal           @default(0) @db.Decimal(18, 2)
+  invoiceNo         Int?              @unique
+  note              String?
+  currencyId        Int?
+  exchangeRate      Decimal           @default(1) @db.Decimal(18, 6)
+  invoiceSales      InvoiceSales      @relation(fields: [saleId], references: [id])
+  currency          Currency?         @relation(fields: [currencyId], references: [id])
+  customer          Customer          @relation(fields: [customerId], references: [id])
+  user              User?             @relation(fields: [userId], references: [id])
+  warehouse         Warehouse         @relation(fields: [warehouseId], references: [id])
+  branch            Branch?           @relation(fields: [branchId], references: [id])
+  financialPeriod   FinancialPeriod?  @relation(fields: [financialPeriodId], references: [id])
+  items             SalesReturnItem[]
 }
 
 model SalesReturnItem {
@@ -468,18 +498,29 @@ model AccountChart {
 }
 
 model JournalEntry {
-  id          Int           @id @default(autoincrement())
-  date        DateTime      @default(now())
-  description String?
-  sourceType  String?
-  sourceId    Int?
-  branchId    Int?
-  userId      Int?
-  status      String        @default("posted")
-  postedAt    DateTime?     @default(now())
-  lines       JournalLine[]
+  id                Int              @id @default(autoincrement())
+  entryNo           Int?             @unique
+  date              DateTime         @default(now())
+  description       String?
+  referenceNo       String?
+  sourceType        String?
+  sourceId          Int?
+  branchId          Int?
+  userId            Int?
+  createdBy         String?
+  financialPeriodId Int?
+  currencyId        Int?
+  exchangeRate      Decimal          @default(1) @db.Decimal(18, 6)
+  reversalOfId      Int?
+  reversedById      Int?
+  status            String           @default("posted")
+  postedAt          DateTime?        @default(now())
+  financialPeriod   FinancialPeriod? @relation(fields: [financialPeriodId], references: [id])
+  currency          Currency?        @relation(fields: [currencyId], references: [id])
+  lines             JournalLine[]
 
   @@index([date])
+  @@index([status])
   @@index([sourceType, sourceId])
 }
 
@@ -490,6 +531,10 @@ model JournalLine {
   accountId      Int
   debit          Decimal      @default(0) @db.Decimal(18, 4)
   credit         Decimal      @default(0) @db.Decimal(18, 4)
+  currencyId     Int?
+  exchangeRate   Decimal      @default(1) @db.Decimal(18, 6)
+  foreignDebit   Decimal      @default(0) @db.Decimal(18, 4)
+  foreignCredit  Decimal      @default(0) @db.Decimal(18, 4)
   customerId     Int?
   supplierId     Int?
   invoiceNo      Int?
@@ -498,6 +543,7 @@ model JournalLine {
   branchId       Int?
   note           String?
   account        Account      @relation(fields: [accountId], references: [id])
+  currency       Currency?    @relation(fields: [currencyId], references: [id])
 }
 
 model GlBalance {
@@ -528,24 +574,30 @@ model OpeningBalance {
 }
 
 model Account {
-  id               Int               @id @default(autoincrement())
-  code             String            @unique
-  name             String
-  type             AccountType
-  isSystem         Boolean           @default(false)
-  systemTag        String?
-  normalBalance    NormalBalance
-  currency         String?
-  isActive         Boolean           @default(true)
-  isLeaf           Boolean           @default(true)
-  parentId         Int?
-  parent           Account?          @relation("AccountParent", fields: [parentId], references: [id])
-  children         Account[]         @relation("AccountParent")
-  journalLines     JournalLine[]
-  systemAccountMap SystemAccountMap?
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
-  glBalances       GlBalance[]
+  id                    Int                  @id @default(autoincrement())
+  code                  String               @unique
+  name                  String
+  type                  AccountType
+  isSystem              Boolean              @default(false)
+  systemTag             String?
+  normalBalance         NormalBalance
+  currency              String?
+  isActive              Boolean              @default(true)
+  isLeaf                Boolean              @default(true)
+  parentId              Int?
+  parent                Account?             @relation("AccountParent", fields: [parentId], references: [id])
+  children              Account[]            @relation("AccountParent")
+  journalLines          JournalLine[]
+  systemAccountMap      SystemAccountMap?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+  glBalances            GlBalance[]
+  receiptVouchersCash   ReceiptVoucher[]     @relation("ReceiptCashAccount")
+  paymentVouchersCash   PaymentVoucher[]     @relation("PaymentCashAccount")
+  paymentVouchersTarget PaymentVoucher[]     @relation("PaymentTargetAccount")
+  expensesAccount       Expense[]            @relation("ExpenseAccount")
+  expensesCash          Expense[]            @relation("ExpenseCashAccount")
+  openingBalanceLines   OpeningBalanceLine[]
 
   @@index([type])
 }
@@ -556,6 +608,232 @@ model SystemAccountMap {
   account   Account          @relation(fields: [accountId], references: [id])
   createdAt DateTime         @default(now())
   updatedAt DateTime         @updatedAt
+}
+
+model FiscalYear {
+  id                    Int                   @id @default(autoincrement())
+  code                  String                @unique
+  name                  String
+  startDate             DateTime              @db.Date
+  endDate               DateTime              @db.Date
+  status                String                @default("open")
+  isDefault             Boolean               @default(false)
+  closedAt              DateTime?
+  closedBy              String?
+  closingJournalEntryId Int?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  periods               FinancialPeriod[]
+  openingBatches        OpeningBalanceBatch[]
+}
+
+model FinancialPeriod {
+  id              Int                   @id @default(autoincrement())
+  fiscalYearId    Int
+  periodNumber    Int
+  name            String
+  periodType      String                @default("MONTHLY")
+  startDate       DateTime              @db.Date
+  endDate         DateTime              @db.Date
+  status          String                @default("open")
+  closedAt        DateTime?
+  closedBy        String?
+  reopenedAt      DateTime?
+  reopenedBy      String?
+  reopenReason    String?
+  fiscalYear      FiscalYear            @relation(fields: [fiscalYearId], references: [id], onDelete: Cascade)
+  journalEntries  JournalEntry[]
+  salesInvoices   InvoiceSales[]
+  purchaseInvoices InvoicePurchase[]
+  salesReturns    SalesReturn[]
+  purchaseReturns PurchaseReturn[]
+  receiptVouchers ReceiptVoucher[]
+  paymentVouchers PaymentVoucher[]
+  expenses        Expense[]
+  openingBatches  OpeningBalanceBatch[]
+
+  @@unique([fiscalYearId, periodNumber])
+  @@index([startDate, endDate])
+}
+
+model ReceiptVoucher {
+  id                     Int                        @id @default(autoincrement())
+  no                     Int                        @unique
+  date                   DateTime                   @db.Date
+  customerId             Int
+  cashAccountId          Int
+  paymentMethod          String                     @default("cash")
+  currencyId             Int
+  exchangeRate           Decimal                    @default(1) @db.Decimal(18, 6)
+  amount                 Decimal                    @db.Decimal(18, 2)
+  baseAmount             Decimal                    @db.Decimal(18, 2)
+  isAdvance              Boolean                    @default(false)
+  referenceNo            String?
+  note                   String?
+  status                 String                     @default("draft")
+  branchId               Int?                       @default(1)
+  financialPeriodId      Int?
+  journalEntryId         Int?
+  reversalJournalEntryId Int?
+  createdBy              String?
+  postedAt               DateTime?
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+  customer               Customer                   @relation(fields: [customerId], references: [id])
+  cashAccount            Account                    @relation("ReceiptCashAccount", fields: [cashAccountId], references: [id])
+  currency               Currency                   @relation(fields: [currencyId], references: [id])
+  financialPeriod        FinancialPeriod?           @relation(fields: [financialPeriodId], references: [id])
+  allocations            ReceiptVoucherAllocation[]
+
+  @@index([customerId, date])
+  @@index([status])
+}
+
+model ReceiptVoucherAllocation {
+  id                  Int            @id @default(autoincrement())
+  voucherId           Int
+  salesInvoiceId      Int
+  allocatedAmount     Decimal        @db.Decimal(18, 2)
+  allocatedBaseAmount Decimal        @db.Decimal(18, 2)
+  voucher             ReceiptVoucher @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  salesInvoice        InvoiceSales   @relation(fields: [salesInvoiceId], references: [id])
+
+  @@index([voucherId])
+  @@index([salesInvoiceId])
+}
+
+model PaymentVoucher {
+  id                     Int                        @id @default(autoincrement())
+  no                     Int                        @unique
+  date                   DateTime                   @db.Date
+  voucherType            String                     @default("SUPPLIER")
+  supplierId             Int?
+  payeeName              String?
+  cashAccountId          Int
+  targetAccountId        Int?
+  expenseId              Int?
+  paymentMethod          String                     @default("cash")
+  currencyId             Int
+  exchangeRate           Decimal                    @default(1) @db.Decimal(18, 6)
+  amount                 Decimal                    @db.Decimal(18, 2)
+  baseAmount             Decimal                    @db.Decimal(18, 2)
+  isAdvance              Boolean                    @default(false)
+  referenceNo            String?
+  note                   String?
+  status                 String                     @default("draft")
+  branchId               Int?                       @default(1)
+  financialPeriodId      Int?
+  journalEntryId         Int?
+  reversalJournalEntryId Int?
+  createdBy              String?
+  postedAt               DateTime?
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+  supplier               Supplier?                  @relation(fields: [supplierId], references: [id])
+  cashAccount            Account                    @relation("PaymentCashAccount", fields: [cashAccountId], references: [id])
+  targetAccount          Account?                   @relation("PaymentTargetAccount", fields: [targetAccountId], references: [id])
+  expense                Expense?                   @relation(fields: [expenseId], references: [id])
+  currency               Currency                   @relation(fields: [currencyId], references: [id])
+  financialPeriod        FinancialPeriod?           @relation(fields: [financialPeriodId], references: [id])
+  allocations            PaymentVoucherAllocation[]
+
+  @@index([supplierId, date])
+  @@index([expenseId])
+  @@index([status])
+}
+
+model PaymentVoucherAllocation {
+  id                  Int             @id @default(autoincrement())
+  voucherId           Int
+  purchaseInvoiceId   Int
+  allocatedAmount     Decimal         @db.Decimal(18, 2)
+  allocatedBaseAmount Decimal         @db.Decimal(18, 2)
+  voucher             PaymentVoucher  @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  purchaseInvoice     InvoicePurchase @relation(fields: [purchaseInvoiceId], references: [id])
+
+  @@index([voucherId])
+  @@index([purchaseInvoiceId])
+}
+
+model Expense {
+  id                     Int              @id @default(autoincrement())
+  no                     Int              @unique
+  date                   DateTime         @db.Date
+  expenseAccountId       Int
+  categoryName           String           @default("")
+  payeeName              String?
+  paymentMode            String           @default("PAID")
+  cashAccountId          Int?
+  currencyId             Int
+  exchangeRate           Decimal          @default(1) @db.Decimal(18, 6)
+  amount                 Decimal          @db.Decimal(18, 2)
+  taxAmount              Decimal          @default(0) @db.Decimal(18, 2)
+  netAmount              Decimal          @db.Decimal(18, 2)
+  baseNetAmount          Decimal          @db.Decimal(18, 2)
+  referenceNo            String?
+  note                   String?
+  status                 String           @default("draft")
+  branchId               Int?             @default(1)
+  financialPeriodId      Int?
+  journalEntryId         Int?
+  reversalJournalEntryId Int?
+  createdBy              String?
+  postedAt               DateTime?
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+  expenseAccount         Account          @relation("ExpenseAccount", fields: [expenseAccountId], references: [id])
+  cashAccount            Account?         @relation("ExpenseCashAccount", fields: [cashAccountId], references: [id])
+  currency               Currency         @relation(fields: [currencyId], references: [id])
+  financialPeriod        FinancialPeriod? @relation(fields: [financialPeriodId], references: [id])
+  paymentVouchers        PaymentVoucher[]
+
+  @@index([date])
+  @@index([status])
+}
+
+model OpeningBalanceBatch {
+  id                     Int                  @id @default(autoincrement())
+  no                     Int                  @unique
+  effectiveDate          DateTime             @db.Date
+  fiscalYearId           Int?
+  financialPeriodId      Int?
+  autoOffsetEquity       Boolean              @default(true)
+  note                   String?
+  status                 String               @default("draft")
+  journalEntryId         Int?
+  reversalJournalEntryId Int?
+  createdBy              String?
+  postedAt               DateTime?
+  createdAt              DateTime             @default(now())
+  updatedAt              DateTime             @updatedAt
+  fiscalYear             FiscalYear?          @relation(fields: [fiscalYearId], references: [id])
+  financialPeriod        FinancialPeriod?     @relation(fields: [financialPeriodId], references: [id])
+  lines                  OpeningBalanceLine[]
+
+  @@index([status])
+}
+
+model OpeningBalanceLine {
+  id            Int                 @id @default(autoincrement())
+  batchId       Int
+  targetType    String              @default("ACCOUNT")
+  accountId     Int
+  customerId    Int?
+  supplierId    Int?
+  currencyId    Int
+  exchangeRate  Decimal             @default(1) @db.Decimal(18, 6)
+  debitForeign  Decimal             @default(0) @db.Decimal(18, 2)
+  creditForeign Decimal             @default(0) @db.Decimal(18, 2)
+  debitBase     Decimal             @default(0) @db.Decimal(18, 2)
+  creditBase    Decimal             @default(0) @db.Decimal(18, 2)
+  note          String?
+  batch         OpeningBalanceBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  account       Account             @relation(fields: [accountId], references: [id])
+  customer      Customer?           @relation(fields: [customerId], references: [id])
+  supplier      Supplier?           @relation(fields: [supplierId], references: [id])
+  currency      Currency            @relation(fields: [currencyId], references: [id])
+
+  @@index([batchId])
 }
 
 // #endregion
@@ -618,4 +896,9 @@ enum SystemAccountKey {
   PURCHASE_RETURN
   TAX_OUTPUT
   TAX_INPUT
+  ACCRUED_EXPENSES
+  FX_GAIN
+  FX_LOSS
+  RETAINED_EARNINGS
+  OPENING_EQUITY
 }

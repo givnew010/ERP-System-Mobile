@@ -1,0 +1,1432 @@
+package com.example.data.server
+
+import androidx.room.withTransaction
+import com.example.data.local.*
+import com.example.data.network.*
+import com.example.util.MoneyMath
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+
+class AccountingPhase2Engine(private val engine: AccountingEngine) {
+    private val db: AppDatabase get() = engine.db
+    private val dao: AccountingDao get() = engine.dao
+
+    private suspend fun postedJeIds(): Set<Int> =
+        dao.getJournalEntries()
+            .filter { it.status == "posted" || it.status == "reversed" }
+            .map { it.id }
+            .toSet()
+
+    private fun computeAccountDepth(acc: AccountEntity, byId: Map<Int, AccountEntity>): Int {
+        var depth = 0
+        var cur = acc.parentId
+        val visited = hashSetOf(acc.id)
+        while (cur != null && cur !in visited && depth < 10) {
+            visited.add(cur)
+            depth++
+            cur = byId[cur]?.parentId
+        }
+        return depth
+    }
+
+    private fun sortAccountsHierarchically(accounts: List<AccountEntity>): List<AccountEntity> {
+        val childrenMap = accounts.groupBy { it.parentId }
+        val result = mutableListOf<AccountEntity>()
+        val visited = hashSetOf<Int>()
+        fun visit(parentId: Int?) {
+            val kids = childrenMap[parentId].orEmpty().sortedBy { it.code }
+            for (k in kids) {
+                if (visited.add(k.id)) {
+                    result.add(k)
+                    visit(k.id)
+                }
+            }
+        }
+        visit(null)
+        for (acc in accounts.sortedBy { it.code }) {
+            if (visited.add(acc.id)) result.add(acc)
+        }
+        return result
+    }
+
+    // ==================== CHART OF ACCOUNTS ====================
+
+    suspend fun getAccounts(): List<AccountDto> {
+        val accounts = dao.getAccounts()
+        val byId = accounts.associateBy { it.id }
+        val postedIds = postedJeIds()
+        val lines = dao.getAllJournalLines().filter { it.journalEntryId in postedIds }
+        val ordered = sortAccountsHierarchically(accounts)
+        return ordered.map { acc ->
+            val accLines = lines.filter { it.accountId == acc.id }
+            val debit = MoneyMath.sum(accLines.map { it.debit })
+            val credit = MoneyMath.sum(accLines.map { it.credit })
+            val bal = if (acc.normalBalance == "DEBIT") {
+                MoneyMath.subtract(debit, credit)
+            } else {
+                MoneyMath.subtract(credit, debit)
+            }
+            AccountDto(
+                id = acc.id,
+                code = acc.code,
+                name = acc.name,
+                type = acc.type,
+                normalBalance = acc.normalBalance,
+                systemKey = acc.systemKey,
+                parentId = acc.parentId,
+                parentName = acc.parentId?.let { byId[it]?.name },
+                isSystem = acc.isSystem,
+                isLeaf = acc.isLeaf,
+                isActive = acc.isActive,
+                level = computeAccountDepth(acc, byId),
+                debitTotal = debit,
+                creditTotal = credit,
+                balance = bal
+            )
+        }
+    }
+
+    suspend fun saveAccount(req: AccountSaveRequest, actor: String): AccountDto {
+        val code = req.code.trim()
+        val name = req.name.trim()
+        val type = req.type.trim().uppercase(Locale.US)
+        val normalBalance = req.normalBalance.trim().uppercase(Locale.US)
+        if (code.isBlank() || name.isBlank()) {
+            throw IllegalStateException("رقم الحساب واسم الحساب مطلوبان")
+        }
+        if (type !in setOf("ASSET", "LIABILITY", "EQUITY", "REVENUE", "EXPENSE")) {
+            throw IllegalStateException("تصنيف الحساب غير صالح")
+        }
+        if (normalBalance !in setOf("DEBIT", "CREDIT")) {
+            throw IllegalStateException("الطبيعة المحاسبية للحساب غير صالحة")
+        }
+
+        val dup = dao.getAccountByCode(code)
+        if (dup != null && dup.id != req.id) {
+            throw IllegalStateException("رقم الحساب ($code) مسجل مسبقاً لحساب آخر")
+        }
+
+        val savedId = db.withTransaction {
+            if (req.id > 0) {
+                val existing = dao.getAccountById(req.id)
+                    ?: throw IllegalStateException("الحساب غير موجود")
+                if (existing.isSystem) {
+                    if (existing.code != code || existing.type != type || existing.normalBalance != normalBalance) {
+                        throw IllegalStateException("لا يمكن تغيير رقم أو نوع الحسابات النظامية الأساسية")
+                    }
+                    if (!req.isActive) {
+                        throw IllegalStateException("لا يمكن تعطيل حساب نظامي أساسي")
+                    }
+                }
+                if (req.parentId == req.id) {
+                    throw IllegalStateException("لا يمكن أن يكون الحساب أباً لنفسه")
+                }
+                if (req.parentId != null) {
+                    val byId = dao.getAccounts().associateBy { it.id }
+                    val parent = byId[req.parentId] ?: throw IllegalStateException("الحساب الأب غير موجود")
+                    var cursor: Int? = parent.id
+                    val seen = hashSetOf<Int>()
+                    while (cursor != null && seen.add(cursor)) {
+                        if (cursor == req.id) {
+                            throw IllegalStateException("تداخل دائري في شجرة الحسابات: الحساب الأب من فروع هذا الحساب")
+                        }
+                        cursor = byId[cursor]?.parentId
+                    }
+                    if (parent.isLeaf) {
+                        if (dao.countJournalLinesByAccount(parent.id) > 0) {
+                            throw IllegalStateException("لا يمكن جعل حساب له قيود مالية أباً لحساب فرعي")
+                        }
+                        dao.updateAccount(parent.copy(isLeaf = false))
+                    }
+                }
+                if (req.isLeaf && dao.countChildAccounts(req.id) > 0) {
+                    throw IllegalStateException("لا يمكن تحويل حساب يحتوي على حسابات فرعية إلى حساب قابل للترحيل المباشر")
+                }
+                if (!req.isLeaf && dao.countJournalLinesByAccount(req.id) > 0) {
+                    throw IllegalStateException("لا يمكن تحويل حساب مرتبط بقيود مالية إلى حساب تجميعي")
+                }
+                dao.updateAccount(
+                    existing.copy(
+                        code = code,
+                        name = name,
+                        type = type,
+                        normalBalance = normalBalance,
+                        parentId = req.parentId,
+                        isLeaf = req.isLeaf,
+                        isActive = if (existing.isSystem) true else req.isActive
+                    )
+                )
+                engine.audit("Account", "UPDATE", "تحديث الحساب $code - $name", actor)
+                req.id
+            } else {
+                if (req.parentId != null) {
+                    val parent = dao.getAccountById(req.parentId)
+                        ?: throw IllegalStateException("الحساب الأب غير موجود")
+                    if (parent.isLeaf) {
+                        if (dao.countJournalLinesByAccount(parent.id) > 0) {
+                            throw IllegalStateException("لا يمكن إضافة حساب فرعي تحت حساب مستخدم في القيود المالية")
+                        }
+                        dao.updateAccount(parent.copy(isLeaf = false))
+                    }
+                }
+                val newId = dao.insertAccount(
+                    AccountEntity(
+                        code = code,
+                        name = name,
+                        type = type,
+                        normalBalance = normalBalance,
+                        systemKey = null,
+                        parentId = req.parentId,
+                        isSystem = false,
+                        isLeaf = req.isLeaf,
+                        isActive = req.isActive
+                    )
+                ).toInt()
+                engine.audit("Account", "CREATE", "إنشاء حساب جديد $code - $name", actor)
+                newId
+            }
+        }
+        return getAccounts().first { it.id == savedId }
+    }
+
+    suspend fun toggleAccountActive(id: Int, actor: String): AccountDto {
+        val acc = dao.getAccountById(id) ?: throw IllegalStateException("الحساب غير موجود")
+        if (acc.isSystem && acc.isActive) {
+            throw IllegalStateException("لا يمكن تعطيل حساب نظامي أساسي")
+        }
+        val next = !acc.isActive
+        dao.updateAccount(acc.copy(isActive = next))
+        engine.audit("Account", "TOGGLE_ACTIVE", "${if (next) "تفعيل" else "تعطيل"} الحساب ${acc.code} - ${acc.name}", actor)
+        return getAccounts().first { it.id == id }
+    }
+
+    suspend fun deleteAccount(id: Int, actor: String) {
+        val acc = dao.getAccountById(id) ?: throw IllegalStateException("الحساب غير موجود")
+        if (acc.isSystem) {
+            throw IllegalStateException("لا يمكن حذف حساب نظامي أساسي")
+        }
+        if (dao.countChildAccounts(id) > 0) {
+            throw IllegalStateException("لا يمكن حذف حساب يحتوي على حسابات فرعية")
+        }
+        if (dao.countJournalLinesByAccount(id) > 0) {
+            throw IllegalStateException("لا يمكن حذف حساب مرتبط بحركات أو قيود محاسبية")
+        }
+        dao.deleteAccount(id)
+        engine.audit("Account", "DELETE", "حذف الحساب ${acc.code} - ${acc.name}", actor)
+    }
+
+    suspend fun getAccountLedger(accountId: Int, fromDate: String?, toDate: String?): AccountLedgerDto {
+        val accDto = getAccounts().firstOrNull { it.id == accountId }
+            ?: throw IllegalStateException("الحساب غير موجود")
+        val entriesById = dao.getJournalEntries()
+            .filter { it.status == "posted" || it.status == "reversed" }
+            .associateBy { it.id }
+        val rawLines = dao.getJournalLinesByAccount(accountId)
+            .mapNotNull { line ->
+                val je = entriesById[line.journalEntryId] ?: return@mapNotNull null
+                line to je
+            }
+            .sortedWith(compareBy({ it.second.date }, { it.second.id }, { it.first.id }))
+
+        val from = fromDate?.trim()?.takeIf { it.isNotBlank() }
+        val to = toDate?.trim()?.takeIf { it.isNotBlank() }
+
+        var opening = 0.0
+        for ((line, je) in rawLines) {
+            if (from != null && je.date < from) {
+                val delta = if (accDto.normalBalance == "DEBIT") {
+                    MoneyMath.subtract(line.debit, line.credit)
+                } else {
+                    MoneyMath.subtract(line.credit, line.debit)
+                }
+                opening = MoneyMath.add(opening, delta)
+            }
+        }
+
+        var running = opening
+        var totalDebit = 0.0
+        var totalCredit = 0.0
+        val ledgerLines = mutableListOf<AccountLedgerLineDto>()
+        for ((line, je) in rawLines) {
+            if (from != null && je.date < from) continue
+            if (to != null && je.date > to) continue
+            totalDebit = MoneyMath.add(totalDebit, line.debit)
+            totalCredit = MoneyMath.add(totalCredit, line.credit)
+            val delta = if (accDto.normalBalance == "DEBIT") {
+                MoneyMath.subtract(line.debit, line.credit)
+            } else {
+                MoneyMath.subtract(line.credit, line.debit)
+            }
+            running = MoneyMath.add(running, delta)
+            ledgerLines.add(
+                AccountLedgerLineDto(
+                    lineId = line.id,
+                    journalEntryId = je.id,
+                    entryNo = if (je.entryNo > 0) je.entryNo else je.id,
+                    date = je.date,
+                    description = je.description,
+                    sourceType = je.sourceType,
+                    status = je.status,
+                    debit = line.debit,
+                    credit = line.credit,
+                    runningBalance = running,
+                    currencyId = line.currencyId,
+                    exchangeRate = line.exchangeRate,
+                    foreignDebit = line.foreignDebit,
+                    foreignCredit = line.foreignCredit,
+                    note = line.note
+                )
+            )
+        }
+
+        return AccountLedgerDto(
+            account = accDto,
+            openingBalance = opening,
+            totalDebit = totalDebit,
+            totalCredit = totalCredit,
+            closingBalance = running,
+            lines = ledgerLines
+        )
+    }
+
+    // ==================== MANUAL JOURNAL ENTRIES ====================
+
+    suspend fun getJournalEntries(): List<JournalEntryDto> {
+        return dao.getJournalEntries().map { je -> mapJournalEntryDto(je) }
+    }
+
+    suspend fun getJournalEntryDto(id: Int): JournalEntryDto {
+        val je = dao.getJournalEntryById(id) ?: throw IllegalStateException("القيد المحاسبي غير موجود")
+        return mapJournalEntryDto(je)
+    }
+
+    private suspend fun mapJournalEntryDto(je: JournalEntryEntity): JournalEntryDto {
+        val lines = dao.getJournalLinesByEntry(je.id).map {
+            JournalLineDto(
+                id = it.id,
+                accountId = it.accountId,
+                accountCode = it.accountCode,
+                accountName = it.accountName,
+                debit = it.debit,
+                credit = it.credit,
+                currencyId = it.currencyId,
+                exchangeRate = it.exchangeRate,
+                foreignDebit = it.foreignDebit,
+                foreignCredit = it.foreignCredit,
+                customerId = it.customerId,
+                supplierId = it.supplierId,
+                invoiceNo = it.invoiceNo,
+                note = it.note
+            )
+        }
+        return JournalEntryDto(
+            id = je.id,
+            entryNo = if (je.entryNo > 0) je.entryNo else je.id,
+            date = je.date,
+            description = je.description,
+            referenceNo = je.referenceNo,
+            sourceType = je.sourceType,
+            sourceId = je.sourceId,
+            status = je.status,
+            financialPeriodId = je.financialPeriodId,
+            currencyId = je.currencyId,
+            exchangeRate = je.exchangeRate,
+            createdBy = je.createdBy,
+            branchId = je.branchId,
+            reversalOfId = je.reversalOfId,
+            reversedById = je.reversedById,
+            postedAt = je.postedAt,
+            totalDebit = MoneyMath.sum(lines.map { it.debit }),
+            totalCredit = MoneyMath.sum(lines.map { it.credit }),
+            lines = lines
+        )
+    }
+
+    suspend fun saveManualJournalEntry(req: JournalEntrySaveRequest, actor: String): JournalEntryDto {
+        val dateStr = req.date.trim().ifBlank { engine.today() }
+        val desc = req.description.trim()
+        if (desc.isBlank()) throw IllegalStateException("وصف القيد المحاسبي مطلوب")
+        if (req.lines.isEmpty()) throw IllegalStateException("يجب إضافة أسطر للقيد المحاسبي")
+
+        val (curr, fxRate) = engine.resolveCurrencyAndRate(req.currencyId, req.exchangeRate)
+        val isForeign = !curr.isDefault
+
+        val validatedLines = mutableListOf<JournalLineEntity>()
+        for ((idx, line) in req.lines.withIndex()) {
+            val acc = dao.getAccountById(line.accountId)
+                ?: throw IllegalStateException("الحساب في السطر ${idx + 1} غير موجود")
+            if (!acc.isLeaf) {
+                throw IllegalStateException("الحساب (${acc.code} - ${acc.name}) تجميعي غير قابل للترحيل المباشر")
+            }
+            if (!acc.isActive) {
+                throw IllegalStateException("الحساب (${acc.code} - ${acc.name}) معطل")
+            }
+            val rawD = if (isForeign && line.foreignDebit > 0.0 && line.debit == 0.0) MoneyMath.toBase(line.foreignDebit, fxRate) else MoneyMath.round(line.debit)
+            val rawC = if (isForeign && line.foreignCredit > 0.0 && line.credit == 0.0) MoneyMath.toBase(line.foreignCredit, fxRate) else MoneyMath.round(line.credit)
+            if (rawD < 0.0 || rawC < 0.0 || line.foreignDebit < 0.0 || line.foreignCredit < 0.0) {
+                throw IllegalStateException("المبالغ السالبة غير مسموحة في سطور القيد")
+            }
+            if (MoneyMath.isPositive(rawD) && MoneyMath.isPositive(rawC)) {
+                throw IllegalStateException("لا يمكن إدخال مبلغ مدين ودائن معاً في نفس السطر (${idx + 1})")
+            }
+            if (!MoneyMath.isPositive(rawD) && !MoneyMath.isPositive(rawC)) {
+                throw IllegalStateException("السطر ${idx + 1} يجب أن يحتوي على مبلغ مدين أو دائن أكبر من صفر")
+            }
+            validatedLines.add(
+                JournalLineEntity(
+                    journalEntryId = 0,
+                    accountId = acc.id,
+                    accountCode = acc.code,
+                    accountName = acc.name,
+                    debit = rawD,
+                    credit = rawC,
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    foreignDebit = if (isForeign) MoneyMath.round(if (line.foreignDebit > 0.0) line.foreignDebit else MoneyMath.divide(rawD, fxRate, 2)) else 0.0,
+                    foreignCredit = if (isForeign) MoneyMath.round(if (line.foreignCredit > 0.0) line.foreignCredit else MoneyMath.divide(rawC, fxRate, 2)) else 0.0,
+                    customerId = line.customerId,
+                    supplierId = line.supplierId,
+                    invoiceNo = line.invoiceNo,
+                    note = line.note?.trim()
+                )
+            )
+        }
+
+        val savedId = db.withTransaction {
+            val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+            val targetId = if (req.id > 0) {
+                val existing = dao.getJournalEntryById(req.id)
+                    ?: throw IllegalStateException("القيد المحاسبي غير موجود")
+                if (existing.status != "draft") {
+                    throw IllegalStateException("لا يمكن تعديل قيد مرحل أو معكوس؛ استخدم إجراء العكس")
+                }
+                if (existing.sourceType != "MANUAL") {
+                    throw IllegalStateException("لا يمكن تعديل القيود التلقائية يدوياً")
+                }
+                val eNo = if (existing.entryNo > 0) existing.entryNo else engine.nextSeq("journal_entry")
+                dao.updateJournalEntry(
+                    existing.copy(
+                        entryNo = eNo,
+                        date = dateStr,
+                        description = desc,
+                        referenceNo = req.referenceNo?.trim(),
+                        financialPeriodId = periodId,
+                        currencyId = curr.id,
+                        exchangeRate = fxRate,
+                        branchId = req.branchId ?: existing.branchId
+                    )
+                )
+                dao.deleteJournalLinesByEntry(req.id)
+                req.id
+            } else {
+                val eNo = engine.nextSeq("journal_entry")
+                dao.insertJournalEntry(
+                    JournalEntryEntity(
+                        entryNo = eNo,
+                        date = dateStr,
+                        description = desc,
+                        referenceNo = req.referenceNo?.trim(),
+                        sourceType = "MANUAL",
+                        sourceId = 0,
+                        status = "draft",
+                        financialPeriodId = periodId,
+                        currencyId = curr.id,
+                        exchangeRate = fxRate,
+                        createdBy = actor,
+                        branchId = req.branchId ?: 1
+                    )
+                ).toInt()
+            }
+            for (vl in validatedLines) {
+                dao.insertJournalLine(vl.copy(journalEntryId = targetId))
+            }
+            engine.audit("JournalEntry", if (req.id > 0) "UPDATE_DRAFT" else "CREATE_DRAFT", "حفظ مسودة قيد يومية: $desc", actor)
+            targetId
+        }
+        return getJournalEntryDto(savedId)
+    }
+
+    suspend fun deleteDraftJournalEntry(id: Int, actor: String) {
+        db.withTransaction {
+            val je = dao.getJournalEntryById(id) ?: throw IllegalStateException("القيد المحاسبي غير موجود")
+            if (je.status != "draft") {
+                throw IllegalStateException("لا يمكن حذف قيد مرحل أو معكوس")
+            }
+            if (je.sourceType != "MANUAL") {
+                throw IllegalStateException("لا يمكن حذف هذا القيد من شاشة القيود اليدوية")
+            }
+            dao.deleteJournalLinesByEntry(id)
+            dao.deleteJournalEntry(id)
+            engine.audit("JournalEntry", "DELETE_DRAFT", "حذف مسودة القيد #${je.entryNo}", actor)
+        }
+    }
+
+    suspend fun postJournalEntry(id: Int, actor: String): JournalEntryDto {
+        db.withTransaction {
+            val je = dao.getJournalEntryById(id) ?: throw IllegalStateException("القيد المحاسبي غير موجود")
+            if (je.status != "draft") {
+                throw IllegalStateException("القيد مرحل أو معكوس مسبقاً")
+            }
+            val period = engine.requireOpenPeriod(je.date)
+            val lines = dao.getJournalLinesByEntry(je.id)
+            if (lines.size < 2) {
+                throw IllegalStateException("يجب أن يحتوي القيد على سطرين على الأقل قبل الترحيل")
+            }
+            for ((idx, line) in lines.withIndex()) {
+                val acc = dao.getAccountById(line.accountId)
+                    ?: throw IllegalStateException("الحساب في السطر ${idx + 1} غير موجود")
+                if (!acc.isLeaf || !acc.isActive) {
+                    throw IllegalStateException("الحساب (${acc.code} - ${acc.name}) غير نشط أو غير قابل للترحيل")
+                }
+                if (line.debit < 0.0 || line.credit < 0.0 || (MoneyMath.isPositive(line.debit) && MoneyMath.isPositive(line.credit))) {
+                    throw IllegalStateException("قيم السطر ${idx + 1} غير صالحة")
+                }
+                if (!MoneyMath.isPositive(line.debit) && !MoneyMath.isPositive(line.credit)) {
+                    throw IllegalStateException("السطر ${idx + 1} صفري القيمة")
+                }
+            }
+            val totalD = MoneyMath.sum(lines.map { it.debit })
+            val totalC = MoneyMath.sum(lines.map { it.credit })
+            if (!MoneyMath.areBalanced(totalD, totalC) || !MoneyMath.isPositive(totalD)) {
+                throw IllegalStateException("القيد غير متوازن (المدين: $totalD، الدائن: $totalC)")
+            }
+            val eNo = if (je.entryNo > 0) je.entryNo else engine.nextSeq("journal_entry")
+            dao.updateJournalEntry(
+                je.copy(
+                    entryNo = eNo,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    postedAt = engine.nowTimestamp()
+                )
+            )
+            engine.audit("JournalEntry", "POST", "ترحيل قيد يومية #$eNo بقيمة $totalD", actor)
+        }
+        return getJournalEntryDto(id)
+    }
+
+    suspend fun reverseJournalEntry(id: Int, req: ReversalRequest?, actor: String): JournalEntryDto {
+        val revId = db.withTransaction {
+            val je = dao.getJournalEntryById(id) ?: throw IllegalStateException("القيد المحاسبي غير موجود")
+            if (je.status != "posted") {
+                throw IllegalStateException("يمكن عكس القيود المرحلة فقط")
+            }
+            if (je.sourceType in setOf("RECEIPT_VOUCHER", "PAYMENT_VOUCHER", "EXPENSE", "OPENING_BALANCE")) {
+                throw IllegalStateException("يرجى عكس هذا القيد من شاشة السند أو المصروف أو الرصيد الافتتاحي المرتبط لضمان سلامة الأرصدة")
+            }
+            val revDate = req?.date?.trim()?.takeIf { it.isNotBlank() } ?: engine.today()
+            val period = engine.requireOpenPeriod(revDate)
+            // Ensure original period isn't locked? Wait: reversal creates an entry in an open current period, preserving historical entry untouched except status="reversed".
+            val lines = dao.getJournalLinesByEntry(je.id)
+            if (lines.isEmpty()) throw IllegalStateException("القيد الأصلي لا يحتوي على أسطر")
+
+            val reasonSuffix = req?.reason?.trim()?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            val revNo = engine.nextSeq("journal_entry")
+            val createdRevId = dao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNo = revNo,
+                    date = revDate,
+                    description = "عكس القيد #${if (je.entryNo > 0) je.entryNo else je.id}: ${je.description}$reasonSuffix",
+                    referenceNo = je.referenceNo,
+                    sourceType = "REVERSAL",
+                    sourceId = je.id,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    currencyId = je.currencyId,
+                    exchangeRate = je.exchangeRate,
+                    createdBy = actor,
+                    branchId = je.branchId,
+                    reversalOfId = je.id,
+                    postedAt = engine.nowTimestamp()
+                )
+            ).toInt()
+            for (l in lines) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = createdRevId,
+                        accountId = l.accountId,
+                        accountCode = l.accountCode,
+                        accountName = l.accountName,
+                        debit = l.credit,
+                        credit = l.debit,
+                        currencyId = l.currencyId,
+                        exchangeRate = l.exchangeRate,
+                        foreignDebit = l.foreignCredit,
+                        foreignCredit = l.foreignDebit,
+                        customerId = l.customerId,
+                        supplierId = l.supplierId,
+                        invoiceNo = l.invoiceNo,
+                        note = "عكس: ${l.note ?: ""}".trim()
+                    )
+                )
+            }
+            dao.updateJournalEntry(je.copy(status = "reversed", reversedById = createdRevId))
+            engine.audit("JournalEntry", "REVERSE", "عكس القيد #${je.entryNo} بقيد عكسي #$revNo$reasonSuffix", actor)
+            createdRevId
+        }
+        return getJournalEntryDto(revId)
+    }
+
+    // ==================== OPENING BALANCES ====================
+
+    suspend fun getOpeningBalances(): List<OpeningBalanceBatchDto> {
+        return dao.getOpeningBalanceBatches().map { mapOpeningBatchDto(it) }
+    }
+
+    private suspend fun mapOpeningBatchDto(batch: OpeningBalanceBatchEntity): OpeningBalanceBatchDto {
+        val accounts = dao.getAccounts().associateBy { it.id }
+        val customers = dao.getCustomers().associateBy { it.id }
+        val suppliers = dao.getSuppliers().associateBy { it.id }
+        val currencies = dao.getCurrencies().associateBy { it.id }
+        val lines = dao.getOpeningBalanceLines(batch.id).map { l ->
+            val acc = accounts[l.accountId]
+            OpeningBalanceLineDto(
+                id = l.id,
+                targetType = l.targetType,
+                accountId = l.accountId,
+                accountCode = acc?.code ?: "",
+                accountName = acc?.name ?: "",
+                customerId = l.customerId,
+                customerName = l.customerId?.let { customers[it]?.name },
+                supplierId = l.supplierId,
+                supplierName = l.supplierId?.let { suppliers[it]?.name },
+                currencyId = l.currencyId,
+                currencyCode = currencies[l.currencyId]?.code ?: "SAR",
+                exchangeRate = l.exchangeRate,
+                debitForeign = l.debitForeign,
+                creditForeign = l.creditForeign,
+                debitBase = l.debitBase,
+                creditBase = l.creditBase,
+                note = l.note
+            )
+        }
+        return OpeningBalanceBatchDto(
+            id = batch.id,
+            no = batch.no,
+            effectiveDate = batch.effectiveDate,
+            fiscalYearId = batch.fiscalYearId,
+            financialPeriodId = batch.financialPeriodId,
+            autoOffsetEquity = batch.autoOffsetEquity,
+            note = batch.note,
+            status = batch.status,
+            journalEntryId = batch.journalEntryId,
+            reversalJournalEntryId = batch.reversalJournalEntryId,
+            createdBy = batch.createdBy,
+            postedAt = batch.postedAt,
+            totalDebitBase = MoneyMath.sum(lines.map { it.debitBase }),
+            totalCreditBase = MoneyMath.sum(lines.map { it.creditBase }),
+            lines = lines
+        )
+    }
+
+    suspend fun saveOpeningBalance(dto: OpeningBalanceBatchDto, actor: String): OpeningBalanceBatchDto {
+        val dateStr = dto.effectiveDate.trim().ifBlank { engine.today() }
+        if (dto.lines.isEmpty()) throw IllegalStateException("يجب إضافة سطر واحد على الأقل للأرصدة الافتتاحية")
+
+        val arAcc = dao.getAccountBySystemKey("AR")
+        val apAcc = dao.getAccountBySystemKey("AP")
+
+        val normalizedLines = mutableListOf<OpeningBalanceLineEntity>()
+        for ((idx, line) in dto.lines.withIndex()) {
+            val tType = line.targetType.trim().uppercase(Locale.US)
+            if (tType !in setOf("ACCOUNT", "CUSTOMER", "SUPPLIER", "CASH_BANK")) {
+                throw IllegalStateException("نوع البند غير صالح في السطر ${idx + 1}")
+            }
+            val resolvedAccount = when (tType) {
+                "CUSTOMER" -> {
+                    if (line.customerId == null) throw IllegalStateException("يجب اختيار العميل في السطر ${idx + 1}")
+                    dao.getCustomerById(line.customerId) ?: throw IllegalStateException("العميل غير موجود")
+                    arAcc ?: dao.getAccountById(line.accountId) ?: throw IllegalStateException("حساب العملاء غير موجود")
+                }
+                "SUPPLIER" -> {
+                    if (line.supplierId == null) throw IllegalStateException("يجب اختيار المورد في السطر ${idx + 1}")
+                    dao.getSupplierById(line.supplierId) ?: throw IllegalStateException("المورد غير موجود")
+                    apAcc ?: dao.getAccountById(line.accountId) ?: throw IllegalStateException("حساب الموردين غير موجود")
+                }
+                else -> {
+                    val acc = dao.getAccountById(line.accountId)
+                        ?: throw IllegalStateException("الحساب في السطر ${idx + 1} غير موجود")
+                    if (!acc.isLeaf || !acc.isActive) {
+                        throw IllegalStateException("الحساب (${acc.code} - ${acc.name}) غير نشط أو تجميعي")
+                    }
+                    acc
+                }
+            }
+            val (curr, fxRate) = engine.resolveCurrencyAndRate(line.currencyId, line.exchangeRate)
+            val dF = if (line.debitForeign > 0.0) MoneyMath.round(line.debitForeign) else MoneyMath.round(line.debitBase)
+            val cF = if (line.creditForeign > 0.0) MoneyMath.round(line.creditForeign) else MoneyMath.round(line.creditBase)
+            if (dF < 0.0 || cF < 0.0 || (MoneyMath.isPositive(dF) && MoneyMath.isPositive(cF))) {
+                throw IllegalStateException("مبالغ السطر ${idx + 1} غير صالحة")
+            }
+            if (!MoneyMath.isPositive(dF) && !MoneyMath.isPositive(cF)) {
+                throw IllegalStateException("السطر ${idx + 1} يجب أن يحتوي على رصيد مدين أو دائن")
+            }
+            val dBase = if (curr.isDefault) dF else MoneyMath.toBase(dF, fxRate)
+            val cBase = if (curr.isDefault) cF else MoneyMath.toBase(cF, fxRate)
+            normalizedLines.add(
+                OpeningBalanceLineEntity(
+                    batchId = 0,
+                    targetType = tType,
+                    accountId = resolvedAccount.id,
+                    customerId = line.customerId,
+                    supplierId = line.supplierId,
+                    currencyId = curr.id,
+                    exchangeRate = fxRate,
+                    debitForeign = dF,
+                    creditForeign = cF,
+                    debitBase = dBase,
+                    creditBase = cBase,
+                    note = line.note?.trim()
+                )
+            )
+        }
+
+        val savedId = db.withTransaction {
+            val period = dao.findFinancialPeriodForDate(dateStr)
+            val fyId = dto.fiscalYearId ?: period?.fiscalYearId
+            if (dto.id > 0) {
+                val existing = dao.getOpeningBalanceBatchById(dto.id)
+                    ?: throw IllegalStateException("دفعة الأرصدة الافتتاحية غير موجودة")
+                if (existing.status != "draft") {
+                    throw IllegalStateException("لا يمكن تعديل أرصدة افتتاحية مرحلة")
+                }
+                dao.updateOpeningBalanceBatch(
+                    existing.copy(
+                        effectiveDate = dateStr,
+                        fiscalYearId = fyId,
+                        financialPeriodId = period?.id,
+                        autoOffsetEquity = dto.autoOffsetEquity,
+                        note = dto.note?.trim()
+                    )
+                )
+                dao.deleteOpeningBalanceLines(dto.id)
+                for (nl in normalizedLines) dao.insertOpeningBalanceLine(nl.copy(batchId = dto.id))
+                engine.audit("OpeningBalance", "UPDATE", "تحديث مسودة أرصدة افتتاحية #${existing.no}", actor)
+                dto.id
+            } else {
+                val no = if (dto.no > 0) dto.no else engine.nextSeq("opening_batch")
+                val id = dao.insertOpeningBalanceBatch(
+                    OpeningBalanceBatchEntity(
+                        no = no,
+                        effectiveDate = dateStr,
+                        fiscalYearId = fyId,
+                        financialPeriodId = period?.id,
+                        autoOffsetEquity = dto.autoOffsetEquity,
+                        note = dto.note?.trim(),
+                        status = "draft",
+                        createdBy = actor
+                    )
+                ).toInt()
+                for (nl in normalizedLines) dao.insertOpeningBalanceLine(nl.copy(batchId = id))
+                engine.audit("OpeningBalance", "CREATE", "إنشاء مسودة أرصدة افتتاحية #$no", actor)
+                id
+            }
+        }
+        return mapOpeningBatchDto(dao.getOpeningBalanceBatchById(savedId)!!)
+    }
+
+    suspend fun deleteOpeningBalance(id: Int, actor: String) {
+        db.withTransaction {
+            val existing = dao.getOpeningBalanceBatchById(id) ?: throw IllegalStateException("السجل غير موجود")
+            if (existing.status != "draft") throw IllegalStateException("لا يمكن حذف أرصدة افتتاحية مرحلة")
+            dao.deleteOpeningBalanceLines(id)
+            dao.deleteOpeningBalanceBatch(id)
+            engine.audit("OpeningBalance", "DELETE", "حذف مسودة أرصدة افتتاحية #${existing.no}", actor)
+        }
+    }
+
+    suspend fun postOpeningBalance(id: Int, actor: String): OpeningBalanceBatchDto {
+        db.withTransaction {
+            val batch = dao.getOpeningBalanceBatchById(id) ?: throw IllegalStateException("الدفعة غير موجودة")
+            if (batch.status != "draft") throw IllegalStateException("الأرصدة الافتتاحية مرحلة مسبقاً")
+            val period = engine.requireOpenPeriod(batch.effectiveDate)
+            val lines = dao.getOpeningBalanceLines(batch.id)
+            if (lines.isEmpty()) throw IllegalStateException("لا توجد بنود للترحيل")
+
+            // Prevent duplicate opening balances in the same fiscal year for the same target
+            val targetFyId = batch.fiscalYearId ?: period.fiscalYearId
+            val postedBatches = dao.getOpeningBalanceBatches()
+                .filter { it.id != batch.id && it.status == "posted" && (it.fiscalYearId ?: targetFyId) == targetFyId }
+            val existingKeys = hashSetOf<String>()
+            for (pb in postedBatches) {
+                for (pl in dao.getOpeningBalanceLines(pb.id)) {
+                    existingKeys.add("${pl.targetType}:${pl.accountId}:${pl.customerId ?: 0}:${pl.supplierId ?: 0}")
+                }
+            }
+            val inBatchKeys = hashSetOf<String>()
+            for (l in lines) {
+                val key = "${l.targetType}:${l.accountId}:${l.customerId ?: 0}:${l.supplierId ?: 0}"
+                if (!inBatchKeys.add(key)) {
+                    throw IllegalStateException("يوجد تكرار لنفس الحساب أو الشريك داخل نفس دفعة الأرصدة الافتتاحية")
+                }
+                if (key in existingKeys) {
+                    throw IllegalStateException("تم ترحيل رصيد افتتاحي مسبقاً لهذا الحساب/الشريك في نفس السنة المالية؛ قم بعكس الدفعة السابقة أولاً")
+                }
+            }
+
+            val totalD = MoneyMath.sum(lines.map { it.debitBase })
+            val totalC = MoneyMath.sum(lines.map { it.creditBase })
+            val jeLines = mutableListOf<JournalLineEntity>()
+            val accounts = dao.getAccounts().associateBy { it.id }
+
+            for (l in lines) {
+                val acc = accounts[l.accountId] ?: throw IllegalStateException("الحساب غير موجود")
+                val isForeign = l.currencyId != 1 && l.exchangeRate != 1.0
+                jeLines.add(
+                    JournalLineEntity(
+                        journalEntryId = 0,
+                        accountId = acc.id,
+                        accountCode = acc.code,
+                        accountName = acc.name,
+                        debit = l.debitBase,
+                        credit = l.creditBase,
+                        currencyId = l.currencyId,
+                        exchangeRate = l.exchangeRate,
+                        foreignDebit = if (isForeign) l.debitForeign else 0.0,
+                        foreignCredit = if (isForeign) l.creditForeign else 0.0,
+                        customerId = l.customerId,
+                        supplierId = l.supplierId,
+                        note = l.note ?: "رصيد افتتاحي #${batch.no}"
+                    )
+                )
+            }
+
+            val diff = MoneyMath.subtract(totalD, totalC)
+            if (!MoneyMath.isZero(diff)) {
+                if (!batch.autoOffsetEquity) {
+                    throw IllegalStateException("الأرصدة الافتتاحية غير متوازنة (المدين: $totalD، الدائن: $totalC)")
+                }
+                val offsetAcc = dao.getAccountBySystemKey("OPENING_EQUITY")
+                    ?: dao.getAccountByCode("5103")
+                    ?: throw IllegalStateException("حساب تسوية الأرصدة الافتتاحية (5103) غير موجود")
+                jeLines.add(
+                    JournalLineEntity(
+                        journalEntryId = 0,
+                        accountId = offsetAcc.id,
+                        accountCode = offsetAcc.code,
+                        accountName = offsetAcc.name,
+                        debit = if (diff < 0) abs(diff) else 0.0,
+                        credit = if (diff > 0) diff else 0.0,
+                        note = "مقابل تسوية الأرصدة الافتتاحية #${batch.no}"
+                    )
+                )
+            }
+
+            val jeId = dao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNo = engine.nextSeq("journal_entry"),
+                    date = batch.effectiveDate,
+                    description = "قيد أرصدة افتتاحية #${batch.no}",
+                    sourceType = "OPENING_BALANCE",
+                    sourceId = batch.id,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    createdBy = actor,
+                    postedAt = engine.nowTimestamp()
+                )
+            ).toInt()
+            for (jl in jeLines) dao.insertJournalLine(jl.copy(journalEntryId = jeId))
+
+            for (l in lines) {
+                if (l.targetType == "CUSTOMER" && l.customerId != null) {
+                    val cust = dao.getCustomerById(l.customerId)
+                    if (cust != null) {
+                        val delta = MoneyMath.subtract(l.debitBase, l.creditBase)
+                        dao.updateCustomer(
+                            cust.copy(
+                                currentBalance = MoneyMath.add(cust.currentBalance, delta),
+                                openingBalance = MoneyMath.add(cust.openingBalance, delta)
+                            )
+                        )
+                    }
+                } else if (l.targetType == "SUPPLIER" && l.supplierId != null) {
+                    val sup = dao.getSupplierById(l.supplierId)
+                    if (sup != null) {
+                        val delta = MoneyMath.subtract(l.creditBase, l.debitBase)
+                        dao.updateSupplier(
+                            sup.copy(
+                                currentBalance = MoneyMath.add(sup.currentBalance, delta),
+                                openingBalance = MoneyMath.add(sup.openingBalance, delta)
+                            )
+                        )
+                    }
+                }
+            }
+
+            dao.updateOpeningBalanceBatch(
+                batch.copy(
+                    status = "posted",
+                    fiscalYearId = targetFyId,
+                    financialPeriodId = period.id,
+                    journalEntryId = jeId,
+                    postedAt = engine.nowTimestamp()
+                )
+            )
+            engine.audit("OpeningBalance", "POST", "ترحيل دفعة الأرصدة الافتتاحية #${batch.no}", actor)
+        }
+        return mapOpeningBatchDto(dao.getOpeningBalanceBatchById(id)!!)
+    }
+
+    suspend fun reverseOpeningBalance(id: Int, req: ReversalRequest?, actor: String): OpeningBalanceBatchDto {
+        db.withTransaction {
+            val batch = dao.getOpeningBalanceBatchById(id) ?: throw IllegalStateException("الدفعة غير موجودة")
+            if (batch.status != "posted") throw IllegalStateException("يمكن عكس الدفعات المرحلة فقط")
+            val revDate = req?.date?.trim()?.takeIf { it.isNotBlank() } ?: engine.today()
+            val period = engine.requireOpenPeriod(revDate)
+            val lines = dao.getOpeningBalanceLines(batch.id)
+            val origJe = batch.journalEntryId?.let { dao.getJournalEntryById(it) }
+                ?: throw IllegalStateException("القيد المحاسبي المرتبط غير موجود")
+            val origJeLines = dao.getJournalLinesByEntry(origJe.id)
+
+            val revJeId = dao.insertJournalEntry(
+                JournalEntryEntity(
+                    entryNo = engine.nextSeq("journal_entry"),
+                    date = revDate,
+                    description = "عكس أرصدة افتتاحية #${batch.no}",
+                    sourceType = "REVERSAL",
+                    sourceId = origJe.id,
+                    status = "posted",
+                    financialPeriodId = period.id,
+                    createdBy = actor,
+                    reversalOfId = origJe.id,
+                    postedAt = engine.nowTimestamp()
+                )
+            ).toInt()
+            for (l in origJeLines) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = revJeId,
+                        accountId = l.accountId,
+                        accountCode = l.accountCode,
+                        accountName = l.accountName,
+                        debit = l.credit,
+                        credit = l.debit,
+                        currencyId = l.currencyId,
+                        exchangeRate = l.exchangeRate,
+                        foreignDebit = l.foreignCredit,
+                        foreignCredit = l.foreignDebit,
+                        customerId = l.customerId,
+                        supplierId = l.supplierId,
+                        note = "عكس رصيد افتتاحي #${batch.no}"
+                    )
+                )
+            }
+            dao.updateJournalEntry(origJe.copy(status = "reversed", reversedById = revJeId))
+
+            for (l in lines) {
+                if (l.targetType == "CUSTOMER" && l.customerId != null) {
+                    dao.getCustomerById(l.customerId)?.let { c ->
+                        val delta = MoneyMath.subtract(l.debitBase, l.creditBase)
+                        dao.updateCustomer(
+                            c.copy(
+                                currentBalance = MoneyMath.subtract(c.currentBalance, delta),
+                                openingBalance = MoneyMath.subtract(c.openingBalance, delta)
+                            )
+                        )
+                    }
+                } else if (l.targetType == "SUPPLIER" && l.supplierId != null) {
+                    dao.getSupplierById(l.supplierId)?.let { s ->
+                        val delta = MoneyMath.subtract(l.creditBase, l.debitBase)
+                        dao.updateSupplier(
+                            s.copy(
+                                currentBalance = MoneyMath.subtract(s.currentBalance, delta),
+                                openingBalance = MoneyMath.subtract(s.openingBalance, delta)
+                            )
+                        )
+                    }
+                }
+            }
+
+            dao.updateOpeningBalanceBatch(
+                batch.copy(status = "reversed", reversalJournalEntryId = revJeId)
+            )
+            engine.audit("OpeningBalance", "REVERSE", "عكس دفعة الأرصدة الافتتاحية #${batch.no}", actor)
+        }
+        return mapOpeningBatchDto(dao.getOpeningBalanceBatchById(id)!!)
+    }
+
+    // ==================== FISCAL YEARS & PERIODS ====================
+
+    suspend fun getFiscalYears(): List<FiscalYearDto> {
+        val years = dao.getFiscalYears()
+        val periods = dao.getFinancialPeriods()
+        return years.map { fy ->
+            FiscalYearDto(
+                id = fy.id,
+                code = fy.code,
+                name = fy.name,
+                startDate = fy.startDate,
+                endDate = fy.endDate,
+                status = fy.status,
+                isDefault = fy.isDefault,
+                closedAt = fy.closedAt,
+                closedBy = fy.closedBy,
+                closingJournalEntryId = fy.closingJournalEntryId,
+                periods = periods.filter { it.fiscalYearId == fy.id }.map { it.toDto() }
+            )
+        }
+    }
+
+    private fun FinancialPeriodEntity.toDto() = FinancialPeriodDto(
+        id = id,
+        fiscalYearId = fiscalYearId,
+        periodNumber = periodNumber,
+        name = name,
+        periodType = periodType,
+        startDate = startDate,
+        endDate = endDate,
+        status = status,
+        closedAt = closedAt,
+        closedBy = closedBy,
+        reopenedAt = reopenedAt,
+        reopenedBy = reopenedBy,
+        reopenReason = reopenReason
+    )
+
+    suspend fun createFiscalYear(req: FiscalYearCreateRequest, actor: String): FiscalYearDto {
+        val code = req.code.trim()
+        val name = req.name.trim()
+        val start = req.startDate.trim()
+        val end = req.endDate.trim()
+        if (code.isBlank() || name.isBlank()) throw IllegalStateException("رمز واسم السنة المالية مطلوبان")
+        val dateRegex = Regex("\\d{4}-\\d{2}-\\d{2}")
+        if (!dateRegex.matches(start) || !dateRegex.matches(end) || start > end) {
+            throw IllegalStateException("تواريخ بداية ونهاية السنة المالية غير صالحة")
+        }
+        val existing = dao.getFiscalYears()
+        if (existing.any { it.code.equals(code, ignoreCase = true) }) {
+            throw IllegalStateException("رمز السنة المالية ($code) مستخدم مسبقاً")
+        }
+        if (existing.any { !(end < it.startDate || start > it.endDate) }) {
+            throw IllegalStateException("نطاق التواريخ يتداخل مع سنة مالية موجودة مسبقاً")
+        }
+
+        val fyId = db.withTransaction {
+            val id = dao.insertFiscalYear(
+                FiscalYearEntity(
+                    code = code,
+                    name = name,
+                    startDate = start,
+                    endDate = end,
+                    status = "open",
+                    isDefault = req.isDefault
+                )
+            ).toInt()
+            val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val startCal = Calendar.getInstance().apply { time = fmt.parse(start)!! }
+            val endCal = Calendar.getInstance().apply { time = fmt.parse(end)!! }
+
+            when (req.periodType.trim().uppercase(Locale.US)) {
+                "QUARTERLY" -> {
+                    val cur = startCal.clone() as Calendar
+                    var num = 1
+                    while (!cur.after(endCal)) {
+                        val pStart = fmt.format(cur.time)
+                        val pEndCal = (cur.clone() as Calendar).apply {
+                            add(Calendar.MONTH, 3)
+                            add(Calendar.DAY_OF_MONTH, -1)
+                        }
+                        val clampedEnd = if (pEndCal.after(endCal)) end else fmt.format(pEndCal.time)
+                        dao.insertFinancialPeriod(
+                            FinancialPeriodEntity(
+                                fiscalYearId = id,
+                                periodNumber = num,
+                                name = "الربع $num - $code",
+                                periodType = "QUARTERLY",
+                                startDate = pStart,
+                                endDate = clampedEnd,
+                                status = "open"
+                            )
+                        )
+                        num++
+                        cur.add(Calendar.MONTH, 3)
+                    }
+                }
+                "NONE" -> {
+                    dao.insertFinancialPeriod(
+                        FinancialPeriodEntity(
+                            fiscalYearId = id,
+                            periodNumber = 1,
+                            name = name,
+                            periodType = "CUSTOM",
+                            startDate = start,
+                            endDate = end,
+                            status = "open"
+                        )
+                    )
+                }
+                else -> {
+                    val monthNames = listOf(
+                        "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+                        "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
+                    )
+                    val cur = startCal.clone() as Calendar
+                    var num = 1
+                    while (!cur.after(endCal)) {
+                        val pStart = fmt.format(cur.time)
+                        val pEndCal = (cur.clone() as Calendar).apply {
+                            set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                        }
+                        val clampedEnd = if (pEndCal.after(endCal)) end else fmt.format(pEndCal.time)
+                        val mName = monthNames[cur.get(Calendar.MONTH)]
+                        dao.insertFinancialPeriod(
+                            FinancialPeriodEntity(
+                                fiscalYearId = id,
+                                periodNumber = num,
+                                name = "$mName ${cur.get(Calendar.YEAR)}",
+                                periodType = "MONTHLY",
+                                startDate = pStart,
+                                endDate = clampedEnd,
+                                status = "open"
+                            )
+                        )
+                        num++
+                        cur.add(Calendar.MONTH, 1)
+                        cur.set(Calendar.DAY_OF_MONTH, 1)
+                    }
+                }
+            }
+            engine.audit("FiscalYear", "CREATE", "إنشاء السنة المالية $name ($start .. $end)", actor)
+            id
+        }
+        return getFiscalYears().first { it.id == fyId }
+    }
+
+    suspend fun previewClosePeriod(periodId: Int): PeriodClosePreviewDto {
+        val period = dao.getFinancialPeriodById(periodId)
+            ?: throw IllegalStateException("الفترة المالية غير موجودة")
+        val allJEs = dao.getJournalEntries()
+        val postedJEs = allJEs.filter { it.status == "posted" || it.status == "reversed" }
+        val periodPostedJEs = postedJEs.filter { it.date >= period.startDate && it.date <= period.endDate }
+
+        val unbalancedIds = mutableListOf<Int>()
+        for (je in periodPostedJEs) {
+            val lines = dao.getJournalLinesByEntry(je.id)
+            val d = MoneyMath.sum(lines.map { it.debit })
+            val c = MoneyMath.sum(lines.map { it.credit })
+            if (!MoneyMath.areBalanced(d, c)) {
+                unbalancedIds.add(je.id)
+            }
+        }
+
+        val allPostedIds = postedJEs.map { it.id }.toSet()
+        val allPostedLines = dao.getAllJournalLines().filter { it.journalEntryId in allPostedIds }
+        val tbDebit = MoneyMath.sum(allPostedLines.map { it.debit })
+        val tbCredit = MoneyMath.sum(allPostedLines.map { it.credit })
+        val tbDiff = MoneyMath.subtract(tbDebit, tbCredit)
+        val tbBalanced = MoneyMath.isZero(tbDiff)
+
+        fun inRange(date: String) = date >= period.startDate && date <= period.endDate
+        val draftSales = dao.getSalesInvoices().count { it.status == "draft" && inRange(it.date) }
+        val draftPurchases = dao.getPurchaseInvoices().count { it.status == "draft" && inRange(it.date) }
+        val draftJournals = allJEs.count { it.status == "draft" && inRange(it.date) }
+        val draftReceipts = dao.getReceiptVouchers().count { it.status == "draft" && inRange(it.date) }
+        val draftPayments = dao.getPaymentVouchers().count { it.status == "draft" && inRange(it.date) }
+        val draftExpenses = dao.getExpenses().count { it.status == "draft" && inRange(it.date) }
+        val draftOpenings = dao.getOpeningBalanceBatches().count { it.status == "draft" && inRange(it.effectiveDate) }
+
+        val blocking = mutableListOf<String>()
+        if (period.status != "open") blocking.add("الفترة المالية مقفلة بالفعل")
+        if (unbalancedIds.isNotEmpty()) blocking.add("يوجد ${unbalancedIds.size} قيود غير متوازنة داخل الفترة")
+        if (!tbBalanced) blocking.add("ميزان المراجعة العام غير متوازن بفارق $tbDiff ر.س")
+
+        val warnings = mutableListOf<String>()
+        val totalDrafts = draftSales + draftPurchases + draftJournals + draftReceipts + draftPayments + draftExpenses + draftOpenings
+        if (totalDrafts > 0) {
+            warnings.add("يوجد $totalDrafts معاملات بحالة مسودة ضمن نطاق هذه الفترة لم يتم ترحيلها بعد")
+        }
+
+        return PeriodClosePreviewDto(
+            periodId = period.id,
+            periodName = period.name,
+            canClose = blocking.isEmpty(),
+            isTrialBalanceBalanced = tbBalanced,
+            trialBalanceDifference = tbDiff,
+            unbalancedJournalEntryIds = unbalancedIds,
+            pendingDraftSalesCount = draftSales,
+            pendingDraftPurchasesCount = draftPurchases,
+            pendingDraftJournalsCount = draftJournals,
+            pendingDraftReceiptsCount = draftReceipts,
+            pendingDraftPaymentsCount = draftPayments,
+            pendingDraftExpensesCount = draftExpenses,
+            pendingDraftOpeningCount = draftOpenings,
+            blockingReasons = blocking,
+            warnings = warnings
+        )
+    }
+
+    suspend fun closePeriod(periodId: Int, actor: String): FinancialPeriodDto {
+        val preview = previewClosePeriod(periodId)
+        if (!preview.canClose) {
+            throw IllegalStateException(preview.blockingReasons.joinToString("؛ "))
+        }
+        val period = dao.getFinancialPeriodById(periodId)!!
+        val updated = period.copy(
+            status = "closed",
+            closedAt = engine.nowTimestamp(),
+            closedBy = actor
+        )
+        dao.updateFinancialPeriod(updated)
+        engine.audit("FinancialPeriod", "CLOSE", "إقفال الفترة المالية ${period.name}", actor)
+        return updated.toDto()
+    }
+
+    suspend fun reopenPeriod(periodId: Int, reason: String, actor: String): FinancialPeriodDto {
+        val cleanReason = reason.trim()
+        if (cleanReason.length < 3) {
+            throw IllegalStateException("يجب إدخال سبب واضح لإعادة فتح الفترة المالية")
+        }
+        val period = dao.getFinancialPeriodById(periodId)
+            ?: throw IllegalStateException("الفترة المالية غير موجودة")
+        if (period.status == "open") {
+            throw IllegalStateException("الفترة المالية مفتوحة بالفعل")
+        }
+        val fy = dao.getFiscalYearById(period.fiscalYearId)
+        if (fy != null && fy.status != "open") {
+            throw IllegalStateException("لا يمكن إعادة فتح فترة ضمن سنة مالية مقفلة نهائياً")
+        }
+        val updated = period.copy(
+            status = "open",
+            reopenedAt = engine.nowTimestamp(),
+            reopenedBy = actor,
+            reopenReason = cleanReason
+        )
+        dao.updateFinancialPeriod(updated)
+        engine.audit("FinancialPeriod", "REOPEN", "إعادة فتح الفترة ${period.name} - السبب: $cleanReason", actor)
+        return updated.toDto()
+    }
+
+    suspend fun closeFiscalYear(fiscalYearId: Int, actor: String): FiscalYearDto {
+        db.withTransaction {
+            val fy = dao.getFiscalYearById(fiscalYearId)
+                ?: throw IllegalStateException("السنة المالية غير موجودة")
+            if (fy.status != "open") {
+                throw IllegalStateException("السنة المالية مقفلة مسبقاً")
+            }
+            val periods = dao.getFinancialPeriodsByYear(fiscalYearId)
+            val allJEs = dao.getJournalEntries().filter { it.status == "posted" || it.status == "reversed" }
+            val fyJEIds = allJEs.filter { it.date >= fy.startDate && it.date <= fy.endDate }.map { it.id }.toSet()
+            val allLines = dao.getAllJournalLines()
+            val tbD = MoneyMath.sum(allLines.filter { it.journalEntryId in allJEs.map { j -> j.id }.toSet() }.map { it.debit })
+            val tbC = MoneyMath.sum(allLines.filter { it.journalEntryId in allJEs.map { j -> j.id }.toSet() }.map { it.credit })
+            if (!MoneyMath.areBalanced(tbD, tbC)) {
+                throw IllegalStateException("لا يمكن إقفال السنة المالية وميزان المراجعة غير متوازن")
+            }
+
+            val retainedAcc = dao.getAccountByCode("5102")
+                ?: dao.getAccounts().firstOrNull { it.type == "EQUITY" && it.isLeaf }
+                ?: throw IllegalStateException("حساب الأرباح والخسائر (5102) غير موجود")
+
+            val accounts = dao.getAccounts().filter { it.isLeaf && (it.type == "REVENUE" || it.type == "EXPENSE") }
+            val fyLines = allLines.filter { it.journalEntryId in fyJEIds }
+            val closingLines = mutableListOf<JournalLineEntity>()
+            var netProfit = 0.0
+
+            for (acc in accounts) {
+                val accLines = fyLines.filter { it.accountId == acc.id }
+                val d = MoneyMath.sum(accLines.map { it.debit })
+                val c = MoneyMath.sum(accLines.map { it.credit })
+                val creditNet = MoneyMath.subtract(c, d)
+                if (MoneyMath.isZero(creditNet)) continue
+                netProfit = MoneyMath.add(netProfit, creditNet)
+                if (creditNet > 0) {
+                    // Credit balance (normal Revenue) -> debit to zero it out
+                    closingLines.add(
+                        JournalLineEntity(
+                            journalEntryId = 0, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
+                            debit = creditNet, credit = 0.0, note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
+                        )
+                    )
+                } else {
+                    // Debit balance (normal Expense or contra-revenue) -> credit to zero it out
+                    closingLines.add(
+                        JournalLineEntity(
+                            journalEntryId = 0, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
+                            debit = 0.0, credit = abs(creditNet), note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
+                        )
+                    )
+                }
+            }
+
+            var closingJeId: Int? = null
+            if (closingLines.isNotEmpty()) {
+                if (!MoneyMath.isZero(netProfit)) {
+                    closingLines.add(
+                        JournalLineEntity(
+                            journalEntryId = 0,
+                            accountId = retainedAcc.id,
+                            accountCode = retainedAcc.code,
+                            accountName = retainedAcc.name,
+                            debit = if (netProfit < 0) abs(netProfit) else 0.0,
+                            credit = if (netProfit > 0) netProfit else 0.0,
+                            note = if (netProfit >= 0) "ترحيل صافي ربح ${fy.code}" else "ترحيل صافي خسارة ${fy.code}"
+                        )
+                    )
+                }
+                val lastPeriodId = periods.lastOrNull()?.id
+                closingJeId = dao.insertJournalEntry(
+                    JournalEntryEntity(
+                        entryNo = engine.nextSeq("journal_entry"),
+                        date = fy.endDate,
+                        description = "قيد إقفال السنة المالية ${fy.name}",
+                        sourceType = "YEAR_CLOSING",
+                        sourceId = fy.id,
+                        status = "posted",
+                        financialPeriodId = lastPeriodId,
+                        createdBy = actor,
+                        postedAt = engine.nowTimestamp()
+                    )
+                ).toInt()
+                for (cl in closingLines) dao.insertJournalLine(cl.copy(journalEntryId = closingJeId))
+            }
+
+            val ts = engine.nowTimestamp()
+            for (p in periods) {
+                if (p.status == "open") {
+                    dao.updateFinancialPeriod(p.copy(status = "closed", closedAt = ts, closedBy = actor))
+                }
+            }
+            dao.updateFiscalYear(
+                fy.copy(
+                    status = "closed",
+                    closedAt = ts,
+                    closedBy = actor,
+                    closingJournalEntryId = closingJeId
+                )
+            )
+            engine.audit("FiscalYear", "CLOSE_YEAR", "إقفال السنة المالية ${fy.name} وترحيل صافي النتيجة ($netProfit)", actor)
+        }
+        return getFiscalYears().first { it.id == fiscalYearId }
+    }
+
+    // ==================== AGING & CASH/BANK REPORTS ====================
+
+    suspend fun getAgingReport(type: String, asOfDate: String?): AgingReportDto {
+        val kind = if (type.equals("supplier", ignoreCase = true)) "supplier" else "customer"
+        val asOf = asOfDate?.trim()?.takeIf { it.isNotBlank() } ?: engine.today()
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val asOfTime = runCatching { fmt.parse(asOf)?.time }.getOrNull() ?: System.currentTimeMillis()
+
+        val rowsMap = linkedMapOf<Int, MutableAgingAccumulator>()
+        if (kind == "customer") {
+            val customers = dao.getCustomers().associateBy { it.id }
+            val invoices = dao.getSalesInvoices()
+                .filter { it.status == "posted" && it.paymentType == "credit" && it.customerId != null && it.date <= asOf }
+            for (inv in invoices) {
+                val remForeign = MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
+                if (!MoneyMath.isPositive(remForeign)) continue
+                val remBase = MoneyMath.toBase(remForeign, inv.exchangeRate)
+                val cid = inv.customerId!!
+                val acc = rowsMap.getOrPut(cid) {
+                    MutableAgingAccumulator(cid, customers[cid]?.name ?: "عميل #$cid")
+                }
+                val days = daysBetween(fmt, inv.date, asOfTime)
+                acc.add(days, remBase)
+            }
+        } else {
+            val suppliers = dao.getSuppliers().associateBy { it.id }
+            val invoices = dao.getPurchaseInvoices()
+                .filter { it.status == "posted" && it.paymentType == "credit" && it.date <= asOf }
+            for (inv in invoices) {
+                val remForeign = MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
+                if (!MoneyMath.isPositive(remForeign)) continue
+                val remBase = MoneyMath.toBase(remForeign, inv.exchangeRate)
+                val sid = inv.supplierId
+                val acc = rowsMap.getOrPut(sid) {
+                    MutableAgingAccumulator(sid, suppliers[sid]?.name ?: "مورد #$sid")
+                }
+                val days = daysBetween(fmt, inv.date, asOfTime)
+                acc.add(days, remBase)
+            }
+        }
+
+        val rows = rowsMap.values.map {
+            AgingEntityRowDto(
+                entityId = it.id,
+                entityName = it.name,
+                current0To30 = MoneyMath.round(it.b0_30),
+                days31To60 = MoneyMath.round(it.b31_60),
+                days61To90 = MoneyMath.round(it.b61_90),
+                over90Days = MoneyMath.round(it.b90p),
+                totalOutstanding = MoneyMath.sum(listOf(it.b0_30, it.b31_60, it.b61_90, it.b90p))
+            )
+        }.sortedByDescending { it.totalOutstanding }
+
+        return AgingReportDto(
+            type = kind,
+            asOfDate = asOf,
+            rows = rows,
+            total0To30 = MoneyMath.sum(rows.map { it.current0To30 }),
+            total31To60 = MoneyMath.sum(rows.map { it.days31To60 }),
+            total61To90 = MoneyMath.sum(rows.map { it.days61To90 }),
+            totalOver90 = MoneyMath.sum(rows.map { it.over90Days }),
+            grandTotal = MoneyMath.sum(rows.map { it.totalOutstanding })
+        )
+    }
+
+    private fun daysBetween(fmt: SimpleDateFormat, startDate: String, endTimeMs: Long): Long {
+        val t = runCatching { fmt.parse(startDate)?.time }.getOrNull() ?: return 0L
+        return TimeUnit.MILLISECONDS.toDays((endTimeMs - t).coerceAtLeast(0L))
+    }
+
+    private class MutableAgingAccumulator(val id: Int, val name: String) {
+        var b0_30 = 0.0
+        var b31_60 = 0.0
+        var b61_90 = 0.0
+        var b90p = 0.0
+        fun add(days: Long, amount: Double) {
+            when {
+                days <= 30 -> b0_30 = MoneyMath.add(b0_30, amount)
+                days <= 60 -> b31_60 = MoneyMath.add(b31_60, amount)
+                days <= 90 -> b61_90 = MoneyMath.add(b61_90, amount)
+                else -> b90p = MoneyMath.add(b90p, amount)
+            }
+        }
+    }
+
+    suspend fun getCashBankSummary(fromDate: String?, toDate: String?): CashBankSummaryDto {
+        val from = fromDate?.trim()?.takeIf { it.isNotBlank() }
+        val to = toDate?.trim()?.takeIf { it.isNotBlank() }
+        val accounts = dao.getAccounts().filter {
+            it.isLeaf && it.type == "ASSET" && (
+                it.systemKey in setOf("CASH", "BANK") ||
+                    it.code.startsWith("1101") ||
+                    it.code.startsWith("1102")
+                )
+        }
+        val entriesById = dao.getJournalEntries()
+            .filter { it.status == "posted" || it.status == "reversed" }
+            .associateBy { it.id }
+        val allLines = dao.getAllJournalLines()
+
+        val summaries = accounts.map { acc ->
+            val lines = allLines.filter { l ->
+                if (l.accountId != acc.id) return@filter false
+                val je = entriesById[l.journalEntryId] ?: return@filter false
+                if (from != null && je.date < from) return@filter false
+                if (to != null && je.date > to) return@filter false
+                true
+            }
+            val inflow = MoneyMath.sum(lines.map { it.debit })
+            val outflow = MoneyMath.sum(lines.map { it.credit })
+            CashBankAccountSummaryDto(
+                accountId = acc.id,
+                accountCode = acc.code,
+                accountName = acc.name,
+                inflowTotal = inflow,
+                outflowTotal = outflow,
+                netBalance = MoneyMath.subtract(inflow, outflow)
+            )
+        }
+        return CashBankSummaryDto(
+            fromDate = from,
+            toDate = to,
+            accounts = summaries,
+            totalInflow = MoneyMath.sum(summaries.map { it.inflowTotal }),
+            totalOutflow = MoneyMath.sum(summaries.map { it.outflowTotal }),
+            totalNetBalance = MoneyMath.sum(summaries.map { it.netBalance })
+        )
+    }
+}

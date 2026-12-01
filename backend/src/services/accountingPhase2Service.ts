@@ -1,0 +1,1621 @@
+import { Account, AccountType, NormalBalance, Prisma, SystemAccountKey } from '@prisma/client';
+import {
+  areBalanced,
+  createBalancedJournalEntry,
+  dec,
+  DomainError,
+  findFinancialPeriodForDate,
+  formatDateIso,
+  getSystemAccountId,
+  nextSequence,
+  prisma,
+  recordAuditLog,
+  requireOpenPeriod,
+  resolveCurrencyAndRate,
+  roundMoney,
+  toBaseAmount,
+  toUtcDateOnly,
+  updateGlBalanceForEntry,
+} from './accountingService';
+
+function computeDepth(acc: Account, byId: Map<number, Account>): number {
+  let depth = 0;
+  let cur = acc.parentId;
+  const seen = new Set<number>([acc.id]);
+  while (cur && !seen.has(cur) && depth < 12) {
+    seen.add(cur);
+    depth++;
+    cur = byId.get(cur)?.parentId ?? null;
+  }
+  return depth;
+}
+
+function sortAccountsHierarchically(accounts: Account[]): Account[] {
+  const byParent = new Map<number | null, Account[]>();
+  for (const a of accounts) {
+    const key = a.parentId ?? null;
+    const arr = byParent.get(key) ?? [];
+    arr.push(a);
+    byParent.set(key, arr);
+  }
+  for (const list of byParent.values()) {
+    list.sort((a, b) => a.code.localeCompare(b.code));
+  }
+  const result: Account[] = [];
+  const visited = new Set<number>();
+  const visit = (parentId: number | null) => {
+    for (const child of byParent.get(parentId) ?? []) {
+      if (!visited.has(child.id)) {
+        visited.add(child.id);
+        result.push(child);
+        visit(child.id);
+      }
+    }
+  };
+  visit(null);
+  for (const a of [...accounts].sort((x, y) => x.code.localeCompare(y.code))) {
+    if (!visited.has(a.id)) result.push(a);
+  }
+  return result;
+}
+
+export async function getAccountsTree(branchId?: number | null) {
+  const accounts = await prisma.account.findMany({
+    include: { systemAccountMap: true },
+    orderBy: { code: 'asc' },
+  });
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const postedLines = await prisma.journalLine.findMany({
+    where: {
+      journalEntry: { status: { in: ['posted', 'reversed'] } },
+      ...(branchId ? { branchId } : {}),
+    },
+    select: { accountId: true, debit: true, credit: true },
+  });
+
+  const totals = new Map<number, { debit: Prisma.Decimal; credit: Prisma.Decimal }>();
+  for (const l of postedLines) {
+    const cur = totals.get(l.accountId) ?? {
+      debit: new Prisma.Decimal(0),
+      credit: new Prisma.Decimal(0),
+    };
+    cur.debit = cur.debit.add(dec(l.debit));
+    cur.credit = cur.credit.add(dec(l.credit));
+    totals.set(l.accountId, cur);
+  }
+
+  const ordered = sortAccountsHierarchically(accounts);
+  return ordered.map((acc) => {
+    const t = totals.get(acc.id);
+    const d = roundMoney(t?.debit ?? 0);
+    const c = roundMoney(t?.credit ?? 0);
+    const bal =
+      acc.normalBalance === NormalBalance.DEBIT
+        ? roundMoney(d - c)
+        : roundMoney(c - d);
+    const sysMap = (acc as Account & { systemAccountMap?: { key: SystemAccountKey } | null }).systemAccountMap;
+    return {
+      id: acc.id,
+      code: acc.code,
+      name: acc.name,
+      type: acc.type,
+      normalBalance: acc.normalBalance,
+      systemKey: sysMap?.key ?? null,
+      parentId: acc.parentId,
+      parentName: acc.parentId ? byId.get(acc.parentId)?.name ?? null : null,
+      isSystem: acc.isSystem,
+      isLeaf: acc.isLeaf,
+      isActive: acc.isActive,
+      level: computeDepth(acc, byId),
+      debitTotal: d,
+      creditTotal: c,
+      balance: bal,
+    };
+  });
+}
+
+export async function saveAccount(
+  id: number | null,
+  input: {
+    code: string;
+    name: string;
+    type: AccountType;
+    normalBalance: NormalBalance;
+    parentId?: number | null;
+    isLeaf: boolean;
+    isActive: boolean;
+  },
+  userId?: number | null
+) {
+  const code = input.code.trim();
+  const name = input.name.trim();
+  const dup = await prisma.account.findUnique({ where: { code } });
+  if (dup && dup.id !== id) {
+    throw new DomainError(400, `رقم الحساب (${code}) مسجل مسبقاً لحساب آخر`);
+  }
+
+  const savedId = await prisma.$transaction(async (tx) => {
+    if (id && id > 0) {
+      const existing = await tx.account.findUnique({ where: { id } });
+      if (!existing) throw new DomainError(404, 'الحساب غير موجود');
+      if (existing.isSystem) {
+        if (
+          existing.code !== code ||
+          existing.type !== input.type ||
+          existing.normalBalance !== input.normalBalance
+        ) {
+          throw new DomainError(400, 'لا يمكن تغيير رقم أو نوع الحسابات النظامية الأساسية');
+        }
+        if (!input.isActive) {
+          throw new DomainError(400, 'لا يمكن تعطيل حساب نظامي أساسي');
+        }
+      }
+      if (input.parentId === id) {
+        throw new DomainError(400, 'لا يمكن أن يكون الحساب أباً لنفسه');
+      }
+      if (input.parentId) {
+        const all = await tx.account.findMany();
+        const byId = new Map(all.map((a) => [a.id, a]));
+        const parent = byId.get(input.parentId);
+        if (!parent) throw new DomainError(404, 'الحساب الأب غير موجود');
+        let cursor: number | null = parent.id;
+        const seen = new Set<number>();
+        while (cursor && !seen.has(cursor)) {
+          if (cursor === id) {
+            throw new DomainError(400, 'تداخل دائري في شجرة الحسابات');
+          }
+          seen.add(cursor);
+          cursor = byId.get(cursor)?.parentId ?? null;
+        }
+        if (parent.isLeaf) {
+          const lineCount = await tx.journalLine.count({ where: { accountId: parent.id } });
+          if (lineCount > 0) {
+            throw new DomainError(400, 'لا يمكن جعل حساب له قيود مالية أباً لحساب فرعي');
+          }
+          await tx.account.update({ where: { id: parent.id }, data: { isLeaf: false } });
+        }
+      }
+      const childCount = await tx.account.count({ where: { parentId: id } });
+      if (input.isLeaf && childCount > 0) {
+        throw new DomainError(400, 'لا يمكن تحويل حساب يحتوي على فروع إلى حساب فرعي مباشر');
+      }
+      if (!input.isLeaf) {
+        const lineCount = await tx.journalLine.count({ where: { accountId: id } });
+        if (lineCount > 0) {
+          throw new DomainError(400, 'لا يمكن تحويل حساب مرتبط بقيود مالية إلى حساب تجميعي');
+        }
+      }
+
+      const updated = await tx.account.update({
+        where: { id },
+        data: {
+          code,
+          name,
+          type: input.type,
+          normalBalance: input.normalBalance,
+          parentId: input.parentId ?? null,
+          isLeaf: input.isLeaf,
+          isActive: existing.isSystem ? true : input.isActive,
+        },
+      });
+      await recordAuditLog('Account', 'UPDATE', userId, existing, updated, tx);
+      return updated.id;
+    } else {
+      if (input.parentId) {
+        const parent = await tx.account.findUnique({ where: { id: input.parentId } });
+        if (!parent) throw new DomainError(404, 'الحساب الأب غير موجود');
+        if (parent.isLeaf) {
+          const lineCount = await tx.journalLine.count({ where: { accountId: parent.id } });
+          if (lineCount > 0) {
+            throw new DomainError(400, 'لا يمكن إضافة حساب فرعي تحت حساب مستخدم في القيود المالية');
+          }
+          await tx.account.update({ where: { id: parent.id }, data: { isLeaf: false } });
+        }
+      }
+      const created = await tx.account.create({
+        data: {
+          code,
+          name,
+          type: input.type,
+          normalBalance: input.normalBalance,
+          parentId: input.parentId ?? null,
+          isSystem: false,
+          isLeaf: input.isLeaf,
+          isActive: input.isActive,
+        },
+      });
+      await recordAuditLog('Account', 'CREATE', userId, null, created, tx);
+      return created.id;
+    }
+  });
+
+  const list = await getAccountsTree();
+  return list.find((a) => a.id === savedId)!;
+}
+
+export async function toggleAccountActive(id: number, userId?: number | null) {
+  const acc = await prisma.account.findUnique({ where: { id } });
+  if (!acc) throw new DomainError(404, 'الحساب غير موجود');
+  if (acc.isSystem && acc.isActive) {
+    throw new DomainError(400, 'لا يمكن تعطيل حساب نظامي أساسي');
+  }
+  const updated = await prisma.account.update({
+    where: { id },
+    data: { isActive: !acc.isActive },
+  });
+  await recordAuditLog('Account', 'TOGGLE_ACTIVE', userId, acc, updated);
+  const list = await getAccountsTree();
+  return list.find((a) => a.id === id)!;
+}
+
+export async function deleteAccount(id: number, userId?: number | null) {
+  const acc = await prisma.account.findUnique({ where: { id } });
+  if (!acc) throw new DomainError(404, 'الحساب غير موجود');
+  if (acc.isSystem) throw new DomainError(400, 'لا يمكن حذف حساب نظامي أساسي');
+  const childCount = await prisma.account.count({ where: { parentId: id } });
+  if (childCount > 0) throw new DomainError(400, 'لا يمكن حذف حساب يحتوي على حسابات فرعية');
+  const lineCount = await prisma.journalLine.count({ where: { accountId: id } });
+  if (lineCount > 0) {
+    throw new DomainError(400, 'لا يمكن حذف حساب مرتبط بحركات أو قيود محاسبية');
+  }
+  await prisma.account.delete({ where: { id } });
+  await recordAuditLog('Account', 'DELETE', userId, acc, null);
+}
+
+export async function getAccountLedger(
+  accountId: number,
+  fromDate?: string | null,
+  toDate?: string | null,
+  branchId?: number | null
+) {
+  const accounts = await getAccountsTree(branchId);
+  const accDto = accounts.find((a) => a.id === accountId);
+  if (!accDto) throw new DomainError(404, 'الحساب غير موجود');
+
+  const rawLines = await prisma.journalLine.findMany({
+    where: {
+      accountId,
+      journalEntry: { status: { in: ['posted', 'reversed'] } },
+      ...(branchId ? { branchId } : {}),
+    },
+    include: { journalEntry: true },
+    orderBy: [{ journalEntry: { date: 'asc' } }, { journalEntryId: 'asc' }, { id: 'asc' }],
+  });
+
+  const fromStr = fromDate?.trim() || null;
+  const toStr = toDate?.trim() || null;
+
+  let opening = 0;
+  let running = 0;
+  let totalDebit = 0;
+  let totalCredit = 0;
+  const lines: Array<Record<string, unknown>> = [];
+
+  for (const l of rawLines) {
+    const je = l.journalEntry;
+    const dStr = formatDateIso(je.date);
+    const debit = roundMoney(l.debit);
+    const credit = roundMoney(l.credit);
+    const delta =
+      accDto.normalBalance === 'DEBIT'
+        ? roundMoney(debit - credit)
+        : roundMoney(credit - debit);
+
+    if (fromStr && dStr < fromStr) {
+      opening = roundMoney(opening + delta);
+      running = opening;
+      continue;
+    }
+    if (toStr && dStr > toStr) continue;
+
+    running = roundMoney(running + delta);
+    totalDebit = roundMoney(totalDebit + debit);
+    totalCredit = roundMoney(totalCredit + credit);
+
+    lines.push({
+      lineId: l.id,
+      journalEntryId: je.id,
+      entryNo: je.entryNo ?? je.id,
+      date: dStr,
+      description: je.description ?? '',
+      sourceType: je.sourceType ?? 'MANUAL',
+      status: je.status,
+      debit,
+      credit,
+      runningBalance: running,
+      currencyId: l.currencyId ?? 1,
+      exchangeRate: Number(l.exchangeRate ?? 1),
+      foreignDebit: roundMoney(l.foreignDebit),
+      foreignCredit: roundMoney(l.foreignCredit),
+      note: l.note,
+    });
+  }
+
+  return {
+    account: accDto,
+    openingBalance: opening,
+    totalDebit,
+    totalCredit,
+    closingBalance: running,
+    lines,
+  };
+}
+
+// ==================== MANUAL JOURNAL ENTRIES ====================
+
+export function mapJournalEntryDto(je: any) {
+  const lines = (je.lines ?? []).map((l: any) => ({
+    id: l.id,
+    accountId: l.accountId,
+    accountCode: l.account?.code ?? '',
+    accountName: l.account?.name ?? '',
+    debit: roundMoney(l.debit),
+    credit: roundMoney(l.credit),
+    currencyId: l.currencyId ?? 1,
+    exchangeRate: Number(l.exchangeRate ?? 1),
+    foreignDebit: roundMoney(l.foreignDebit ?? 0),
+    foreignCredit: roundMoney(l.foreignCredit ?? 0),
+    customerId: l.customerId ?? null,
+    supplierId: l.supplierId ?? null,
+    invoiceNo: l.invoiceNo ?? null,
+    note: l.note ?? null,
+  }));
+  const totalDebit = roundMoney(lines.reduce((s: number, x: any) => s + x.debit, 0));
+  const totalCredit = roundMoney(lines.reduce((s: number, x: any) => s + x.credit, 0));
+  return {
+    id: je.id,
+    entryNo: je.entryNo ?? je.id,
+    date: formatDateIso(je.date),
+    description: je.description ?? '',
+    referenceNo: je.referenceNo ?? null,
+    sourceType: je.sourceType ?? 'MANUAL',
+    sourceId: je.sourceId ?? 0,
+    status: je.status,
+    financialPeriodId: je.financialPeriodId ?? null,
+    currencyId: je.currencyId ?? 1,
+    exchangeRate: Number(je.exchangeRate ?? 1),
+    createdBy: je.createdBy ?? null,
+    branchId: je.branchId ?? null,
+    reversalOfId: je.reversalOfId ?? null,
+    reversedById: je.reversedById ?? null,
+    postedAt: je.postedAt ? je.postedAt.toISOString() : null,
+    totalDebit,
+    totalCredit,
+    lines,
+  };
+}
+
+export async function getJournalEntries(branchId?: number | null) {
+  const list = await prisma.journalEntry.findMany({
+    where: branchId ? { branchId } : {},
+    include: { lines: { include: { account: true } } },
+    orderBy: { id: 'desc' },
+  });
+  return list.map(mapJournalEntryDto);
+}
+
+export async function saveManualJournalEntry(
+  id: number | null,
+  input: {
+    date: string;
+    description: string;
+    referenceNo?: string | null;
+    currencyId: number;
+    exchangeRate: number;
+    branchId?: number | null;
+    lines: Array<{
+      accountId: number;
+      debit: number;
+      credit: number;
+      foreignDebit: number;
+      foreignCredit: number;
+      customerId?: number | null;
+      supplierId?: number | null;
+      invoiceNo?: number | null;
+      note?: string | null;
+    }>;
+  },
+  userId?: number | null,
+  actorName?: string | null
+) {
+  const savedId = await prisma.$transaction(async (tx) => {
+    const dt = toUtcDateOnly(input.date);
+    const period = await findFinancialPeriodForDate(dt, tx);
+    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      input.currencyId,
+      input.exchangeRate,
+      tx
+    );
+    const isForeign = !currency.isDefault;
+
+    const preparedLines = [];
+    for (const [idx, l] of input.lines.entries()) {
+      const acc = await tx.account.findUnique({ where: { id: l.accountId } });
+      if (!acc) throw new DomainError(404, `الحساب في السطر ${idx + 1} غير موجود`);
+      if (!acc.isLeaf || !acc.isActive) {
+        throw new DomainError(
+          400,
+          `الحساب (${acc.code} - ${acc.name}) غير نشط أو غير قابل للترحيل المباشر`
+        );
+      }
+      const d =
+        isForeign && l.foreignDebit > 0 && l.debit === 0
+          ? toBaseAmount(l.foreignDebit, fxRate)
+          : roundMoney(l.debit);
+      const c =
+        isForeign && l.foreignCredit > 0 && l.credit === 0
+          ? toBaseAmount(l.foreignCredit, fxRate)
+          : roundMoney(l.credit);
+      if (d < 0 || c < 0 || (d > 0 && c > 0) || (d === 0 && c === 0)) {
+        throw new DomainError(400, `قيم السطر ${idx + 1} غير صالحة`);
+      }
+      preparedLines.push({
+        accountId: acc.id,
+        debit: d,
+        credit: c,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        foreignDebit: isForeign
+          ? roundMoney(l.foreignDebit > 0 ? l.foreignDebit : d / fxRate)
+          : 0,
+        foreignCredit: isForeign
+          ? roundMoney(l.foreignCredit > 0 ? l.foreignCredit : c / fxRate)
+          : 0,
+        customerId: l.customerId ?? null,
+        supplierId: l.supplierId ?? null,
+        invoiceNo: l.invoiceNo ?? null,
+        branchId: input.branchId ?? 1,
+        note: l.note ?? null,
+      });
+    }
+
+    if (id && id > 0) {
+      const existing = await tx.journalEntry.findUnique({ where: { id } });
+      if (!existing) throw new DomainError(404, 'القيد المحاسبي غير موجود');
+      if (existing.status !== 'draft') {
+        throw new DomainError(400, 'لا يمكن تعديل قيد مرحل أو معكوس');
+      }
+      if ((existing.sourceType ?? 'MANUAL') !== 'MANUAL') {
+        throw new DomainError(400, 'لا يمكن تعديل القيود التلقائية يدوياً');
+      }
+      const entryNo = existing.entryNo ?? (await nextSequence('journal_entry', tx));
+      await tx.journalLine.deleteMany({ where: { journalEntryId: id } });
+      await tx.journalEntry.update({
+        where: { id },
+        data: {
+          entryNo,
+          date: dt,
+          description: input.description,
+          referenceNo: input.referenceNo ?? null,
+          financialPeriodId: period?.id ?? null,
+          currencyId: currency.id,
+          exchangeRate: fxRate,
+          branchId: input.branchId ?? existing.branchId,
+          lines: { create: preparedLines },
+        },
+      });
+      await recordAuditLog('JournalEntry', 'UPDATE_DRAFT', userId, existing, { id, entryNo }, tx);
+      return id;
+    } else {
+      const entryNo = await nextSequence('journal_entry', tx);
+      const created = await tx.journalEntry.create({
+        data: {
+          entryNo,
+          date: dt,
+          description: input.description,
+          referenceNo: input.referenceNo ?? null,
+          sourceType: 'MANUAL',
+          sourceId: 0,
+          status: 'draft',
+          financialPeriodId: period?.id ?? null,
+          currencyId: currency.id,
+          exchangeRate: fxRate,
+          userId: userId ?? null,
+          createdBy: actorName ?? null,
+          branchId: input.branchId ?? 1,
+          postedAt: null,
+          lines: { create: preparedLines },
+        },
+      });
+      await recordAuditLog('JournalEntry', 'CREATE_DRAFT', userId, null, { id: created.id, entryNo }, tx);
+      return created.id;
+    }
+  });
+
+  const full = await prisma.journalEntry.findUniqueOrThrow({
+    where: { id: savedId },
+    include: { lines: { include: { account: true } } },
+  });
+  return mapJournalEntryDto(full);
+}
+
+export async function deleteDraftJournalEntry(id: number, userId?: number | null) {
+  await prisma.$transaction(async (tx) => {
+    const je = await tx.journalEntry.findUnique({ where: { id } });
+    if (!je) throw new DomainError(404, 'القيد المحاسبي غير موجود');
+    if (je.status !== 'draft') throw new DomainError(400, 'لا يمكن حذف قيد مرحل أو معكوس');
+    if ((je.sourceType ?? 'MANUAL') !== 'MANUAL') {
+      throw new DomainError(400, 'لا يمكن حذف قيد تلقائي من هذه الشاشة');
+    }
+    await tx.journalEntry.delete({ where: { id } });
+    await recordAuditLog('JournalEntry', 'DELETE_DRAFT', userId, je, null, tx);
+  });
+}
+
+export async function postManualJournalEntry(id: number, userId?: number | null) {
+  await prisma.$transaction(async (tx) => {
+    const je = await tx.journalEntry.findUnique({
+      where: { id },
+      include: { lines: { include: { account: true } } },
+    });
+    if (!je) throw new DomainError(404, 'القيد المحاسبي غير موجود');
+    if (je.status !== 'draft') throw new DomainError(400, 'القيد مرحل أو معكوس مسبقاً');
+    const period = await requireOpenPeriod(je.date, tx);
+    if (je.lines.length < 2) {
+      throw new DomainError(400, 'يجب أن يحتوي القيد على سطرين على الأقل قبل الترحيل');
+    }
+    let totalD = new Prisma.Decimal(0);
+    let totalC = new Prisma.Decimal(0);
+    for (const [idx, l] of je.lines.entries()) {
+      if (!l.account.isLeaf || !l.account.isActive) {
+        throw new DomainError(400, `الحساب (${l.account.code}) غير نشط أو غير قابل للترحيل`);
+      }
+      const d = dec(l.debit);
+      const c = dec(l.credit);
+      if (d.lt(0) || c.lt(0) || (d.gt(0) && c.gt(0)) || (d.eq(0) && c.eq(0))) {
+        throw new DomainError(400, `قيم السطر ${idx + 1} غير صالحة`);
+      }
+      totalD = totalD.add(d);
+      totalC = totalC.add(c);
+    }
+    if (!areBalanced(totalD, totalC) || totalD.lte(0)) {
+      throw new DomainError(400, `القيد غير متوازن (المدين: ${totalD.toFixed(2)}، الدائن: ${totalC.toFixed(2)})`);
+    }
+    const entryNo = je.entryNo ?? (await nextSequence('journal_entry', tx));
+    await tx.journalEntry.update({
+      where: { id: je.id },
+      data: {
+        entryNo,
+        status: 'posted',
+        financialPeriodId: period.id,
+        postedAt: new Date(),
+      },
+    });
+    await updateGlBalanceForEntry(je.date, je.branchId, je.lines, tx);
+    await recordAuditLog('JournalEntry', 'POST', userId, { id: je.id }, { status: 'posted', entryNo }, tx);
+  });
+
+  const full = await prisma.journalEntry.findUniqueOrThrow({
+    where: { id },
+    include: { lines: { include: { account: true } } },
+  });
+  return mapJournalEntryDto(full);
+}
+
+export async function reverseJournalEntry(
+  id: number,
+  input: { date?: string | null; reason?: string | null },
+  userId?: number | null,
+  actorName?: string | null
+) {
+  const revId = await prisma.$transaction(async (tx) => {
+    const je = await tx.journalEntry.findUnique({
+      where: { id },
+      include: { lines: true },
+    });
+    if (!je) throw new DomainError(404, 'القيد المحاسبي غير موجود');
+    if (je.status !== 'posted') throw new DomainError(400, 'يمكن عكس القيود المرحلة فقط');
+    if (
+      ['RECEIPT_VOUCHER', 'PAYMENT_VOUCHER', 'EXPENSE', 'OPENING_BALANCE'].includes(
+        je.sourceType ?? ''
+      )
+    ) {
+      throw new DomainError(
+        400,
+        'يرجى عكس هذا القيد من شاشة السند أو المصروف أو الرصيد الافتتاحي المرتبط لضمان سلامة الأرصدة'
+      );
+    }
+    const revDate = input.date?.trim() ? input.date.trim() : new Date();
+    const reasonSuffix = input.reason?.trim() ? ` (${input.reason.trim()})` : '';
+    const revEntry = await createBalancedJournalEntry(
+      {
+        date: revDate,
+        description: `عكس القيد #${je.entryNo ?? je.id}: ${je.description ?? ''}${reasonSuffix}`,
+        referenceNo: je.referenceNo,
+        sourceType: 'REVERSAL',
+        sourceId: je.id,
+        branchId: je.branchId,
+        userId,
+        createdBy: actorName,
+        currencyId: je.currencyId,
+        exchangeRate: Number(je.exchangeRate ?? 1),
+        reversalOfId: je.id,
+        lines: je.lines.map((l) => ({
+          accountId: l.accountId,
+          debit: Number(l.credit),
+          credit: Number(l.debit),
+          currencyId: l.currencyId,
+          exchangeRate: Number(l.exchangeRate ?? 1),
+          foreignDebit: Number(l.foreignCredit ?? 0),
+          foreignCredit: Number(l.foreignDebit ?? 0),
+          customerId: l.customerId,
+          supplierId: l.supplierId,
+          invoiceNo: l.invoiceNo,
+          note: `عكس: ${l.note ?? ''}`.trim(),
+        })),
+      },
+      tx
+    );
+    await tx.journalEntry.update({
+      where: { id: je.id },
+      data: { status: 'reversed', reversedById: revEntry.id },
+    });
+    await recordAuditLog('JournalEntry', 'REVERSE', userId, { id: je.id }, { reversedById: revEntry.id }, tx);
+    return revEntry.id;
+  });
+
+  const full = await prisma.journalEntry.findUniqueOrThrow({
+    where: { id: revId },
+    include: { lines: { include: { account: true } } },
+  });
+  return mapJournalEntryDto(full);
+}
+
+// ==================== OPENING BALANCES ====================
+
+function mapOpeningBatchDto(batch: any) {
+  const lines = (batch.lines ?? []).map((l: any) => ({
+    id: l.id,
+    targetType: l.targetType,
+    accountId: l.accountId,
+    accountCode: l.account?.code ?? '',
+    accountName: l.account?.name ?? '',
+    customerId: l.customerId ?? null,
+    customerName: l.customer?.name ?? null,
+    supplierId: l.supplierId ?? null,
+    supplierName: l.supplier?.name ?? null,
+    currencyId: l.currencyId,
+    currencyCode: l.currency?.code ?? 'SAR',
+    exchangeRate: Number(l.exchangeRate ?? 1),
+    debitForeign: roundMoney(l.debitForeign),
+    creditForeign: roundMoney(l.creditForeign),
+    debitBase: roundMoney(l.debitBase),
+    creditBase: roundMoney(l.creditBase),
+    note: l.note ?? null,
+  }));
+  return {
+    id: batch.id,
+    no: batch.no,
+    effectiveDate: formatDateIso(batch.effectiveDate),
+    fiscalYearId: batch.fiscalYearId ?? null,
+    financialPeriodId: batch.financialPeriodId ?? null,
+    autoOffsetEquity: batch.autoOffsetEquity,
+    note: batch.note ?? null,
+    status: batch.status,
+    journalEntryId: batch.journalEntryId ?? null,
+    reversalJournalEntryId: batch.reversalJournalEntryId ?? null,
+    createdBy: batch.createdBy ?? null,
+    postedAt: batch.postedAt ? batch.postedAt.toISOString() : null,
+    totalDebitBase: roundMoney(lines.reduce((s: number, l: any) => s + l.debitBase, 0)),
+    totalCreditBase: roundMoney(lines.reduce((s: number, l: any) => s + l.creditBase, 0)),
+    lines,
+  };
+}
+
+export async function getOpeningBalances() {
+  const list = await prisma.openingBalanceBatch.findMany({
+    include: {
+      lines: {
+        include: { account: true, customer: true, supplier: true, currency: true },
+      },
+    },
+    orderBy: { id: 'desc' },
+  });
+  return list.map(mapOpeningBatchDto);
+}
+
+export async function saveOpeningBalance(
+  id: number | null,
+  input: any,
+  userId?: number | null,
+  actorName?: string | null
+) {
+  const savedId = await prisma.$transaction(async (tx) => {
+    const dt = toUtcDateOnly(input.effectiveDate);
+    const period = await findFinancialPeriodForDate(dt, tx);
+    const fyId = input.fiscalYearId ?? period?.fiscalYearId ?? null;
+    const arAccId = await getSystemAccountId(SystemAccountKey.AR, tx);
+    const apAccId = await getSystemAccountId(SystemAccountKey.AP, tx);
+
+    const normalizedLines = [];
+    for (const [idx, line] of input.lines.entries()) {
+      let resolvedAccId = line.accountId;
+      if (line.targetType === 'CUSTOMER') {
+        if (!line.customerId) throw new DomainError(400, `يجب اختيار العميل في السطر ${idx + 1}`);
+        const c = await tx.customer.findUnique({ where: { id: line.customerId } });
+        if (!c) throw new DomainError(404, 'العميل غير موجود');
+        resolvedAccId = arAccId;
+      } else if (line.targetType === 'SUPPLIER') {
+        if (!line.supplierId) throw new DomainError(400, `يجب اختيار المورد في السطر ${idx + 1}`);
+        const s = await tx.supplier.findUnique({ where: { id: line.supplierId } });
+        if (!s) throw new DomainError(404, 'المورد غير موجود');
+        resolvedAccId = apAccId;
+      } else {
+        const acc = await tx.account.findUnique({ where: { id: line.accountId } });
+        if (!acc || !acc.isLeaf || !acc.isActive) {
+          throw new DomainError(400, `الحساب في السطر ${idx + 1} غير موجود أو غير نشط`);
+        }
+        resolvedAccId = acc.id;
+      }
+
+      const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+        line.currencyId,
+        line.exchangeRate,
+        tx
+      );
+      const dF = roundMoney(line.debitForeign > 0 ? line.debitForeign : line.debitBase);
+      const cF = roundMoney(line.creditForeign > 0 ? line.creditForeign : line.creditBase);
+      if (dF < 0 || cF < 0 || (dF > 0 && cF > 0) || (dF === 0 && cF === 0)) {
+        throw new DomainError(400, `مبالغ السطر ${idx + 1} غير صالحة`);
+      }
+      const dBase = currency.isDefault ? dF : toBaseAmount(dF, fxRate);
+      const cBase = currency.isDefault ? cF : toBaseAmount(cF, fxRate);
+      normalizedLines.push({
+        targetType: line.targetType,
+        accountId: resolvedAccId,
+        customerId: line.customerId ?? null,
+        supplierId: line.supplierId ?? null,
+        currencyId: currency.id,
+        exchangeRate: fxRate,
+        debitForeign: dF,
+        creditForeign: cF,
+        debitBase: dBase,
+        creditBase: cBase,
+        note: line.note ?? null,
+      });
+    }
+
+    if (id && id > 0) {
+      const existing = await tx.openingBalanceBatch.findUnique({ where: { id } });
+      if (!existing) throw new DomainError(404, 'دفعة الأرصدة غير موجودة');
+      if (existing.status !== 'draft') throw new DomainError(400, 'لا يمكن تعديل دفعة مرحلة');
+      await tx.openingBalanceLine.deleteMany({ where: { batchId: id } });
+      await tx.openingBalanceBatch.update({
+        where: { id },
+        data: {
+          effectiveDate: dt,
+          fiscalYearId: fyId,
+          financialPeriodId: period?.id ?? null,
+          autoOffsetEquity: input.autoOffsetEquity,
+          note: input.note ?? null,
+          lines: { create: normalizedLines },
+        },
+      });
+      await recordAuditLog('OpeningBalanceBatch', 'UPDATE', userId, existing, { id }, tx);
+      return id;
+    } else {
+      const no = input.no > 0 ? input.no : await nextSequence('opening_batch', tx);
+      const created = await tx.openingBalanceBatch.create({
+        data: {
+          no,
+          effectiveDate: dt,
+          fiscalYearId: fyId,
+          financialPeriodId: period?.id ?? null,
+          autoOffsetEquity: input.autoOffsetEquity,
+          note: input.note ?? null,
+          status: 'draft',
+          createdBy: actorName ?? null,
+          lines: { create: normalizedLines },
+        },
+      });
+      await recordAuditLog('OpeningBalanceBatch', 'CREATE', userId, null, { id: created.id, no }, tx);
+      return created.id;
+    }
+  });
+
+  const full = await prisma.openingBalanceBatch.findUniqueOrThrow({
+    where: { id: savedId },
+    include: { lines: { include: { account: true, customer: true, supplier: true, currency: true } } },
+  });
+  return mapOpeningBatchDto(full);
+}
+
+export async function deleteOpeningBalance(id: number, userId?: number | null) {
+  await prisma.$transaction(async (tx) => {
+    const batch = await tx.openingBalanceBatch.findUnique({ where: { id } });
+    if (!batch) throw new DomainError(404, 'الدفعة غير موجودة');
+    if (batch.status !== 'draft') throw new DomainError(400, 'لا يمكن حذف دفعة مرحلة');
+    await tx.openingBalanceBatch.delete({ where: { id } });
+    await recordAuditLog('OpeningBalanceBatch', 'DELETE', userId, batch, null, tx);
+  });
+}
+
+export async function postOpeningBalance(
+  id: number,
+  userId?: number | null,
+  actorName?: string | null
+) {
+  await prisma.$transaction(async (tx) => {
+    const batch = await tx.openingBalanceBatch.findUnique({
+      where: { id },
+      include: { lines: { include: { currency: true } } },
+    });
+    if (!batch) throw new DomainError(404, 'الدفعة غير موجودة');
+    if (batch.status !== 'draft') throw new DomainError(400, 'الأرصدة الافتتاحية مرحلة مسبقاً');
+    const period = await requireOpenPeriod(batch.effectiveDate, tx);
+    if (batch.lines.length === 0) throw new DomainError(400, 'لا توجد بنود للترحيل');
+
+    const targetFyId = batch.fiscalYearId ?? period.fiscalYearId;
+    const postedOther = await tx.openingBalanceBatch.findMany({
+      where: { id: { not: batch.id }, status: 'posted', fiscalYearId: targetFyId },
+      include: { lines: true },
+    });
+    const existingKeys = new Set<string>();
+    for (const pb of postedOther) {
+      for (const pl of pb.lines) {
+        existingKeys.add(`${pl.targetType}:${pl.accountId}:${pl.customerId ?? 0}:${pl.supplierId ?? 0}`);
+      }
+    }
+    const batchKeys = new Set<string>();
+    for (const l of batch.lines) {
+      const key = `${l.targetType}:${l.accountId}:${l.customerId ?? 0}:${l.supplierId ?? 0}`;
+      if (!batchKeys.has(key)) {
+        batchKeys.add(key);
+      } else {
+        throw new DomainError(400, 'يوجد تكرار لنفس الحساب أو الشريك داخل نفس الدفعة');
+      }
+      if (existingKeys.has(key)) {
+        throw new DomainError(
+          400,
+          'تم ترحيل رصيد افتتاحي مسبقاً لهذا الحساب/الشريك في نفس السنة المالية؛ قم بعكس الدفعة السابقة أولاً'
+        );
+      }
+    }
+
+    let totalD = new Prisma.Decimal(0);
+    let totalC = new Prisma.Decimal(0);
+    const jeLines = batch.lines.map((l) => {
+      const dbAmt = roundMoney(l.debitBase);
+      const cbAmt = roundMoney(l.creditBase);
+      totalD = totalD.add(dec(dbAmt));
+      totalC = totalC.add(dec(cbAmt));
+      const isForeign = !l.currency.isDefault;
+      return {
+        accountId: l.accountId,
+        debit: dbAmt,
+        credit: cbAmt,
+        currencyId: l.currencyId,
+        exchangeRate: Number(l.exchangeRate),
+        foreignDebit: isForeign ? roundMoney(l.debitForeign) : 0,
+        foreignCredit: isForeign ? roundMoney(l.creditForeign) : 0,
+        customerId: l.customerId,
+        supplierId: l.supplierId,
+        note: l.note ?? `رصيد افتتاحي #${batch.no}`,
+      };
+    });
+
+    const diff = totalD.sub(totalC).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!diff.eq(0)) {
+      if (!batch.autoOffsetEquity) {
+        throw new DomainError(400, 'الأرصدة الافتتاحية غير متوازنة');
+      }
+      const offsetAccId = await getSystemAccountId(SystemAccountKey.OPENING_EQUITY, tx);
+      jeLines.push({
+        accountId: offsetAccId,
+        debit: diff.lt(0) ? diff.abs().toNumber() : 0,
+        credit: diff.gt(0) ? diff.toNumber() : 0,
+        currencyId: 1,
+        exchangeRate: 1,
+        foreignDebit: 0,
+        foreignCredit: 0,
+        customerId: null,
+        supplierId: null,
+        note: `مقابل تسوية الأرصدة الافتتاحية #${batch.no}`,
+      });
+    }
+
+    const je = await createBalancedJournalEntry(
+      {
+        date: batch.effectiveDate,
+        description: `قيد أرصدة افتتاحية #${batch.no}`,
+        sourceType: 'OPENING_BALANCE',
+        sourceId: batch.id,
+        userId,
+        createdBy: actorName,
+        financialPeriodId: period.id,
+        lines: jeLines,
+      },
+      tx
+    );
+
+    for (const l of batch.lines) {
+      if (l.targetType === 'CUSTOMER' && l.customerId) {
+        const delta = roundMoney(Number(l.debitBase) - Number(l.creditBase));
+        await tx.customer.update({
+          where: { id: l.customerId },
+          data: {
+            currentBalance: { increment: delta },
+            openingBalance: { increment: delta },
+          },
+        });
+      } else if (l.targetType === 'SUPPLIER' && l.supplierId) {
+        const delta = roundMoney(Number(l.creditBase) - Number(l.debitBase));
+        await tx.supplier.update({
+          where: { id: l.supplierId },
+          data: {
+            currentBalance: { increment: delta },
+            openingBalance: { increment: delta },
+          },
+        });
+      }
+    }
+
+    await tx.openingBalanceBatch.update({
+      where: { id: batch.id },
+      data: {
+        status: 'posted',
+        fiscalYearId: targetFyId,
+        financialPeriodId: period.id,
+        journalEntryId: je.id,
+        postedAt: new Date(),
+      },
+    });
+    await recordAuditLog('OpeningBalanceBatch', 'POST', userId, { id: batch.id }, { status: 'posted', jeId: je.id }, tx);
+  });
+
+  const full = await prisma.openingBalanceBatch.findUniqueOrThrow({
+    where: { id },
+    include: { lines: { include: { account: true, customer: true, supplier: true, currency: true } } },
+  });
+  return mapOpeningBatchDto(full);
+}
+
+export async function reverseOpeningBalance(
+  id: number,
+  input: { date?: string | null; reason?: string | null },
+  userId?: number | null,
+  actorName?: string | null
+) {
+  await prisma.$transaction(async (tx) => {
+    const batch = await tx.openingBalanceBatch.findUnique({
+      where: { id },
+      include: { lines: true },
+    });
+    if (!batch) throw new DomainError(404, 'الدفعة غير موجودة');
+    if (batch.status !== 'posted') throw new DomainError(400, 'يمكن عكس الدفعات المرحلة فقط');
+    if (!batch.journalEntryId) throw new DomainError(400, 'القيد المرتبط غير موجود');
+
+    const origJe = await tx.journalEntry.findUnique({
+      where: { id: batch.journalEntryId },
+      include: { lines: true },
+    });
+    if (!origJe) throw new DomainError(404, 'القيد المحاسبي المرتبط غير موجود');
+
+    const revDate = input.date?.trim() || new Date();
+    const revJe = await createBalancedJournalEntry(
+      {
+        date: revDate,
+        description: `عكس أرصدة افتتاحية #${batch.no}${input.reason ? ` (${input.reason})` : ''}`,
+        sourceType: 'REVERSAL',
+        sourceId: origJe.id,
+        userId,
+        createdBy: actorName,
+        reversalOfId: origJe.id,
+        lines: origJe.lines.map((l) => ({
+          accountId: l.accountId,
+          debit: Number(l.credit),
+          credit: Number(l.debit),
+          currencyId: l.currencyId,
+          exchangeRate: Number(l.exchangeRate ?? 1),
+          foreignDebit: Number(l.foreignCredit ?? 0),
+          foreignCredit: Number(l.foreignDebit ?? 0),
+          customerId: l.customerId,
+          supplierId: l.supplierId,
+          note: `عكس رصيد افتتاحي #${batch.no}`,
+        })),
+      },
+      tx
+    );
+
+    await tx.journalEntry.update({
+      where: { id: origJe.id },
+      data: { status: 'reversed', reversedById: revJe.id },
+    });
+
+    for (const l of batch.lines) {
+      if (l.targetType === 'CUSTOMER' && l.customerId) {
+        const delta = roundMoney(Number(l.debitBase) - Number(l.creditBase));
+        await tx.customer.update({
+          where: { id: l.customerId },
+          data: {
+            currentBalance: { decrement: delta },
+            openingBalance: { decrement: delta },
+          },
+        });
+      } else if (l.targetType === 'SUPPLIER' && l.supplierId) {
+        const delta = roundMoney(Number(l.creditBase) - Number(l.debitBase));
+        await tx.supplier.update({
+          where: { id: l.supplierId },
+          data: {
+            currentBalance: { decrement: delta },
+            openingBalance: { decrement: delta },
+          },
+        });
+      }
+    }
+
+    await tx.openingBalanceBatch.update({
+      where: { id: batch.id },
+      data: { status: 'reversed', reversalJournalEntryId: revJe.id },
+    });
+    await recordAuditLog('OpeningBalanceBatch', 'REVERSE', userId, { id: batch.id }, { status: 'reversed', revJeId: revJe.id }, tx);
+  });
+
+  const full = await prisma.openingBalanceBatch.findUniqueOrThrow({
+    where: { id },
+    include: { lines: { include: { account: true, customer: true, supplier: true, currency: true } } },
+  });
+  return mapOpeningBatchDto(full);
+}
+
+// ==================== FISCAL YEARS & FINANCIAL PERIODS ====================
+
+function mapPeriodDto(p: any) {
+  return {
+    id: p.id,
+    fiscalYearId: p.fiscalYearId,
+    periodNumber: p.periodNumber,
+    name: p.name,
+    periodType: p.periodType,
+    startDate: formatDateIso(p.startDate),
+    endDate: formatDateIso(p.endDate),
+    status: p.status,
+    closedAt: p.closedAt ? p.closedAt.toISOString() : null,
+    closedBy: p.closedBy ?? null,
+    reopenedAt: p.reopenedAt ? p.reopenedAt.toISOString() : null,
+    reopenedBy: p.reopenedBy ?? null,
+    reopenReason: p.reopenReason ?? null,
+  };
+}
+
+function mapFiscalYearDto(fy: any) {
+  return {
+    id: fy.id,
+    code: fy.code,
+    name: fy.name,
+    startDate: formatDateIso(fy.startDate),
+    endDate: formatDateIso(fy.endDate),
+    status: fy.status,
+    isDefault: fy.isDefault,
+    closedAt: fy.closedAt ? fy.closedAt.toISOString() : null,
+    closedBy: fy.closedBy ?? null,
+    closingJournalEntryId: fy.closingJournalEntryId ?? null,
+    periods: (fy.periods ?? [])
+      .sort((a: any, b: any) => a.periodNumber - b.periodNumber)
+      .map(mapPeriodDto),
+  };
+}
+
+export async function getFiscalYears() {
+  const years = await prisma.fiscalYear.findMany({
+    include: { periods: { orderBy: { periodNumber: 'asc' } } },
+    orderBy: { startDate: 'desc' },
+  });
+  return years.map(mapFiscalYearDto);
+}
+
+export async function createFiscalYear(
+  input: {
+    code: string;
+    name: string;
+    startDate: string;
+    endDate: string;
+    periodType: 'MONTHLY' | 'QUARTERLY' | 'NONE';
+    isDefault: boolean;
+  },
+  userId?: number | null
+) {
+  const startDt = toUtcDateOnly(input.startDate);
+  const endDt = toUtcDateOnly(input.endDate);
+  if (startDt > endDt) {
+    throw new DomainError(400, 'تاريخ بداية السنة المالية يجب أن يكون قبل تاريخ النهاية');
+  }
+  const overlapping = await prisma.fiscalYear.findFirst({
+    where: {
+      OR: [
+        { code: input.code },
+        { AND: [{ startDate: { lte: endDt } }, { endDate: { gte: startDt } }] },
+      ],
+    },
+  });
+  if (overlapping) {
+    throw new DomainError(400, 'رمز السنة المالية أو نطاق التواريخ يتعارض مع سنة مالية موجودة');
+  }
+
+  const fyId = await prisma.$transaction(async (tx) => {
+    const fy = await tx.fiscalYear.create({
+      data: {
+        code: input.code,
+        name: input.name,
+        startDate: startDt,
+        endDate: endDt,
+        status: 'open',
+        isDefault: input.isDefault,
+      },
+    });
+
+    const monthNames = [
+      'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
+      'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
+    ];
+
+    if (input.periodType === 'NONE') {
+      await tx.financialPeriod.create({
+        data: {
+          fiscalYearId: fy.id,
+          periodNumber: 1,
+          name: input.name,
+          periodType: 'CUSTOM',
+          startDate: startDt,
+          endDate: endDt,
+          status: 'open',
+        },
+      });
+    } else if (input.periodType === 'QUARTERLY') {
+      let cur = new Date(startDt);
+      let num = 1;
+      while (cur <= endDt) {
+        const pEnd = new Date(Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth() + 3, 0));
+        const clampedEnd = pEnd > endDt ? endDt : pEnd;
+        await tx.financialPeriod.create({
+          data: {
+            fiscalYearId: fy.id,
+            periodNumber: num,
+            name: `الربع ${num} - ${input.code}`,
+            periodType: 'QUARTERLY',
+            startDate: new Date(cur),
+            endDate: clampedEnd,
+            status: 'open',
+          },
+        });
+        num++;
+        cur = new Date(Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth() + 3, 1));
+      }
+    } else {
+      let cur = new Date(startDt);
+      let num = 1;
+      while (cur <= endDt) {
+        const pEnd = new Date(Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth() + 1, 0));
+        const clampedEnd = pEnd > endDt ? endDt : pEnd;
+        await tx.financialPeriod.create({
+          data: {
+            fiscalYearId: fy.id,
+            periodNumber: num,
+            name: `${monthNames[cur.getUTCMonth()]} ${cur.getUTCFullYear()}`,
+            periodType: 'MONTHLY',
+            startDate: new Date(cur),
+            endDate: clampedEnd,
+            status: 'open',
+          },
+        });
+        num++;
+        cur = new Date(Date.UTC(cur.getUTCFullYear(), cur.getUTCMonth() + 1, 1));
+      }
+    }
+
+    await recordAuditLog('FiscalYear', 'CREATE', userId, null, { id: fy.id, code: fy.code }, tx);
+    return fy.id;
+  });
+
+  const full = await prisma.fiscalYear.findUniqueOrThrow({
+    where: { id: fyId },
+    include: { periods: { orderBy: { periodNumber: 'asc' } } },
+  });
+  return mapFiscalYearDto(full);
+}
+
+export async function previewClosePeriod(periodId: number) {
+  const period = await prisma.financialPeriod.findUnique({ where: { id: periodId } });
+  if (!period) throw new DomainError(404, 'الفترة المالية غير موجودة');
+
+  const periodPosted = await prisma.journalEntry.findMany({
+    where: {
+      status: { in: ['posted', 'reversed'] },
+      date: { gte: period.startDate, lte: period.endDate },
+    },
+    include: { lines: true },
+  });
+
+  const unbalancedJournalEntryIds: number[] = [];
+  for (const je of periodPosted) {
+    const d = je.lines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0));
+    const c = je.lines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0));
+    if (!areBalanced(d, c)) unbalancedJournalEntryIds.push(je.id);
+  }
+
+  const allPostedLines = await prisma.journalLine.findMany({
+    where: { journalEntry: { status: { in: ['posted', 'reversed'] } } },
+    select: { debit: true, credit: true },
+  });
+  const tbD = allPostedLines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0));
+  const tbC = allPostedLines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0));
+  const tbDiff = tbD.sub(tbC).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+  const isTrialBalanceBalanced = Math.abs(tbDiff) <= 0.005;
+
+  const dateRange = { gte: period.startDate, lte: period.endDate };
+  const [
+    pendingDraftSalesCount,
+    pendingDraftPurchasesCount,
+    pendingDraftJournalsCount,
+    pendingDraftReceiptsCount,
+    pendingDraftPaymentsCount,
+    pendingDraftExpensesCount,
+    pendingDraftOpeningCount,
+  ] = await Promise.all([
+    prisma.invoiceSales.count({ where: { status: 'draft', date: dateRange } }),
+    prisma.invoicePurchase.count({ where: { status: 'draft', date: dateRange } }),
+    prisma.journalEntry.count({ where: { status: 'draft', date: dateRange } }),
+    prisma.receiptVoucher.count({ where: { status: 'draft', date: dateRange } }),
+    prisma.paymentVoucher.count({ where: { status: 'draft', date: dateRange } }),
+    prisma.expense.count({ where: { status: 'draft', date: dateRange } }),
+    prisma.openingBalanceBatch.count({ where: { status: 'draft', effectiveDate: dateRange } }),
+  ]);
+
+  const blockingReasons: string[] = [];
+  if (period.status !== 'open') blockingReasons.push('الفترة المالية مقفلة بالفعل');
+  if (unbalancedJournalEntryIds.length > 0) {
+    blockingReasons.push(`يوجد ${unbalancedJournalEntryIds.length} قيود غير متوازنة داخل الفترة`);
+  }
+  if (!isTrialBalanceBalanced) {
+    blockingReasons.push(`ميزان المراجعة العام غير متوازن بفارق ${tbDiff}`);
+  }
+
+  const warnings: string[] = [];
+  const totalDrafts =
+    pendingDraftSalesCount +
+    pendingDraftPurchasesCount +
+    pendingDraftJournalsCount +
+    pendingDraftReceiptsCount +
+    pendingDraftPaymentsCount +
+    pendingDraftExpensesCount +
+    pendingDraftOpeningCount;
+  if (totalDrafts > 0) {
+    warnings.push(`يوجد ${totalDrafts} معاملات بحالة مسودة ضمن نطاق هذه الفترة لم يتم ترحيلها بعد`);
+  }
+
+  return {
+    periodId: period.id,
+    periodName: period.name,
+    canClose: blockingReasons.length === 0,
+    isTrialBalanceBalanced,
+    trialBalanceDifference: tbDiff,
+    unbalancedJournalEntryIds,
+    pendingDraftSalesCount,
+    pendingDraftPurchasesCount,
+    pendingDraftJournalsCount,
+    pendingDraftReceiptsCount,
+    pendingDraftPaymentsCount,
+    pendingDraftExpensesCount,
+    pendingDraftOpeningCount,
+    blockingReasons,
+    warnings,
+  };
+}
+
+export async function closePeriod(
+  periodId: number,
+  userId?: number | null,
+  actorName?: string | null
+) {
+  const preview = await previewClosePeriod(periodId);
+  if (!preview.canClose) {
+    throw new DomainError(400, preview.blockingReasons.join('؛ '));
+  }
+  const updated = await prisma.financialPeriod.update({
+    where: { id: periodId },
+    data: {
+      status: 'closed',
+      closedAt: new Date(),
+      closedBy: actorName ?? null,
+    },
+  });
+  await recordAuditLog('FinancialPeriod', 'CLOSE', userId, null, { id: updated.id, name: updated.name });
+  return mapPeriodDto(updated);
+}
+
+export async function reopenPeriod(
+  periodId: number,
+  reason: string,
+  userId?: number | null,
+  actorName?: string | null
+) {
+  const cleanReason = reason.trim();
+  if (cleanReason.length < 3) {
+    throw new DomainError(400, 'يجب إدخال سبب واضح لإعادة فتح الفترة المالية');
+  }
+  const period = await prisma.financialPeriod.findUnique({
+    where: { id: periodId },
+    include: { fiscalYear: true },
+  });
+  if (!period) throw new DomainError(404, 'الفترة المالية غير موجودة');
+  if (period.status === 'open') throw new DomainError(400, 'الفترة المالية مفتوحة بالفعل');
+  if (period.fiscalYear.status !== 'open') {
+    throw new DomainError(400, 'لا يمكن إعادة فتح فترة ضمن سنة مالية مقفلة نهائياً');
+  }
+  const updated = await prisma.financialPeriod.update({
+    where: { id: periodId },
+    data: {
+      status: 'open',
+      reopenedAt: new Date(),
+      reopenedBy: actorName ?? null,
+      reopenReason: cleanReason,
+    },
+  });
+  await recordAuditLog('FinancialPeriod', 'REOPEN', userId, { id: periodId, status: 'closed' }, { status: 'open', reason: cleanReason });
+  return mapPeriodDto(updated);
+}
+
+export async function closeFiscalYear(
+  fiscalYearId: number,
+  userId?: number | null,
+  actorName?: string | null
+) {
+  await prisma.$transaction(async (tx) => {
+    const fy = await tx.fiscalYear.findUnique({
+      where: { id: fiscalYearId },
+      include: { periods: { orderBy: { periodNumber: 'asc' } } },
+    });
+    if (!fy) throw new DomainError(404, 'السنة المالية غير موجودة');
+    if (fy.status !== 'open') throw new DomainError(400, 'السنة المالية مقفلة مسبقاً');
+
+    const allLines = await tx.journalLine.findMany({
+      where: { journalEntry: { status: { in: ['posted', 'reversed'] } } },
+      include: { journalEntry: true, account: true },
+    });
+    const tbD = allLines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0));
+    const tbC = allLines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0));
+    if (!areBalanced(tbD, tbC)) {
+      throw new DomainError(400, 'لا يمكن إقفال السنة المالية وميزان المراجعة غير متوازن');
+    }
+
+    const retainedAcc =
+      (await tx.account.findUnique({ where: { code: '5102' } })) ??
+      (await tx.account.findFirst({ where: { type: AccountType.EQUITY, isLeaf: true } }));
+    if (!retainedAcc) throw new DomainError(400, 'حساب الأرباح والخسائر (5102) غير موجود');
+
+    const fyLines = allLines.filter(
+      (l) => l.journalEntry.date >= fy.startDate && l.journalEntry.date <= fy.endDate
+    );
+    const nomAccounts = await tx.account.findMany({
+      where: { isLeaf: true, type: { in: [AccountType.REVENUE, AccountType.EXPENSE] } },
+    });
+
+    const closingLines: any[] = [];
+    let netProfitDec = new Prisma.Decimal(0);
+
+    for (const acc of nomAccounts) {
+      const accLines = fyLines.filter((l) => l.accountId === acc.id);
+      const d = accLines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0));
+      const c = accLines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0));
+      const creditNet = c.sub(d).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      if (creditNet.eq(0)) continue;
+      netProfitDec = netProfitDec.add(creditNet);
+      if (creditNet.gt(0)) {
+        closingLines.push({
+          accountId: acc.id,
+          debit: creditNet.toNumber(),
+          credit: 0,
+          note: `إقفال حساب ${acc.name} بنهاية ${fy.code}`,
+        });
+      } else {
+        closingLines.push({
+          accountId: acc.id,
+          debit: 0,
+          credit: creditNet.abs().toNumber(),
+          note: `إقفال حساب ${acc.name} بنهاية ${fy.code}`,
+        });
+      }
+    }
+
+    let closingJournalEntryId: number | null = null;
+    if (closingLines.length > 0) {
+      const netProfit = netProfitDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+      if (Math.abs(netProfit) > 0) {
+        closingLines.push({
+          accountId: retainedAcc.id,
+          debit: netProfit < 0 ? Math.abs(netProfit) : 0,
+          credit: netProfit > 0 ? netProfit : 0,
+          note: netProfit >= 0 ? `ترحيل صافي ربح ${fy.code}` : `ترحيل صافي خسارة ${fy.code}`,
+        });
+      }
+      const lastPeriodId = fy.periods.length > 0 ? fy.periods[fy.periods.length - 1].id : null;
+      const closingJe = await createBalancedJournalEntry(
+        {
+          date: fy.endDate,
+          description: `قيد إقفال السنة المالية ${fy.name}`,
+          sourceType: 'YEAR_CLOSING',
+          sourceId: fy.id,
+          userId,
+          createdBy: actorName,
+          financialPeriodId: lastPeriodId,
+          skipPeriodCheck: true,
+          lines: closingLines,
+        },
+        tx
+      );
+      closingJournalEntryId = closingJe.id;
+    }
+
+    const now = new Date();
+    await tx.financialPeriod.updateMany({
+      where: { fiscalYearId: fy.id, status: 'open' },
+      data: { status: 'closed', closedAt: now, closedBy: actorName ?? null },
+    });
+    await tx.fiscalYear.update({
+      where: { id: fy.id },
+      data: {
+        status: 'closed',
+        closedAt: now,
+        closedBy: actorName ?? null,
+        closingJournalEntryId,
+      },
+    });
+    await recordAuditLog('FiscalYear', 'CLOSE_YEAR', userId, { id: fy.id }, { status: 'closed', closingJournalEntryId }, tx);
+  });
+
+  const full = await prisma.fiscalYear.findUniqueOrThrow({
+    where: { id: fiscalYearId },
+    include: { periods: { orderBy: { periodNumber: 'asc' } } },
+  });
+  return mapFiscalYearDto(full);
+}
+
+// ==================== AGING & CASH/BANK SUMMARY REPORTS ====================
+
+export async function getAgingReport(
+  type: 'customer' | 'supplier',
+  asOfDate?: string | null,
+  branchId?: number | null
+) {
+  const asOfDt = asOfDate?.trim() ? toUtcDateOnly(asOfDate.trim()) : toUtcDateOnly(new Date());
+  const asOfStr = formatDateIso(asOfDt);
+  const asOfMs = asOfDt.getTime();
+
+  const buckets = new Map<
+    number,
+    { id: number; name: string; b0: number; b31: number; b61: number; b90: number }
+  >();
+  const addBucket = (id: number, name: string, invDate: Date | null, amt: number) => {
+    const entry = buckets.get(id) ?? { id, name, b0: 0, b31: 0, b61: 0, b90: 0 };
+    const t = invDate ? invDate.getTime() : asOfMs;
+    const days = Math.max(0, Math.floor((asOfMs - t) / 86_400_000));
+    if (days <= 30) entry.b0 = roundMoney(entry.b0 + amt);
+    else if (days <= 60) entry.b31 = roundMoney(entry.b31 + amt);
+    else if (days <= 90) entry.b61 = roundMoney(entry.b61 + amt);
+    else entry.b90 = roundMoney(entry.b90 + amt);
+    buckets.set(id, entry);
+  };
+
+  if (type === 'customer') {
+    const invoices = await prisma.invoiceSales.findMany({
+      where: {
+        status: 'posted',
+        paymentType: 'credit',
+        customerId: { not: null },
+        date: { lte: asOfDt },
+        ...(branchId ? { branchId } : {}),
+      },
+      include: { customer: true },
+    });
+    for (const inv of invoices) {
+      const remForeign = roundMoney(inv.netAmount - Number(inv.paidAmount));
+      if (remForeign <= 0) continue;
+      const remBase = toBaseAmount(remForeign, Number(inv.exchangeRate) || 1);
+      addBucket(inv.customerId!, inv.customer?.name ?? `عميل #${inv.customerId}`, inv.date, remBase);
+    }
+  } else {
+    const invoices = await prisma.invoicePurchase.findMany({
+      where: {
+        status: 'posted',
+        paymentType: 'credit',
+        date: { lte: asOfDt },
+        ...(branchId ? { branchId } : {}),
+      },
+      include: { supplier: true },
+    });
+    for (const inv of invoices) {
+      const remForeign = roundMoney(inv.netAmount - Number(inv.paidAmount));
+      if (remForeign <= 0) continue;
+      const remBase = toBaseAmount(remForeign, Number(inv.exchangeRate) || 1);
+      addBucket(inv.supplierId, inv.supplier?.name ?? `مورد #${inv.supplierId}`, inv.date, remBase);
+    }
+  }
+
+  const rows = Array.from(buckets.values())
+    .map((b) => ({
+      entityId: b.id,
+      entityName: b.name,
+      current0To30: b.b0,
+      days31To60: b.b31,
+      days61To90: b.b61,
+      over90Days: b.b90,
+      totalOutstanding: roundMoney(b.b0 + b.b31 + b.b61 + b.b90),
+    }))
+    .sort((a, b) => b.totalOutstanding - a.totalOutstanding);
+
+  return {
+    type,
+    asOfDate: asOfStr,
+    rows,
+    total0To30: roundMoney(rows.reduce((s, r) => s + r.current0To30, 0)),
+    total31To60: roundMoney(rows.reduce((s, r) => s + r.days31To60, 0)),
+    total61To90: roundMoney(rows.reduce((s, r) => s + r.days61To90, 0)),
+    totalOver90: roundMoney(rows.reduce((s, r) => s + r.over90Days, 0)),
+    grandTotal: roundMoney(rows.reduce((s, r) => s + r.totalOutstanding, 0)),
+  };
+}
+
+export async function getCashBankSummary(
+  fromDate?: string | null,
+  toDate?: string | null,
+  branchId?: number | null
+) {
+  const fromDt = fromDate?.trim() ? toUtcDateOnly(fromDate.trim()) : null;
+  const toDt = toDate?.trim() ? toUtcDateOnly(toDate.trim()) : null;
+
+  const cashBankAccounts = await prisma.account.findMany({
+    where: {
+      isLeaf: true,
+      type: AccountType.ASSET,
+      OR: [
+        { systemAccountMap: { key: { in: [SystemAccountKey.CASH, SystemAccountKey.BANK] } } },
+        { code: { startsWith: '1101' } },
+        { code: { startsWith: '1102' } },
+      ],
+    },
+    orderBy: { code: 'asc' },
+  });
+
+  const dateFilter: any = {};
+  if (fromDt) dateFilter.gte = fromDt;
+  if (toDt) dateFilter.lte = toDt;
+
+  const accounts = await Promise.all(
+    cashBankAccounts.map(async (acc) => {
+      const lines = await prisma.journalLine.findMany({
+        where: {
+          accountId: acc.id,
+          ...(branchId ? { branchId } : {}),
+          journalEntry: {
+            status: { in: ['posted', 'reversed'] },
+            ...(fromDt || toDt ? { date: dateFilter } : {}),
+          },
+        },
+        select: { debit: true, credit: true },
+      });
+      const inflowTotal = roundMoney(
+        lines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0))
+      );
+      const outflowTotal = roundMoney(
+        lines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0))
+      );
+      return {
+        accountId: acc.id,
+        accountCode: acc.code,
+        accountName: acc.name,
+        inflowTotal,
+        outflowTotal,
+        netBalance: roundMoney(inflowTotal - outflowTotal),
+      };
+    })
+  );
+
+  return {
+    fromDate: fromDt ? formatDateIso(fromDt) : null,
+    toDate: toDt ? formatDateIso(toDt) : null,
+    accounts,
+    totalInflow: roundMoney(accounts.reduce((s, a) => s + a.inflowTotal, 0)),
+    totalOutflow: roundMoney(accounts.reduce((s, a) => s + a.outflowTotal, 0)),
+    totalNetBalance: roundMoney(accounts.reduce((s, a) => s + a.netBalance, 0)),
+  };
+}
