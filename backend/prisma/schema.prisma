@@ -81,7 +81,7 @@ model Currency {
   name                String
   symbol              String?
   decimal             Int                  @default(2)
-  exchangeRate        Float                @default(1)
+  exchangeRate        Decimal              @default(1) @db.Decimal(18, 6)
   isDefault           Boolean              @default(false)
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
@@ -168,7 +168,7 @@ model Product {
   trackBatch               Boolean                   @default(false)
   trackExpiry              Boolean                   @default(false)
   allowNegativeStock       Boolean?
-  minStockLevel            Float                     @default(5)
+  minStockLevel            Decimal                   @default(5) @db.Decimal(18, 6)
   taxConfigId              Int?
   isTaxExempt              Boolean                   @default(false)
   taxConfig                TaxConfig?                @relation(fields: [taxConfigId], references: [id])
@@ -190,10 +190,10 @@ model ProductUnit {
   unit                     Unit                      @relation(fields: [unitId], references: [id])
   unitId                   Int
   isBaseUnit               Boolean                   @default(false)
-  factor                   Float                     @default(1)
-  salePrice                Float                     @default(0)
-  purchasePrice            Float                     @default(0)
-  costPrice                Float                     @default(0)
+  factor                   Decimal                   @default(1) @db.Decimal(18, 6)
+  salePrice                Decimal                   @default(0) @db.Decimal(18, 4)
+  purchasePrice            Decimal                   @default(0) @db.Decimal(18, 4)
+  costPrice                Decimal                   @default(0) @db.Decimal(18, 4)
   stockMovements           StockMovement[]
   invoicePurchaseItems     InvoicePurchaseItem[]     @relation("ProductUnitInvoicePurchaseItems")
   salesReturnItems         SalesReturnItem[]
@@ -214,9 +214,9 @@ model Customer {
   commercialReg       String?
   customerType        String?
   isActive            Boolean              @default(true)
-  openingBalance      Float                @default(0)
+  openingBalance      Decimal              @default(0) @db.Decimal(18, 2)
   balanceType         String               @default("debit")
-  currentBalance      Float                @default(0)
+  currentBalance      Decimal              @default(0) @db.Decimal(18, 2)
   isTaxExempt         Boolean              @default(false)
   taxExemptionReason  String?
   createdAt           DateTime             @default(now())
@@ -237,9 +237,9 @@ model Supplier {
   commercialReg       String?
   supplierType        String?
   isActive            Boolean              @default(true)
-  openingBalance      Float                @default(0)
+  openingBalance      Decimal              @default(0) @db.Decimal(18, 2)
   balanceType         String               @default("credit")
-  currentBalance      Float                @default(0)
+  currentBalance      Decimal              @default(0) @db.Decimal(18, 2)
   isTaxExempt         Boolean              @default(false)
   taxExemptionReason  String?
   createdAt           DateTime             @default(now())
@@ -269,8 +269,8 @@ model ProductStock {
   productId    Int
   warehouse    Warehouse          @relation(fields: [warehouseId], references: [id])
   warehouseId  Int
-  quantity     Float              @default(0)
-  avgCostBase  Float              @default(0)
+  quantity     Decimal            @default(0) @db.Decimal(18, 6)
+  avgCostBase  Decimal            @default(0) @db.Decimal(18, 6)
   updatedAt    DateTime           @default(now()) @updatedAt
   productUnits ProductUnit[]
   salesItems   InvoiceSalesItem[]
@@ -297,7 +297,7 @@ model StockMovement {
   unitCostBase    Decimal?     @db.Decimal(18, 6)
   totalCost       Decimal?     @db.Decimal(18, 6)
   unitName        String?
-  factor          Float        @default(1)
+  factor          Decimal      @default(1) @db.Decimal(18, 6)
   batchId         Int?
   batchNo         String?
   createdBy       String?
@@ -342,12 +342,12 @@ model InventoryAdjustmentItem {
   productId          Int
   productUnitId      Int?
   unitName           String              @default("حبة")
-  factor             Float               @default(1)
+  factor             Decimal             @default(1) @db.Decimal(18, 6)
   systemQty          Decimal             @default(0) @db.Decimal(18, 6)
   actualQty          Decimal             @default(0) @db.Decimal(18, 6)
   quantityDifference Decimal             @db.Decimal(18, 6)
-  unitCost           Float               @default(0)
-  totalCost          Float               @default(0)
+  unitCost           Decimal             @default(0) @db.Decimal(18, 6)
+  totalCost          Decimal             @default(0) @db.Decimal(18, 2)
   batchId            Int?
   batchNo            String?
   expiryDate         DateTime?           @db.Date
@@ -398,7 +398,7 @@ model WarehouseTransferItem {
   transferId   Int
   productId    Int
   unitName     String            @default("حبة")
-  factor       Float             @default(1)
+  factor       Decimal           @default(1) @db.Decimal(18, 6)
   quantity     Decimal           @db.Decimal(18, 6)
   baseQuantity Decimal           @db.Decimal(18, 6)
   unitCostBase Decimal           @default(0) @db.Decimal(18, 6)
@@ -495,10 +495,10 @@ model InvoiceSales {
   branchId           Int?
   financialPeriodId  Int?
   financialPeriod    FinancialPeriod?           @relation(fields: [financialPeriodId], references: [id])
-  totalAmount        Float                      @default(0)
-  discountTotal      Float                      @default(0)
-  taxAmount          Float                      @default(0)
-  netAmount          Float                      @default(0)
+  totalAmount        Decimal                    @default(0) @db.Decimal(18, 2)
+  discountTotal      Decimal                    @default(0) @db.Decimal(18, 2)
+  taxAmount          Decimal                    @default(0) @db.Decimal(18, 2)
+  netAmount          Decimal                    @default(0) @db.Decimal(18, 2)
   baseNetAmount      Decimal                    @default(0) @db.Decimal(18, 2)
   paidAmount         Decimal                    @default(0) @db.Decimal(18, 2)
   taxConfigId        Int?
@@ -517,6 +517,7 @@ model InvoiceSales {
   receiptAllocations ReceiptVoucherAllocation[]
 
   @@index([status, date, branchId])
+  @@index([customerId])
 }
 
 model InvoiceSalesItem {
@@ -526,10 +527,10 @@ model InvoiceSalesItem {
   productStock   ProductStock @relation(fields: [productStockId], references: [id])
   productStockId Int
   unitName       String?
-  factor         Float        @default(1)
-  quantity       Float        @default(0)
-  price          Float        @default(0)
-  discount       Float        @default(0)
+  factor         Decimal      @default(1) @db.Decimal(18, 6)
+  quantity       Decimal      @default(0) @db.Decimal(18, 6)
+  price          Decimal      @default(0) @db.Decimal(18, 4)
+  discount       Decimal      @default(0) @db.Decimal(18, 2)
   batchId        Int?
   batchNo        String?
   expiryDate     DateTime?    @db.Date
@@ -560,12 +561,12 @@ model InvoicePurchase {
   invoiceNo          Int?                        @unique
   note               String?
   paymentType        String?
-  totalAmount        Float                       @default(0)
-  discountTotal      Float                       @default(0)
-  netAmount          Float                       @default(0)
+  totalAmount        Decimal                     @default(0) @db.Decimal(18, 2)
+  discountTotal      Decimal                     @default(0) @db.Decimal(18, 2)
+  netAmount          Decimal                     @default(0) @db.Decimal(18, 2)
   baseNetAmount      Decimal                     @default(0) @db.Decimal(18, 2)
   paidAmount         Decimal                     @default(0) @db.Decimal(18, 2)
-  taxAmount          Float                       @default(0)
+  taxAmount          Decimal                     @default(0) @db.Decimal(18, 2)
   taxConfigId        Int?
   taxCode            String                      @default("VAT15")
   taxName            String                      @default("ضريبة القيمة المضافة")
@@ -582,6 +583,7 @@ model InvoicePurchase {
   paymentAllocations PaymentVoucherAllocation[]
 
   @@index([status, date, branchId])
+  @@index([supplierId])
 }
 
 model InvoicePurchaseItem {
@@ -597,8 +599,8 @@ model InvoicePurchaseItem {
   quantity          Decimal         @db.Decimal(18, 6)
   price             Decimal         @db.Decimal(18, 2)
   total             Decimal         @db.Decimal(18, 2)
-  discount          Float           @default(0)
-  totalLineAmount   Float
+  discount          Decimal         @default(0) @db.Decimal(18, 2)
+  totalLineAmount   Decimal         @db.Decimal(18, 2)
   batchNo           String?
   manufacturingDate DateTime?       @db.Date
   expiryDate        DateTime?       @db.Date
@@ -625,8 +627,8 @@ model PurchaseReturn {
   paymentType        String               @default("cash")
   status             String               @default("draft")
   total              Decimal              @db.Decimal(18, 2)
-  taxAmount          Float                @default(0)
-  netAmount          Float                @default(0)
+  taxAmount          Decimal              @default(0) @db.Decimal(18, 2)
+  netAmount          Decimal              @default(0) @db.Decimal(18, 2)
   baseNetAmount      Decimal              @default(0) @db.Decimal(18, 2)
   taxConfigId        Int?
   taxCode            String               @default("VAT15")
@@ -649,6 +651,9 @@ model PurchaseReturn {
   financialPeriod    FinancialPeriod?     @relation(fields: [financialPeriodId], references: [id])
   taxConfig          TaxConfig?           @relation(fields: [taxConfigId], references: [id])
   items              PurchaseReturnItem[]
+
+  @@index([purchaseId])
+  @@index([supplierId])
 }
 
 model PurchaseReturnItem {
@@ -687,8 +692,8 @@ model SalesReturn {
   paymentType        String            @default("cash")
   status             String            @default("draft")
   total              Decimal           @db.Decimal(18, 2)
-  taxAmount          Float             @default(0)
-  netAmount          Float             @default(0)
+  taxAmount          Decimal           @default(0) @db.Decimal(18, 2)
+  netAmount          Decimal           @default(0) @db.Decimal(18, 2)
   baseNetAmount      Decimal           @default(0) @db.Decimal(18, 2)
   taxConfigId        Int?
   taxCode            String            @default("VAT15")
@@ -712,6 +717,9 @@ model SalesReturn {
   financialPeriod    FinancialPeriod?  @relation(fields: [financialPeriodId], references: [id])
   taxConfig          TaxConfig?        @relation(fields: [taxConfigId], references: [id])
   items              SalesReturnItem[]
+
+  @@index([saleId])
+  @@index([customerId])
 }
 
 model SalesReturnItem {
@@ -798,6 +806,10 @@ model JournalLine {
   note           String?
   account        Account      @relation(fields: [accountId], references: [id])
   currency       Currency?    @relation(fields: [currencyId], references: [id])
+
+  @@index([accountId])
+  @@index([customerId])
+  @@index([supplierId])
 }
 
 model GlBalance {
@@ -1145,6 +1157,7 @@ model AuditLog {
   user      User?    @relation(fields: [userId], references: [id])
 
   @@index([tableName, createdAt])
+  @@index([createdAt])
 }
 
 model Sequence {
@@ -1160,6 +1173,22 @@ model RevokedToken {
   expiresAt DateTime
   revokedAt DateTime @default(now())
 
+  @@index([expiresAt])
+}
+
+model IdempotencyRecord {
+  id             Int      @id @default(autoincrement())
+  userId         Int
+  method         String
+  path           String
+  idempotencyKey String
+  requestHash    String
+  statusCode     Int
+  responseBody   Json?
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  @@unique([userId, method, path, idempotencyKey])
   @@index([expiresAt])
 }
 

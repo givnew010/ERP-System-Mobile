@@ -544,12 +544,20 @@ export async function deleteDraftJournalEntry(id: number, userId?: number | null
 
 export async function postManualJournalEntry(id: number, userId?: number | null) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.journalEntry.updateMany({
+      where: { id, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.journalEntry.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'القيد المحاسبي غير موجود');
+      throw new DomainError(409, 'القيد مرحل أو معكوس أو قيد المعالجة مسبقاً');
+    }
     const je = await tx.journalEntry.findUnique({
       where: { id },
       include: { lines: { include: { account: true } } },
     });
     if (!je) throw new DomainError(404, 'القيد المحاسبي غير موجود');
-    if (je.status !== 'draft') throw new DomainError(400, 'القيد مرحل أو معكوس مسبقاً');
     const period = await requireOpenPeriod(je.date, tx);
     if (je.lines.length < 2) {
       throw new DomainError(400, 'يجب أن يحتوي القيد على سطرين على الأقل قبل الترحيل');
@@ -599,12 +607,20 @@ export async function reverseJournalEntry(
   actorName?: string | null
 ) {
   const revId = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.journalEntry.updateMany({
+      where: { id, status: 'posted' },
+      data: { status: 'reversing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.journalEntry.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'القيد المحاسبي غير موجود');
+      throw new DomainError(409, 'يمكن عكس القيود المرحلة فقط أو القيد قيد المعالجة');
+    }
     const je = await tx.journalEntry.findUnique({
       where: { id },
       include: { lines: true },
     });
     if (!je) throw new DomainError(404, 'القيد المحاسبي غير موجود');
-    if (je.status !== 'posted') throw new DomainError(400, 'يمكن عكس القيود المرحلة فقط');
     if (
       ['RECEIPT_VOUCHER', 'PAYMENT_VOUCHER', 'EXPENSE', 'OPENING_BALANCE'].includes(
         je.sourceType ?? ''
@@ -836,12 +852,20 @@ export async function postOpeningBalance(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.openingBalanceBatch.updateMany({
+      where: { id, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.openingBalanceBatch.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'الدفعة غير موجودة');
+      throw new DomainError(409, 'الأرصدة الافتتاحية مرحلة أو قيد المعالجة مسبقاً');
+    }
     const batch = await tx.openingBalanceBatch.findUnique({
       where: { id },
       include: { lines: { include: { currency: true } } },
     });
     if (!batch) throw new DomainError(404, 'الدفعة غير موجودة');
-    if (batch.status !== 'draft') throw new DomainError(400, 'الأرصدة الافتتاحية مرحلة مسبقاً');
     const period = await requireOpenPeriod(batch.effectiveDate, tx);
     if (batch.lines.length === 0) throw new DomainError(400, 'لا توجد بنود للترحيل');
 
@@ -977,12 +1001,20 @@ export async function reverseOpeningBalance(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.openingBalanceBatch.updateMany({
+      where: { id, status: 'posted' },
+      data: { status: 'reversing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.openingBalanceBatch.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'الدفعة غير موجودة');
+      throw new DomainError(409, 'يمكن عكس الدفعات المرحلة فقط');
+    }
     const batch = await tx.openingBalanceBatch.findUnique({
       where: { id },
       include: { lines: true },
     });
     if (!batch) throw new DomainError(404, 'الدفعة غير موجودة');
-    if (batch.status !== 'posted') throw new DomainError(400, 'يمكن عكس الدفعات المرحلة فقط');
     if (!batch.journalEntryId) throw new DomainError(400, 'القيد المرتبط غير موجود');
 
     const origJe = await tx.journalEntry.findUnique({
@@ -1361,12 +1393,20 @@ export async function closeFiscalYear(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.fiscalYear.updateMany({
+      where: { id: fiscalYearId, status: 'open' },
+      data: { status: 'closing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.fiscalYear.findUnique({ where: { id: fiscalYearId }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'السنة المالية غير موجودة');
+      throw new DomainError(409, 'السنة المالية مقفلة مسبقاً');
+    }
     const fy = await tx.fiscalYear.findUnique({
       where: { id: fiscalYearId },
       include: { periods: { orderBy: { periodNumber: 'asc' } } },
     });
     if (!fy) throw new DomainError(404, 'السنة المالية غير موجودة');
-    if (fy.status !== 'open') throw new DomainError(400, 'السنة المالية مقفلة مسبقاً');
 
     const allLines = await tx.journalLine.findMany({
       where: { journalEntry: { status: { in: ['posted', 'reversed'] } } },
@@ -1508,7 +1548,7 @@ export async function getAgingReport(
       include: { customer: true },
     });
     for (const inv of invoices) {
-      const remForeign = roundMoney(inv.netAmount - Number(inv.paidAmount));
+      const remForeign = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
       if (remForeign <= 0) continue;
       const remBase = toBaseAmount(remForeign, Number(inv.exchangeRate) || 1);
       addBucket(inv.customerId!, inv.customer?.name ?? `عميل #${inv.customerId}`, inv.date, remBase);
@@ -1524,7 +1564,7 @@ export async function getAgingReport(
       include: { supplier: true },
     });
     for (const inv of invoices) {
-      const remForeign = roundMoney(inv.netAmount - Number(inv.paidAmount));
+      const remForeign = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
       if (remForeign <= 0) continue;
       const remBase = toBaseAmount(remForeign, Number(inv.exchangeRate) || 1);
       addBucket(inv.supplierId, inv.supplier?.name ?? `مورد #${inv.supplierId}`, inv.date, remBase);

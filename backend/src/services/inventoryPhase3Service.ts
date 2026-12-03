@@ -172,21 +172,23 @@ export async function requireActiveWarehouse(warehouseId: number, db: DbClient =
 }
 
 export async function effectiveAvgCostForStock(
-  stock: { id: number; avgCostBase: number },
+  stock: { id: number; avgCostBase: number | Prisma.Decimal },
   db: DbClient = prisma
 ): Promise<number> {
-  if (stock.avgCostBase > 0) return roundMoney(stock.avgCostBase, 4);
+  const stockAvg = Number(stock.avgCostBase);
+  if (stockAvg > 0) return roundMoney(stockAvg, 4);
   const baseUnit = await db.productUnit.findFirst({
     where: { productStockId: stock.id, isBaseUnit: true },
   });
-  if (baseUnit && baseUnit.costPrice > 0) return roundMoney(baseUnit.costPrice, 4);
+  if (baseUnit && Number(baseUnit.costPrice) > 0) return roundMoney(baseUnit.costPrice, 4);
   const anyUnit = await db.productUnit.findFirst({
     where: { productStockId: stock.id },
     orderBy: { id: 'asc' },
   });
-  return anyUnit && anyUnit.factor > 0
-    ? roundMoney((anyUnit.costPrice || anyUnit.purchasePrice) / anyUnit.factor, 4)
-    : 0;
+  if (!anyUnit) return 0;
+  const f = Number(anyUnit.factor);
+  const c = Number(anyUnit.costPrice) || Number(anyUnit.purchasePrice);
+  return f > 0 ? roundMoney(c / f, 4) : 0;
 }
 
 export async function syncBaseCostToUnits(
@@ -531,7 +533,7 @@ export async function getWarehousesDto(allowedBranchId: number | null) {
       isActive: w.isActive,
       branchId: w.branchId,
       branchName: w.branch?.name ?? null,
-      totalProducts: w.stock.filter((st) => Math.abs(st.quantity) > 0.0001).length,
+      totalProducts: w.stock.filter((st) => Math.abs(Number(st.quantity)) > 0.0001).length,
       totalQuantity,
       totalValuation,
     };
@@ -557,6 +559,7 @@ export async function getWarehouseDetails(warehouseId: number) {
     const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
     const avg = Number(st.avgCostBase) > 0 ? Number(st.avgCostBase) : Number(base?.costPrice ?? 0);
     const totalValue = roundMoney(Number(st.quantity) * avg, 2);
+    const minLevel = Number(st.product.minStockLevel);
     return {
       productId: st.productId,
       productNo: st.product.no,
@@ -566,8 +569,8 @@ export async function getWarehouseDetails(warehouseId: number) {
       quantityBase: roundMoney(Number(st.quantity), st.product.unitPrecision),
       avgCostBase: roundMoney(avg, 4),
       totalValue,
-      minStockLevel: st.product.minStockLevel,
-      isLowStock: Number(st.quantity) <= st.product.minStockLevel,
+      minStockLevel: minLevel,
+      isLowStock: Number(st.quantity) <= minLevel,
     };
   });
 
@@ -1003,87 +1006,98 @@ export async function saveTransfer(
   if (body.fromWarehouseId === body.toWarehouseId) {
     throw new DomainError(400, 'لا يمكن التحويل من المستودع إلى نفس المستودع');
   }
-  const fromWh = await requireActiveWarehouse(body.fromWarehouseId);
-  await requireActiveWarehouse(body.toWarehouseId);
+  return prisma.$transaction(async (tx) => {
+    const fromWh = await requireActiveWarehouse(body.fromWarehouseId, tx);
+    await requireActiveWarehouse(body.toWarehouseId, tx);
 
-  const existing = id
-    ? await prisma.warehouseTransfer.findUnique({ where: { id } })
-    : null;
-  if (id && !existing) throw new DomainError(404, 'التحويل المخزني غير موجود');
-  if (existing && existing.status !== 'draft') {
-    throw new DomainError(400, 'لا يمكن تعديل تحويل مخزني مرحّل أو معكوس');
-  }
+    const existing = id
+      ? await tx.warehouseTransfer.findUnique({ where: { id } })
+      : null;
+    if (id && !existing) throw new DomainError(404, 'التحويل المخزني غير موجود');
+    if (existing && existing.status !== 'draft') {
+      throw new DomainError(400, 'لا يمكن تعديل تحويل مخزني مرحّل أو معكوس');
+    }
 
-  const dt = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
-  const no = existing?.no ?? (await nextSequence('warehouse_transfer'));
-  const resolvedItems = [];
+    const dt = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
+    const no = existing?.no ?? (await nextSequence('warehouse_transfer', tx));
+    const resolvedItems = [];
 
-  for (const it of body.items) {
-    const product = await prisma.product.findUnique({ where: { id: it.productId } });
-    if (!product) throw new DomainError(404, `الصنف #${it.productId} غير موجود`);
-    validateQuantityPrecision(it.quantity, product.unitPrecision);
-    const factor = it.factor > 0 ? it.factor : 1;
-    const baseQty = roundMoney(dec(it.quantity).mul(dec(factor)).toNumber(), 6);
-    const srcStock = await ensureStockWithUnits(product.id, body.fromWarehouseId);
-    const avgCost = await effectiveAvgCostForStock(srcStock);
-    resolvedItems.push({
-      productId: product.id,
-      unitName: it.unitName || 'حبة',
-      factor,
-      quantity: it.quantity,
-      baseQuantity: baseQty,
-      unitCostBase: avgCost,
-      totalCost: roundMoney(dec(baseQty).mul(dec(avgCost)).toNumber(), 2),
-      batchId: it.batchId ?? null,
-      batchNo: it.batchNo ?? null,
-      expiryDate: it.expiryDate ? toUtcDateOnly(it.expiryDate) : null,
-      note: it.note ?? null,
-    });
-  }
+    for (const it of body.items) {
+      const product = await tx.product.findUnique({ where: { id: it.productId } });
+      if (!product) throw new DomainError(404, `الصنف #${it.productId} غير موجود`);
+      validateQuantityPrecision(it.quantity, product.unitPrecision);
+      const factor = it.factor > 0 ? it.factor : 1;
+      const baseQty = roundMoney(dec(it.quantity).mul(dec(factor)).toNumber(), 6);
+      const srcStock = await ensureStockWithUnits(product.id, body.fromWarehouseId, tx);
+      const avgCost = await effectiveAvgCostForStock(srcStock, tx);
+      resolvedItems.push({
+        productId: product.id,
+        unitName: it.unitName || 'حبة',
+        factor,
+        quantity: it.quantity,
+        baseQuantity: baseQty,
+        unitCostBase: avgCost,
+        totalCost: roundMoney(dec(baseQty).mul(dec(avgCost)).toNumber(), 2),
+        batchId: it.batchId ?? null,
+        batchNo: it.batchNo ?? null,
+        expiryDate: it.expiryDate ? toUtcDateOnly(it.expiryDate) : null,
+        note: it.note ?? null,
+      });
+    }
 
-  if (id) {
-    await prisma.warehouseTransferItem.deleteMany({ where: { transferId: id } });
-    const updated = await prisma.warehouseTransfer.update({
-      where: { id },
+    if (id) {
+      await tx.warehouseTransferItem.deleteMany({ where: { transferId: id } });
+      const updated = await tx.warehouseTransfer.update({
+        where: { id },
+        data: {
+          date: dt,
+          fromWarehouseId: body.fromWarehouseId,
+          toWarehouseId: body.toWarehouseId,
+          branchId: body.branchId ?? fromWh.branchId ?? existing?.branchId ?? 1,
+          note: body.note ?? null,
+          items: { create: resolvedItems },
+        },
+        include: { fromWarehouse: true, toWarehouse: true, items: { include: { product: true } } },
+      });
+      await recordAuditLog('WarehouseTransfer', 'UPDATE', userId, existing, { id, no }, tx);
+      return formatTransferDto(updated);
+    }
+
+    const created = await tx.warehouseTransfer.create({
       data: {
+        no,
         date: dt,
         fromWarehouseId: body.fromWarehouseId,
         toWarehouseId: body.toWarehouseId,
-        branchId: body.branchId ?? fromWh.branchId ?? existing?.branchId ?? 1,
+        branchId: body.branchId ?? fromWh.branchId ?? 1,
+        status: 'draft',
         note: body.note ?? null,
+        createdBy: actorName,
         items: { create: resolvedItems },
       },
       include: { fromWarehouse: true, toWarehouse: true, items: { include: { product: true } } },
     });
-    return formatTransferDto(updated);
-  }
-
-  const created = await prisma.warehouseTransfer.create({
-    data: {
-      no,
-      date: dt,
-      fromWarehouseId: body.fromWarehouseId,
-      toWarehouseId: body.toWarehouseId,
-      branchId: body.branchId ?? fromWh.branchId ?? 1,
-      status: 'draft',
-      note: body.note ?? null,
-      createdBy: actorName,
-      items: { create: resolvedItems },
-    },
-    include: { fromWarehouse: true, toWarehouse: true, items: { include: { product: true } } },
+    await recordAuditLog('WarehouseTransfer', 'CREATE', userId, null, { id: created.id, no }, tx);
+    return formatTransferDto(created);
   });
-  await recordAuditLog('WarehouseTransfer', 'CREATE', userId, null, { id: created.id, no }).catch(() => {});
-  return formatTransferDto(created);
 }
 
 export async function postTransfer(transferId: number, userId: number, actorName: string) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.warehouseTransfer.updateMany({
+      where: { id: transferId, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.warehouseTransfer.findUnique({ where: { id: transferId }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'التحويل المخزني غير موجود');
+      throw new DomainError(409, 'التحويل المخزني مرحّل أو معكوس أو قيد المعالجة مسبقاً');
+    }
     const transfer = await tx.warehouseTransfer.findUnique({
       where: { id: transferId },
       include: { fromWarehouse: true, toWarehouse: true, items: { include: { product: true } } },
     });
     if (!transfer) throw new DomainError(404, 'التحويل المخزني غير موجود');
-    if (transfer.status !== 'draft') throw new DomainError(400, 'التحويل المخزني مرحّل أو معكوس مسبقاً');
     const fromWh = await requireActiveWarehouse(transfer.fromWarehouseId, tx);
     const toWh = await requireActiveWarehouse(transfer.toWarehouseId, tx);
     const policy = await ensureInventoryPolicy(tx);
@@ -1227,14 +1241,20 @@ export async function postTransfer(transferId: number, userId: number, actorName
 
 export async function reverseTransfer(transferId: number, userId: number, actorName: string) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.warehouseTransfer.updateMany({
+      where: { id: transferId, status: 'posted' },
+      data: { status: 'reversing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.warehouseTransfer.findUnique({ where: { id: transferId }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'التحويل المخزني غير موجود');
+      throw new DomainError(409, 'يمكن عكس التحويلات المخزنية المرحّلة فقط');
+    }
     const transfer = await tx.warehouseTransfer.findUnique({
       where: { id: transferId },
       include: { fromWarehouse: true, toWarehouse: true, items: { include: { product: true } } },
     });
     if (!transfer) throw new DomainError(404, 'التحويل المخزني غير موجود');
-    if (transfer.status !== 'posted') {
-      throw new DomainError(400, 'يمكن عكس التحويلات المخزنية المرحّلة فقط');
-    }
 
     const policy = await ensureInventoryPolicy(tx);
     for (const item of transfer.items) {
@@ -1471,12 +1491,20 @@ export async function saveAdjustmentDraft(
 
 export async function postAdjustment(adjustmentId: number, userId: number, actorName: string) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.inventoryAdjustment.updateMany({
+      where: { id: adjustmentId, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.inventoryAdjustment.findUnique({ where: { id: adjustmentId }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'التسوية المخزنية غير موجودة');
+      throw new DomainError(409, 'التسوية المخزنية مرحّلة أو قيد المعالجة مسبقاً');
+    }
     const adj = await tx.inventoryAdjustment.findUnique({
       where: { id: adjustmentId },
       include: { warehouse: true, items: { include: { product: true } } },
     });
     if (!adj) throw new DomainError(404, 'التسوية المخزنية غير موجودة');
-    if (adj.status !== 'draft') throw new DomainError(400, 'التسوية المخزنية مرحّلة مسبقاً');
 
     const wh = await requireActiveWarehouse(adj.warehouseId, tx);
     const period = await requireOpenPeriod(adj.date, tx);
@@ -1623,14 +1651,20 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
 
 export async function reverseAdjustment(adjustmentId: number, userId: number, actorName: string) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.inventoryAdjustment.updateMany({
+      where: { id: adjustmentId, status: 'posted' },
+      data: { status: 'reversing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.inventoryAdjustment.findUnique({ where: { id: adjustmentId }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'التسوية المخزنية غير موجودة');
+      throw new DomainError(409, 'يمكن عكس التسويات المخزنية المرحّلة فقط');
+    }
     const adj = await tx.inventoryAdjustment.findUnique({
       where: { id: adjustmentId },
       include: { warehouse: true, items: { include: { product: true } } },
     });
     if (!adj) throw new DomainError(404, 'التسوية المخزنية غير موجودة');
-    if (adj.status !== 'posted') {
-      throw new DomainError(400, 'يمكن عكس التسويات المخزنية المرحّلة فقط');
-    }
 
     const period = await requireOpenPeriod(new Date(), tx);
     const policy = await ensureInventoryPolicy(tx);
@@ -2012,33 +2046,51 @@ export async function postCountSession(
     throw new DomainError(400, 'يرجى إدخال الكمية الفعلية لصنف واحد على الأقل قبل الترحيل');
   }
 
-  const adjDraft = await saveAdjustmentDraft(
-    null,
-    {
-      date: dto.date,
-      warehouseId: dto.warehouseId,
-      adjustmentType: 'COUNT_SESSION',
-      countSessionId: sessionId,
-      note: `تسوية تلقائية من جلسة الجرد #${dto.no}`,
-      items: countedItems.map((i) => ({
-        productId: i.productId,
-        actualQty: i.countedQtyBase!,
-        unitCost: i.unitCostBase,
-        batchId: i.batchId,
-        batchNo: i.batchNo,
-        reason: i.reason ?? `جرد #${dto.no}`,
-      })),
-    },
-    userId,
-    actorName
-  );
-
-  const postedAdj = await postAdjustment(adjDraft.id, userId, actorName);
-  await prisma.stockCountSession.update({
-    where: { id: sessionId },
-    data: { status: 'posted', adjustmentId: postedAdj.id, postedAt: new Date() },
+  const claim = await prisma.stockCountSession.updateMany({
+    where: { id: sessionId, status: { notIn: ['posted', 'cancelled', 'posting'] } },
+    data: { status: 'posting' },
   });
-  return formatCountSessionDto(sessionId);
+  if (claim.count === 0) {
+    throw new DomainError(409, 'تم ترحيل جلسة الجرد أو إلغاؤها بالفعل');
+  }
+
+  try {
+    const adjDraft = await saveAdjustmentDraft(
+      null,
+      {
+        date: dto.date,
+        warehouseId: dto.warehouseId,
+        adjustmentType: 'COUNT_SESSION',
+        countSessionId: sessionId,
+        note: `تسوية تلقائية من جلسة الجرد #${dto.no}`,
+        items: countedItems.map((i) => ({
+          productId: i.productId,
+          actualQty: i.countedQtyBase!,
+          unitCost: i.unitCostBase,
+          batchId: i.batchId,
+          batchNo: i.batchNo,
+          reason: i.reason ?? `جرد #${dto.no}`,
+        })),
+      },
+      userId,
+      actorName
+    );
+
+    const postedAdj = await postAdjustment(adjDraft.id, userId, actorName);
+    await prisma.stockCountSession.update({
+      where: { id: sessionId },
+      data: { status: 'posted', adjustmentId: postedAdj.id, postedAt: new Date() },
+    });
+    return formatCountSessionDto(sessionId);
+  } catch (err) {
+    await prisma.stockCountSession
+      .updateMany({
+        where: { id: sessionId, status: 'posting' },
+        data: { status: 'draft' },
+      })
+      .catch(() => {});
+    throw err;
+  }
 }
 
 export async function cancelCountSession(sessionId: number, userId: number) {
@@ -2058,12 +2110,20 @@ export async function postSalesReturn(
   actorName?: string | null
 ) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.salesReturn.updateMany({
+      where: { id: returnId, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.salesReturn.findUnique({ where: { id: returnId }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'مردود المبيعات غير موجود');
+      throw new DomainError(409, 'مردود المبيعات مرحّل أو قيد المعالجة مسبقاً');
+    }
     const sr = await tx.salesReturn.findUnique({
       where: { id: returnId },
       include: { items: { include: { product: true } }, customer: true },
     });
     if (!sr) throw new DomainError(404, 'مردود المبيعات غير موجود');
-    if (sr.status === 'posted') throw new DomainError(400, 'مردود المبيعات مرحّل مسبقاً');
 
     await requireActiveWarehouse(sr.warehouseId, tx);
     const invDate = sr.date ?? new Date();
@@ -2097,7 +2157,7 @@ export async function postSalesReturn(
           include: { unit: true },
         });
         if (pu) {
-          factor = pu.factor;
+          factor = Number(pu.factor);
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
@@ -2302,12 +2362,20 @@ export async function postPurchaseReturn(
   actorName?: string | null
 ) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.purchaseReturn.updateMany({
+      where: { id: returnId, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.purchaseReturn.findUnique({ where: { id: returnId }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'مردود المشتريات غير موجود');
+      throw new DomainError(409, 'مردود المشتريات مرحّل أو قيد المعالجة مسبقاً');
+    }
     const pr = await tx.purchaseReturn.findUnique({
       where: { id: returnId },
       include: { items: { include: { product: true } }, supplier: true },
     });
     if (!pr) throw new DomainError(404, 'مردود المشتريات غير موجود');
-    if (pr.status === 'posted') throw new DomainError(400, 'مردود المشتريات مرحّل مسبقاً');
 
     const wh = await requireActiveWarehouse(pr.warehouseId, tx);
     const invDate = pr.date ?? new Date();
@@ -2337,7 +2405,7 @@ export async function postPurchaseReturn(
           include: { unit: true },
         });
         if (pu) {
-          factor = pu.factor;
+          factor = Number(pu.factor);
           unitName = pu.unit?.name ?? 'حبة';
         }
       }

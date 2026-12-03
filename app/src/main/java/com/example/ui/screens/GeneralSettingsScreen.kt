@@ -11,6 +11,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.LockReset
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
@@ -22,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.network.InventoryPolicyDto
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
@@ -34,6 +38,8 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
 import com.example.ui.canView
 import com.example.ui.hasPermission
+import com.example.ui.theme.CreditGreen
+import com.example.ui.theme.DebitCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -60,6 +66,12 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
     var selectedMode by remember(apiMode) { mutableStateOf(apiMode) }
     var urlInput by remember(customUrl) { mutableStateOf(customUrl) }
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+    val isExternalModeActive = apiMode == "external"
+
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordFormError by remember { mutableStateOf<String?>(null) }
 
     val policy = state.inventoryPolicy
     var allowNegativeStock by remember(policy) { mutableStateOf(policy.allowNegativeStock) }
@@ -320,6 +332,20 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                         }
                     }
 
+                    if (isExternalModeActive) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "وضع الخادم الخارجي مفعّل حالياً: النسخ الاحتياطي المحلي (SQLite/JSON) متاح فقط في الوضع المحلي ولا يمس قاعدة بيانات PostgreSQL الخارجية.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     if (canEdit) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -330,6 +356,7 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                                     val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                                     createBackupLauncher.launch("albasit_backup_$stamp.json")
                                 },
+                                enabled = !isExternalModeActive,
                                 modifier = Modifier
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
@@ -343,6 +370,7 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                                 onClick = {
                                     restoreBackupLauncher.launch(arrayOf("application/json", "*/*"))
                                 },
+                                enabled = !isExternalModeActive,
                                 modifier = Modifier
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
@@ -371,7 +399,7 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                 }
             }
 
-            // 3. Backend API Server Settings (moved from ServerSettingsPane, without live API logs)
+            // 3. Backend API Server Settings (Local vs External PostgreSQL REST API)
             SectionHeader("إعدادات خادم الـ Backend API")
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -388,25 +416,45 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(
                                 imageVector = Icons.Filled.Dns,
-                                contentDescription = "خادم الـ REST API المدمج",
+                                contentDescription = "إعدادات خادم الـ REST API",
                                 tint = MaterialTheme.colorScheme.primary
                             )
-                            Text("خادم الـ REST API المدمج", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = if (isExternalModeActive) "الاتصال بالخادم الخارجي (PostgreSQL)" else "خادم الـ REST API المدمج",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
                         }
-                        StatusBadge(if (serverRunning) "متصل" else "متوقف", serverRunning)
+                        if (isExternalModeActive) {
+                            StatusBadge("خادم خارجي", true)
+                        } else {
+                            StatusBadge(if (serverRunning) "متصل" else "متوقف", serverRunning)
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = selectedMode == "local",
-                            onClick = { if (canEdit) selectedMode = "local" },
+                            onClick = {
+                                if (canEdit) {
+                                    selectedMode = "local"
+                                    vm.clearConnectionTestResult()
+                                }
+                            },
                             enabled = canEdit,
-                            label = { Text("الخادم المحلي", style = MaterialTheme.typography.labelMedium) }
+                            label = { Text("الخادم المحلي", style = MaterialTheme.typography.labelMedium) },
+                            modifier = Modifier.testTag("mode_local_chip")
                         )
                         FilterChip(
                             selected = selectedMode == "external",
-                            onClick = { if (canEdit) selectedMode = "external" },
+                            onClick = {
+                                if (canEdit) {
+                                    selectedMode = "external"
+                                    vm.clearConnectionTestResult()
+                                }
+                            },
                             enabled = canEdit,
-                            label = { Text("خادم خارجي", style = MaterialTheme.typography.labelMedium) }
+                            label = { Text("خادم خارجي", style = MaterialTheme.typography.labelMedium) },
+                            modifier = Modifier.testTag("mode_external_chip")
                         )
                     }
                     if (selectedMode == "external") {
@@ -414,17 +462,149 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                             value = urlInput,
                             onValueChange = { urlInput = it },
                             enabled = canEdit,
-                            label = "رابط الـ Backend API"
+                            label = "رابط الـ Backend API (مثال: https://api.example.com/api/v1/)",
+                            modifier = Modifier.testTag("external_api_url_input")
+                        )
+                        Text(
+                            text = if (BuildConfig.DEBUG) {
+                                "في الإنتاج يلزم HTTPS. في وضع Debug يمكن استخدام http://10.0.2.2:3000/api/v1/ لمحاكي أندرويد."
+                            } else {
+                                "يتطلب الخادم الخارجي بروتوكول HTTPS موثوقاً."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    state.connectionTestResult?.let { res ->
+                        val accent = if (res.ok) CreditGreen else DebitCrimson
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = accent.copy(alpha = 0.1f),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth().testTag("settings_connection_test_result")
+                        ) {
+                            Text(
+                                text = res.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = accent,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     if (canEdit) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (selectedMode == "external") {
+                                OutlinedButton(
+                                    onClick = { vm.testExternalConnection(urlInput) },
+                                    enabled = !state.isTestingConnection && urlInput.isNotBlank(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("test_external_connection_button")
+                                ) {
+                                    if (state.isTestingConnection) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("جارٍ الاختبار...")
+                                    } else {
+                                        Icon(Icons.Filled.NetworkCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("اختبار الاتصال")
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { vm.updateApiConfig(selectedMode, urlInput) },
+                                enabled = selectedMode == "local" || urlInput.isNotBlank(),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("save_api_config_button")
+                            ) {
+                                Text("حفظ وتطبيق الاتصال")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3.5 Self-Service Account Security (Change Password)
+            if (state.currentUser != null) {
+                SectionHeader("أمان الحساب النشط")
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                imageVector = Icons.Filled.LockReset,
+                                contentDescription = "تغيير كلمة المرور",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text("تغيير كلمة المرور (${state.currentUser.username})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        OutlinedTextField(
+                            value = currentPassword,
+                            onValueChange = { currentPassword = it; passwordFormError = null },
+                            label = { Text("كلمة المرور الحالية") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("current_password_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = newPassword,
+                                onValueChange = { newPassword = it; passwordFormError = null },
+                                label = { Text("كلمة المرور الجديدة (6+ أحرف)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("new_password_input")
+                            )
+                            OutlinedTextField(
+                                value = confirmPassword,
+                                onValueChange = { confirmPassword = it; passwordFormError = null },
+                                label = { Text("تأكيد كلمة المرور") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("confirm_password_input")
+                            )
+                        }
+                        passwordFormError?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
                         Button(
-                            onClick = { vm.updateApiConfig(selectedMode, urlInput) },
+                            onClick = {
+                                when {
+                                    currentPassword.isBlank() -> passwordFormError = "يرجى إدخال كلمة المرور الحالية"
+                                    newPassword.length < 6 -> passwordFormError = "كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل"
+                                    newPassword != confirmPassword -> passwordFormError = "كلمة المرور الجديدة وتأكيدها غير متطابقين"
+                                    else -> {
+                                        passwordFormError = null
+                                        vm.changePassword(currentPassword, newPassword) {
+                                            currentPassword = ""
+                                            newPassword = ""
+                                            confirmPassword = ""
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !state.isLoading && currentPassword.isNotBlank() && newPassword.isNotBlank() && confirmPassword.isNotBlank(),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
-                                .testTag("save_api_config_button")
+                                .testTag("change_password_button")
                         ) {
-                            Text("حفظ وتطبيق الاتصال")
+                            Icon(Icons.Filled.LockReset, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("تحديث كلمة المرور")
                         }
                     }
                 }

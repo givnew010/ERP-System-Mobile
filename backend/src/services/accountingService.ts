@@ -173,7 +173,8 @@ export async function resolveCurrencyAndRate(
   } else if (curr.isDefault) {
     rate = 1;
   } else {
-    rate = roundFx(curr.exchangeRate > 0 ? curr.exchangeRate : 1);
+    const rateVal = Number(curr.exchangeRate);
+    rate = roundFx(rateVal > 0 ? rateVal : 1);
   }
 
   if (curr.isDefault && Math.abs(rate - 1) > 0.0001) {
@@ -466,12 +467,23 @@ export async function postSalesInvoice(
   actorName?: string | null
 ) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.invoiceSales.updateMany({
+      where: { id: invoiceId, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.invoiceSales.findUnique({
+        where: { id: invoiceId },
+        select: { id: true, status: true },
+      });
+      if (!exists) throw new DomainError(404, 'فاتورة المبيعات غير موجودة');
+      throw new DomainError(409, 'الفاتورة مرحلة أو قيد المعالجة مسبقاً');
+    }
     const invoice = await tx.invoiceSales.findUnique({
       where: { id: invoiceId },
       include: { items: { include: { productStock: { include: { product: true, warehouse: true } } } }, customer: true },
     });
     if (!invoice) throw new DomainError(404, 'فاتورة المبيعات غير موجودة');
-    if (invoice.status === 'posted') throw new DomainError(400, 'الفاتورة مرحلة مسبقاً');
 
     const whId = invoice.warehouseId ?? 1;
     const wh = await tx.warehouse.findUnique({ where: { id: whId } });
@@ -521,7 +533,7 @@ export async function postSalesInvoice(
       const baseUnit = await tx.productUnit.findFirst({
         where: { productStockId: stock.id, isBaseUnit: true },
       });
-      const unitCost = Number(stock.avgCostBase) > 0 ? Number(stock.avgCostBase) : (baseUnit?.costPrice ?? 0);
+      const unitCost = Number(stock.avgCostBase) > 0 ? Number(stock.avgCostBase) : Number(baseUnit?.costPrice ?? 0);
 
       // Batch & Expiry FEFO/FIFO deduction when tracked
       const chunks: Array<{ batchId: number | null; batchNo: string | null; qtyBase: number }> = [];
@@ -575,7 +587,7 @@ export async function postSalesInvoice(
         chunks.push({ batchId: null, batchNo: null, qtyBase: baseQty });
       }
 
-      let runningQty = stock.quantity;
+      let runningQty = Number(stock.quantity);
       for (const ch of chunks) {
         const beforeQty = runningQty;
         runningQty = roundMoney(runningQty - ch.qtyBase, 6);
@@ -625,7 +637,7 @@ export async function postSalesInvoice(
     const subtotalForeign =
       invTaxableNum > 0 || invoice.isTaxInclusive
         ? Math.max(0, roundMoney(invTaxableNum))
-        : Math.max(0, roundMoney(invoice.totalAmount - invoice.discountTotal));
+        : Math.max(0, roundMoney(dec(invoice.totalAmount).sub(dec(invoice.discountTotal))));
     const baseNet = toBaseAmount(invoice.netAmount, fxRate);
     const baseTax = toBaseAmount(invoice.taxAmount, fxRate);
     let baseSubtotal = toBaseAmount(subtotalForeign, fxRate);
@@ -647,7 +659,7 @@ export async function postSalesInvoice(
         credit: 0,
         currencyId: currency.id,
         exchangeRate: fxRate,
-        foreignDebit: isForeign ? invoice.netAmount : 0,
+        foreignDebit: isForeign ? roundMoney(invoice.netAmount) : 0,
         foreignCredit: 0,
         customerId: invoice.customerId,
         invoiceNo: invoice.no,
@@ -780,12 +792,23 @@ export async function postPurchaseInvoice(
   actorName?: string | null
 ) {
   return prisma.$transaction(async (tx) => {
+    const claimed = await tx.invoicePurchase.updateMany({
+      where: { id: invoiceId, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.invoicePurchase.findUnique({
+        where: { id: invoiceId },
+        select: { id: true, status: true },
+      });
+      if (!exists) throw new DomainError(404, 'فاتورة المشتريات غير موجودة');
+      throw new DomainError(409, 'الفاتورة مرحلة أو قيد المعالجة مسبقاً');
+    }
     const invoice = await tx.invoicePurchase.findUnique({
       where: { id: invoiceId },
       include: { items: { include: { product: true } }, supplier: true },
     });
     if (!invoice) throw new DomainError(404, 'فاتورة المشتريات غير موجودة');
-    if (invoice.status === 'posted') throw new DomainError(400, 'الفاتورة مرحلة مسبقاً');
 
     const wh = await tx.warehouse.findUnique({ where: { id: invoice.warehouseId } });
     if (!wh) throw new DomainError(404, 'المستودع غير موجود');
@@ -828,7 +851,7 @@ export async function postPurchaseInvoice(
       if (item.productUnitId) {
         const pu = await tx.productUnit.findUnique({ where: { id: item.productUnitId }, include: { unit: true } });
         if (pu) {
-          factor = pu.factor;
+          factor = Number(pu.factor);
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
@@ -869,7 +892,7 @@ export async function postPurchaseInvoice(
         });
       }
 
-      const beforeQty = stock.quantity;
+      const beforeQty = Number(stock.quantity);
       const baseUnit = stock.productUnits.find((u) => u.isBaseUnit) ?? stock.productUnits[0];
       const curAvg = Number(stock.avgCostBase) > 0 ? Number(stock.avgCostBase) : Number(baseUnit?.costPrice ?? 0);
       const itemTaxableForeign = Number(item.taxableAmount ?? 0) > 0 || item.isTaxInclusive
@@ -976,7 +999,7 @@ export async function postPurchaseInvoice(
     const subtotalForeign =
       invTaxableNum > 0 || invoice.isTaxInclusive
         ? Math.max(0, roundMoney(invTaxableNum))
-        : Math.max(0, roundMoney(invoice.totalAmount - invoice.discountTotal));
+        : Math.max(0, roundMoney(dec(invoice.totalAmount).sub(dec(invoice.discountTotal))));
     const baseNet = toBaseAmount(invoice.netAmount, fxRate);
     const baseTax = toBaseAmount(invoice.taxAmount, fxRate);
     let baseSubtotal = toBaseAmount(subtotalForeign, fxRate);
@@ -1010,7 +1033,7 @@ export async function postPurchaseInvoice(
         currencyId: currency.id,
         exchangeRate: fxRate,
         foreignDebit: 0,
-        foreignCredit: isForeign ? invoice.netAmount : 0,
+        foreignCredit: isForeign ? roundMoney(invoice.netAmount) : 0,
         supplierId: invoice.supplierId,
         invoiceNo: invoice.invoiceNo,
         note: `مستحقات فاتورة مشتريات #${invoice.invoiceNo}`,

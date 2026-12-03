@@ -13,7 +13,9 @@ class AuthInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val encodedPath = original.url.encodedPath
-        val isPublicEndpoint = encodedPath.endsWith("/auth/login") || encodedPath == "/health"
+        val isPublicEndpoint = encodedPath.endsWith("/auth/login") ||
+            encodedPath.endsWith("/health") ||
+            encodedPath == "/health"
 
         val token = tokenProvider()?.trim().orEmpty()
         val trustedBase = trustedBaseUrlProvider()?.toHttpUrlOrNull()
@@ -35,7 +37,9 @@ class AuthInterceptor(
 
         if (!isPublicEndpoint) {
             when (response.code) {
-                401 -> onAuthError(401, "انتهت صلاحية الجلسة أو تم إلغاء التوكن، يرجى تسجيل الدخول مجدداً")
+                401 -> if (token.isNotBlank()) {
+                    onAuthError(401, "انتهت صلاحية الجلسة أو تم إلغاء التوكن، يرجى تسجيل الدخول مجدداً")
+                }
                 403 -> onAuthError(403, "ليس لديك صلاحية تنفيذ هذا الإجراء من الخادم")
             }
         }

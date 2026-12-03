@@ -1,0 +1,1172 @@
+﻿PHASE 5 — EXTERNAL BACKEND COMPLETION & INTEGRATION
+
+ERP-System-Mobile — Sequential Implementation Prompt
+
+You are working on the EXISTING ERP-System-Mobile project.
+
+Your mission is to audit, complete, integrate, and test Phase 5: External Backend Completion & Integration.
+
+This is Phase 5 of a six-phase improvement plan.
+
+You must implement this phase inside the existing project. Do not create a new project, replace the current architecture, or start Phase 6.
+
+The objective is to deliver a complete, reliable, secure, and production-ready External Backend that works correctly with the existing Android application.
+
+---
+
+1. PROJECT CONTEXT
+
+The project may contain the following technologies:
+
+Android Application
+
+- Kotlin.
+- Jetpack Compose.
+- Material 3.
+- MVVM.
+- Repository pattern.
+- Room / SQLite.
+- Retrofit / OkHttp.
+- Coroutines / StateFlow.
+
+External Backend
+
+The existing backend may use:
+
+- Node.js.
+- TypeScript.
+- Express.js.
+- Prisma ORM.
+- PostgreSQL.
+- JWT authentication.
+- bcryptjs.
+- Zod validation.
+
+These are expected technologies based on the project context, NOT permission to assume that all components exist.
+
+You MUST inspect the actual repository and determine the real architecture, framework versions, database schema, modules, and implementation status before making changes.
+
+Do not introduce a new framework or replace existing technologies without a compelling technical reason.
+
+The application has two operating modes:
+
+1. Local Mode.
+2. External Mode.
+
+This phase focuses on completing and integrating External Mode while preserving Local Mode.
+
+Do not assume that SQLite and PostgreSQL are automatically synchronized.
+
+Do not introduce automatic synchronization unless an existing synchronization architecture is found, audited, and verified.
+
+---
+
+2. CRITICAL RULES — MUST FOLLOW
+
+These rules are mandatory throughout the implementation.
+
+1. Work ONLY inside the existing ERP-System-Mobile project.
+2. Do not create a separate replacement application.
+3. Audit the current backend and Android integration before modifying code.
+4. Do not stop after producing an audit or implementation plan.
+5. Perform actual code changes and integration.
+6. Execute all implementation steps sequentially.
+7. Complete and verify each step before proceeding to the next.
+8. Preserve all existing working functionality.
+9. Preserve existing user data and database records.
+10. Never reset, recreate, or destructively migrate the database.
+11. Do not delete historical financial, accounting, inventory, customer, supplier, or tax records.
+12. Do not modify posted financial transactions silently.
+13. Reuse existing business logic from the previous phases.
+14. Do not create duplicate business rules in the backend and Android application.
+15. Financial calculations must use precise decimal arithmetic. Never use Float or Double for monetary calculations.
+16. All multi-record financial and inventory operations must use appropriate database transactions.
+17. All sensitive backend operations must enforce authorization on the server.
+18. Never rely exclusively on Android UI restrictions for security.
+19. Never hardcode production passwords, JWT secrets, API keys, or database credentials.
+20. Never expose secrets in source code, logs, API responses, or Git repositories.
+21. Do not fabricate API endpoints, database fields, or existing implementation status.
+22. Do not claim a test passed unless it was actually executed successfully.
+23. Do not leave important features as mock implementations or demo-only screens.
+24. Do not break Local Mode while completing External Mode.
+25. Do not start Phase 6.
+
+IMPORTANT:
+
+The previous phases addressed security, accounting, inventory, and advanced reporting/tax functionality.
+
+The External Backend must support these modules through consistent server-side business logic and persistent database operations.
+
+Do not assume that previous phase implementations are complete. Audit and reuse what actually exists.
+
+---
+
+3. SEQUENTIAL IMPLEMENTATION PLAN
+
+Execute the following steps in order.
+
+STEP 0 — COMPLETE BACKEND AND INTEGRATION AUDIT
+
+Inspect the entire existing project, focusing on:
+
+Backend Structure
+
+- Project configuration.
+- package.json.
+- TypeScript configuration.
+- Express application entry point.
+- Routes.
+- Controllers.
+- Services.
+- Repositories.
+- Middleware.
+- Prisma schema.
+- Database migrations.
+- Authentication implementation.
+- Authorization implementation.
+- Validation.
+- Error handling.
+- Logging.
+- Environment configuration.
+- Existing API documentation.
+- Automated tests.
+
+Android Integration
+
+- API base URL configuration.
+- Retrofit interfaces.
+- OkHttp clients.
+- Authentication interceptors.
+- Token storage.
+- API DTOs.
+- Repository implementations.
+- ViewModels.
+- Error handling.
+- Local and External mode selection.
+- Network security configuration.
+- Existing API integration tests.
+
+Business Modules
+
+Inspect the implementation of:
+
+- Authentication and users.
+- Roles and permissions.
+- Company and branch management, if supported.
+- Customers.
+- Suppliers.
+- Products and categories.
+- Warehouses.
+- Inventory movements.
+- Stock transfers.
+- Sales.
+- Sales returns.
+- Purchases.
+- Purchase returns.
+- Receipts and payments.
+- Expenses.
+- Chart of accounts.
+- Journal entries.
+- Financial periods.
+- Tax configuration.
+- Tax calculations.
+- Financial reports.
+- Dashboard statistics.
+- Data export, where supported.
+
+For each module, classify its status:
+
+- COMPLETE.
+- PARTIALLY IMPLEMENTED.
+- MISSING.
+- BROKEN.
+- NOT APPLICABLE.
+
+Identify:
+
+1. Missing endpoints.
+2. Incomplete services.
+3. Incorrect database relationships.
+4. Duplicate business logic.
+5. Missing authorization.
+6. Inconsistent request and response models.
+7. Missing validation.
+8. Incorrect transaction handling.
+9. Android/backend contract mismatches.
+10. Missing automated tests.
+11. Local Mode and External Mode behavioral differences.
+
+After completing the audit, create a practical checklist and proceed immediately with implementation.
+
+Do not stop at this step.
+
+STEP 1 — BACKEND ARCHITECTURE AND CODE QUALITY
+
+Review and improve the existing backend architecture.
+
+Use the project's established conventions.
+
+Where appropriate, maintain clear separation between:
+
+- Routes.
+- Controllers.
+- Services.
+- Repositories or data-access layer.
+- Validation schemas.
+- Middleware.
+- DTOs.
+- Shared utilities.
+- Error handling.
+
+Requirements:
+
+- Keep business logic out of route handlers.
+- Keep database access organized.
+- Avoid duplicated implementations.
+- Use TypeScript types consistently.
+- Avoid unnecessary use of "any".
+- Use asynchronous error handling correctly.
+- Implement centralized error handling.
+- Use consistent API response structures.
+- Keep configuration separate from business logic.
+- Avoid circular dependencies.
+- Remove dead code only when its removal is verified to be safe.
+
+Do not reorganize the entire project unnecessarily.
+
+STEP 2 — DATABASE AND PRISMA COMPLETION
+
+Inspect the existing Prisma schema and PostgreSQL database.
+
+Verify:
+
+- Entities.
+- Primary keys.
+- Foreign keys.
+- Relations.
+- Unique constraints.
+- Indexes.
+- Nullable fields.
+- Required fields.
+- Decimal precision.
+- Date and timestamp handling.
+- Enum definitions.
+- Deletion policies.
+- Transaction boundaries.
+
+Ensure the schema supports all implemented modules.
+
+Pay particular attention to relationships between:
+
+- Users and roles.
+- Users and companies.
+- Companies and branches, if supported.
+- Customers and invoices.
+- Suppliers and purchases.
+- Products and warehouses.
+- Inventory movements and documents.
+- Sales and accounting entries.
+- Purchases and accounting entries.
+- Receipts and payments.
+- Tax records and invoices.
+- Journal entries and chart of accounts.
+
+Requirements:
+
+1. Use appropriate database constraints.
+2. Use precise Decimal types for monetary values.
+3. Add indexes for frequently queried fields where justified.
+4. Avoid unnecessary duplication of stored values.
+5. Preserve historical document snapshots where business rules require them.
+6. Use safe deletion policies for historical financial records.
+7. Preserve referential integrity.
+8. Use Prisma migrations for schema changes.
+9. Never use destructive database reset operations.
+10. Never delete existing records to make a migration succeed.
+
+Before applying a migration, inspect its impact on existing data.
+
+Create versioned, backward-compatible migrations wherever possible.
+
+Do not claim a migration is successful without actually validating it.
+
+STEP 3 — AUTHENTICATION AND USER MANAGEMENT INTEGRATION
+
+Audit and complete authentication for External Mode.
+
+Implement or improve:
+
+- User registration if the application supports it.
+- Login.
+- Logout.
+- Password change.
+- Password reset flow if supported.
+- Access token generation.
+- Access token validation.
+- Refresh token flow if supported.
+- Token expiration.
+- Token revocation or invalidation.
+- Current-user endpoint.
+- Session management.
+- User activation and deactivation.
+
+Security requirements:
+
+- Use secure password hashing.
+- Never store plain-text passwords.
+- Never return password hashes.
+- Validate token signatures, expiration, and required claims.
+- Protect sensitive endpoints.
+- Avoid logging credentials or tokens.
+- Apply appropriate login rate limiting.
+- Return consistent authentication errors.
+- Store Android tokens securely using an appropriate Android secure-storage mechanism.
+- Handle expired tokens safely.
+- Prevent infinite refresh/retry loops.
+
+Ensure that the Android login process works with the real backend.
+
+Do not create a fake login response.
+
+STEP 4 — ROLE-BASED ACCESS CONTROL
+
+Audit the existing authorization model.
+
+Implement or complete:
+
+- Roles.
+- Permissions.
+- User-role assignments.
+- Permission checks.
+- Module-level access.
+- Action-level access.
+- Administrative restrictions.
+
+Where supported, permissions should distinguish actions such as:
+
+- View.
+- Create.
+- Update.
+- Delete.
+- Approve.
+- Post.
+- Reverse.
+- Export.
+- Configure.
+
+Requirements:
+
+- Enforce permissions on the backend.
+- Apply authorization to every sensitive endpoint.
+- Prevent unauthorized access through direct API requests.
+- Prevent users from accessing data outside their authorized company, branch, or organizational scope.
+- Avoid granting administrator privileges by default.
+- Preserve existing role assignments.
+- Record important permission-sensitive actions in the audit log.
+
+The Android interface may hide unavailable actions, but the backend must remain the final security authority.
+
+STEP 5 — COMPLETE BUSINESS MODULE APIs
+
+Audit and complete the API implementation for every module that exists in the application.
+
+Do not build duplicate endpoints if an equivalent endpoint already exists and works correctly.
+
+A. Users and Organization
+
+Where supported:
+
+- User management.
+- Role management.
+- Permission management.
+- Company management.
+- Branch management.
+- User assignment to companies or branches.
+
+B. Customers
+
+Implement or complete:
+
+- List customers.
+- Get customer details.
+- Create customer.
+- Update customer.
+- Search customers.
+- Customer transactions.
+- Customer statement.
+- Customer balance.
+
+C. Suppliers
+
+Implement or complete:
+
+- List suppliers.
+- Get supplier details.
+- Create supplier.
+- Update supplier.
+- Search suppliers.
+- Supplier transactions.
+- Supplier statement.
+- Supplier balance.
+
+D. Products and Categories
+
+Implement or complete:
+
+- Product listing.
+- Product details.
+- Product creation.
+- Product updates.
+- Product search.
+- Category management.
+- Barcode lookup.
+- Product status.
+- Product tax configuration where applicable.
+
+E. Warehouses and Inventory
+
+Integrate with Phase 3.
+
+Implement or complete:
+
+- Warehouse management.
+- Stock balances.
+- Stock movements.
+- Stock transfers.
+- Stock adjustments.
+- Inventory counting.
+- Batch and expiry tracking where supported.
+- Inventory valuation.
+- Low-stock queries.
+
+Do not create a second inventory engine.
+
+Use the existing inventory costing method and movement rules.
+
+F. Sales and Sales Returns
+
+Implement or complete:
+
+- Sales invoice creation.
+- Sales invoice listing.
+- Sales invoice details.
+- Sales invoice updates where permitted.
+- Invoice posting.
+- Sales returns.
+- Discounts.
+- Tax calculations.
+- Payment information.
+- Invoice status transitions.
+
+G. Purchases and Purchase Returns
+
+Implement or complete:
+
+- Purchase invoice creation.
+- Purchase listing.
+- Purchase details.
+- Purchase posting.
+- Purchase returns.
+- Discounts.
+- Tax calculations.
+- Supplier payment information.
+
+H. Receipts, Payments, and Expenses
+
+Implement or complete:
+
+- Customer receipts.
+- Supplier payments.
+- Expense recording.
+- Payment methods.
+- Cash and bank transactions.
+- Transaction history.
+- Reversal or adjustment operations where appropriate.
+
+I. Accounting
+
+Integrate with Phase 2.
+
+Implement or complete:
+
+- Chart of accounts.
+- Journal entries.
+- Opening balances.
+- General ledger.
+- Trial balance.
+- Accounting periods.
+- Financial closing operations where supported.
+
+Ensure every accounting transaction follows the existing accounting rules.
+
+J. Tax and Reporting
+
+Integrate with Phase 4.
+
+Implement or complete:
+
+- Tax configuration.
+- Tax calculations.
+- Tax reports.
+- Sales reports.
+- Purchase reports.
+- Customer statements.
+- Supplier statements.
+- Financial reports.
+- Dashboard statistics.
+
+Reuse the same calculation rules and data definitions.
+
+Do not implement an independent calculation engine for the same report.
+
+STEP 6 — BUSINESS LOGIC AND FINANCIAL INTEGRITY
+
+Audit the backend business logic carefully.
+
+All financial and inventory operations must be performed on the server using authoritative business rules.
+
+Requirements:
+
+Accounting
+
+- Every posted journal entry must balance.
+- Debit must equal credit.
+- Posted transactions must not be silently edited.
+- Corrections must use controlled reversal or adjustment operations.
+- Opening balances must be handled consistently.
+- Financial periods must respect existing restrictions.
+
+Sales and Purchases
+
+- Validate document items.
+- Validate quantities and prices.
+- Apply discounts correctly.
+- Apply taxes correctly.
+- Calculate totals consistently.
+- Prevent duplicate posting.
+- Enforce valid document status transitions.
+
+Inventory
+
+- Validate stock availability according to the configured negative-stock policy.
+- Record every stock movement.
+- Preserve the existing costing method.
+- Prevent duplicate stock movements.
+- Ensure transfers do not create artificial profit or revenue.
+- Keep warehouse quantities and inventory valuation consistent.
+
+Payments
+
+- Prevent duplicate receipts and payments.
+- Validate amounts.
+- Link payments to the appropriate documents.
+- Maintain customer and supplier balances.
+- Use appropriate atomic transactions.
+
+General Requirements
+
+Use database transactions for operations involving multiple dependent records.
+
+For example, posting a sales invoice may involve:
+
+1. Validating the invoice.
+2. Updating inventory.
+3. Recording stock movements.
+4. Creating accounting entries.
+5. Recording tax amounts.
+6. Updating customer balances.
+7. Changing invoice status.
+
+If any required operation fails, the entire operation must roll back.
+
+Never leave partial financial or inventory updates.
+
+Use idempotency or duplicate-request protection where appropriate, especially for posting and payment endpoints.
+
+STEP 7 — API STANDARDIZATION AND CONTRACTS
+
+Standardize API behavior.
+
+Requirements:
+
+- Consistent URL structure.
+- Consistent HTTP methods.
+- Consistent status codes.
+- Consistent JSON response format.
+- Consistent error format.
+- Input validation.
+- Pagination.
+- Sorting.
+- Filtering.
+- Search.
+- Date-range handling.
+
+Use suitable status codes, such as:
+
+- 200 OK.
+- 201 Created.
+- 204 No Content.
+- 400 Bad Request.
+- 401 Unauthorized.
+- 403 Forbidden.
+- 404 Not Found.
+- 409 Conflict.
+- 422 Unprocessable Entity, where appropriate.
+- 500 Internal Server Error.
+
+Do not expose stack traces or internal database errors to clients in production.
+
+For list endpoints, provide a consistent pagination contract.
+
+For example, support the project's established equivalent of:
+
+- page.
+- pageSize.
+- total.
+- totalPages.
+- items.
+
+Use the same request and response definitions in the Android application.
+
+Avoid inconsistent field names, date formats, decimal serialization, and nullable-field behavior.
+
+STEP 8 — ANDROID EXTERNAL MODE INTEGRATION
+
+Inspect the Android application and integrate it with the completed backend.
+
+Requirements:
+
+API Configuration
+
+- Centralized API base URL.
+- Separate development and production configuration.
+- Correct emulator and physical-device networking configuration.
+- Safe handling of network failures.
+- HTTPS in production.
+- No hardcoded production server credentials.
+
+Remember that "localhost" on an Android device refers to the device itself, not automatically to the backend computer.
+
+Use the correct development host configuration for the actual testing environment.
+
+Retrofit and OkHttp
+
+- Implement or complete API interfaces.
+- Configure authentication interceptors.
+- Configure appropriate timeouts.
+- Handle HTTP error responses.
+- Handle connection failures.
+- Handle token expiration.
+- Avoid unnecessary retries for non-idempotent operations.
+
+Repository Layer
+
+All External Mode operations must use the appropriate remote data source.
+
+Keep business logic out of UI components.
+
+Maintain the architecture:
+
+UI → ViewModel → Repository → Remote Data Source → API → Backend Service → Database.
+
+UI Integration
+
+Verify that actual screens use the backend:
+
+- Login.
+- Dashboard.
+- Customers.
+- Suppliers.
+- Products.
+- Warehouses.
+- Inventory.
+- Sales.
+- Purchases.
+- Receipts.
+- Payments.
+- Expenses.
+- Accounting.
+- Reports.
+- Tax.
+
+Do not leave screens displaying local sample data when External Mode is selected.
+
+State Management
+
+Handle:
+
+- Loading.
+- Success.
+- Empty results.
+- Validation errors.
+- Authentication errors.
+- Authorization errors.
+- Server errors.
+- Network errors.
+- Offline state.
+
+Preserve the existing user experience and navigation structure.
+
+STEP 9 — LOCAL MODE AND EXTERNAL MODE ISOLATION
+
+Verify that both modes remain correctly separated.
+
+Local Mode
+
+- Continue using the existing local database and services.
+- Preserve existing local functionality.
+- Do not redirect local operations to the external backend.
+- Do not modify the local data model unnecessarily.
+
+External Mode
+
+- Use the remote backend for external operations.
+- Use authenticated API requests.
+- Handle server responses correctly.
+- Do not silently fall back to Local Mode when the server is unavailable.
+- Clearly communicate connection failures.
+
+Mode selection must be predictable.
+
+Never mix Local Mode and External Mode records unintentionally.
+
+If the project has a mode-switching mechanism, inspect its behavior and preserve existing user data.
+
+Do not claim that automatic synchronization exists unless it has been implemented and tested.
+
+STEP 10 — NETWORK, SECURITY, AND PRODUCTION CONFIGURATION
+
+Audit production security.
+
+Implement or improve:
+
+- HTTPS.
+- Secure environment variables.
+- CORS configuration.
+- Request validation.
+- Rate limiting.
+- Security headers.
+- Authentication middleware.
+- Authorization middleware.
+- Safe error responses.
+- Input sanitization where appropriate.
+- Protection against common API security vulnerabilities.
+- Database connection security.
+- Secure logging.
+- Backup and recovery configuration documentation.
+
+CORS must allow only the required origins for the actual clients and deployment architecture.
+
+Do not use permissive production settings without justification.
+
+Do not disable TLS certificate verification in production.
+
+Never commit ".env" files containing real secrets.
+
+Provide an ".env.example" with placeholders only.
+
+Do not hardcode a JWT secret or production database URL.
+
+STEP 11 — BACKEND PERFORMANCE AND RELIABILITY
+
+Review performance and reliability.
+
+Improve where justified:
+
+- Database query efficiency.
+- Prisma query patterns.
+- Index usage.
+- Pagination.
+- Avoiding N+1 queries.
+- Connection pooling.
+- Request timeouts.
+- Error handling.
+- Logging.
+- Resource cleanup.
+
+For large reports and lists:
+
+- Use database-side filtering.
+- Use aggregation where appropriate.
+- Avoid fetching unnecessary records.
+- Avoid loading entire tables into memory.
+
+Do not add caching unless cache invalidation and data consistency are properly addressed.
+
+Do not introduce background jobs or queues unless the existing architecture requires them.
+
+STEP 12 — API DOCUMENTATION AND DEVELOPER HANDOFF
+
+Inspect the current API documentation.
+
+Implement or update API documentation using the existing approach.
+
+If Swagger/OpenAPI is already used, maintain it.
+
+Otherwise, introduce a suitable OpenAPI documentation approach only if it fits the current backend.
+
+Document:
+
+- Authentication.
+- Authorization.
+- Base URL.
+- API endpoints.
+- Request parameters.
+- Request bodies.
+- Response structures.
+- Error responses.
+- Pagination.
+- Date formats.
+- Decimal formats.
+- Required permissions.
+- Example requests and responses.
+
+Also prepare or update:
+
+- Backend setup instructions.
+- Environment configuration.
+- Database setup.
+- Migration instructions.
+- Development startup commands.
+- Production startup instructions.
+- Android connection instructions.
+- Troubleshooting guidance.
+
+Do not include real secrets or private credentials in documentation.
+
+STEP 13 — AUTOMATED TESTING
+
+Create and execute backend and Android integration tests.
+
+A. Backend Tests
+
+Test:
+
+- Authentication.
+- Token validation.
+- Token expiration.
+- Role-based permissions.
+- Input validation.
+- Customer CRUD.
+- Supplier CRUD.
+- Product CRUD.
+- Warehouse operations.
+- Inventory movements.
+- Stock transfers.
+- Sales posting.
+- Sales returns.
+- Purchase posting.
+- Purchase returns.
+- Receipts.
+- Payments.
+- Expenses.
+- Journal entries.
+- Financial reports.
+- Tax calculations.
+- Error handling.
+- Database transactions.
+
+B. Financial Integrity Tests
+
+Verify:
+
+- Debit equals credit.
+- No duplicate journal entries.
+- No duplicate invoice posting.
+- No duplicate payment processing.
+- Correct customer balances.
+- Correct supplier balances.
+- Correct tax totals.
+- Correct inventory valuation.
+- Correct stock movements.
+- Complete rollback after transaction failures.
+
+C. Android Integration Tests
+
+Verify:
+
+- Login against the real backend.
+- Token persistence.
+- Token expiration handling.
+- Customer retrieval.
+- Supplier retrieval.
+- Product retrieval.
+- Inventory retrieval.
+- Sales operations.
+- Purchase operations.
+- Payment operations.
+- Report retrieval.
+- Error handling.
+- External Mode navigation.
+
+D. Mode Isolation Tests
+
+Verify that Local Mode remains functional after External Mode changes.
+
+Run the relevant tests separately.
+
+E. Security Tests
+
+Verify:
+
+- Unauthorized access is rejected.
+- Insufficient permissions are rejected.
+- Invalid tokens are rejected.
+- Invalid request data is rejected.
+- Users cannot access data outside their authorized scope.
+- Sensitive information is not exposed.
+
+Use the following test statuses:
+
+- PASS: Test executed successfully.
+- FAIL: Test executed and failed.
+- NOT RUN: Test was not executed.
+- BLOCKED: Test could not run due to a documented blocker.
+
+Never mark an unexecuted test as PASS.
+
+STEP 14 — FINAL INTEGRATION AND RECONCILIATION
+
+Perform a complete integration verification.
+
+Use safe test fixtures or a dedicated test database.
+
+Verify the following workflow through External Mode:
+
+1. Authenticate a valid user.
+2. Retrieve authorized user information.
+3. Retrieve customers and suppliers.
+4. Retrieve products and warehouses.
+5. Create a valid sales transaction.
+6. Verify the resulting stock movements.
+7. Verify the related accounting entries.
+8. Verify tax calculations.
+9. Record a customer receipt.
+10. Verify customer balance changes.
+11. Create a purchase transaction.
+12. Verify stock and accounting updates.
+13. Record a supplier payment.
+14. Verify supplier balance changes.
+15. Retrieve the relevant financial reports.
+16. Retrieve the relevant tax reports.
+17. Verify that report totals agree with the underlying records.
+18. Confirm that unauthorized users cannot perform restricted actions.
+
+Do not use production records for destructive tests.
+
+Do not change historical records merely to make the tests pass.
+
+Document any discrepancies and their causes.
+
+---
+
+4. DATABASE AND DATA PROTECTION REQUIREMENTS
+
+These requirements apply to every step.
+
+- Preserve all existing database records.
+- Use Prisma migrations safely.
+- Never reset the production database.
+- Never delete historical accounting entries.
+- Never delete historical inventory movements.
+- Never delete posted invoices or payments.
+- Preserve existing foreign-key relationships.
+- Use appropriate transaction isolation and atomic operations.
+- Add backup instructions before important schema changes.
+- Validate migrations against a safe test database when possible.
+
+If an existing schema has structural problems, propose and implement a safe migration rather than rebuilding the database.
+
+---
+
+5. SEQUENTIAL EXECUTION CONTROL — MANDATORY
+
+The implementation order is:
+
+STEP 0 → STEP 1 → STEP 2 → STEP 3 → STEP 4 → STEP 5 → STEP 6 → STEP 7 → STEP 8 → STEP 9 → STEP 10 → STEP 11 → STEP 12 → STEP 13 → STEP 14.
+
+For EVERY step:
+
+1. Inspect the existing implementation.
+2. Identify the files that need to change.
+3. Explain briefly what will be changed.
+4. Implement the actual changes.
+5. Integrate the changes with the existing application.
+6. Run relevant tests or validation.
+7. Fix errors introduced by the implementation.
+8. Record the result.
+9. Continue to the next step only after the current step has been sufficiently verified.
+
+Do not skip steps silently.
+
+Do not stop after the audit.
+
+Do not stop after creating files or interfaces.
+
+A feature is not complete merely because its endpoint or UI screen exists. It must be connected to the actual database and business logic.
+
+If a step is blocked:
+
+- Explain the exact blocker.
+- Identify the affected files or dependencies.
+- Mark the step BLOCKED.
+- Continue with independent tasks when safe.
+- Do not fabricate successful results.
+
+If the available AI Studio execution environment cannot run a backend service, database, or Android tests, implement the code and clearly identify the tests that require external execution.
+
+---
+
+6. GIT AND CHANGE MANAGEMENT
+
+Before modifying files:
+
+- Inspect the current Git status if available.
+- Identify existing uncommitted changes.
+- Preserve the user's current work.
+- Do not overwrite unrelated changes.
+
+Recommend creating a backup or a separate development branch named:
+
+feature/phase-5-external-backend
+
+Do not discard user changes.
+
+Do not commit or push changes unless explicitly authorized.
+
+---
+
+7. FINAL DELIVERY REPORT
+
+After completing the implementation, provide a detailed report.
+
+A. Backend Audit Results
+
+List the original problems discovered and their severity.
+
+B. Implementation Summary
+
+List the features actually implemented.
+
+C. Modified Files
+
+List the actual files created or modified, including their paths and purposes.
+
+D. Database Changes
+
+List:
+
+- Prisma schema changes.
+- Database migrations.
+- New or modified entities.
+- Relationships.
+- Indexes.
+- Constraints.
+- Data preservation measures.
+
+E. API Changes
+
+List:
+
+- New endpoints.
+- Modified endpoints.
+- Authentication changes.
+- Authorization changes.
+- Validation changes.
+- Request and response structures.
+
+F. Android Integration Changes
+
+List:
+
+- Retrofit interfaces.
+- API clients.
+- Authentication interceptors.
+- Repository changes.
+- ViewModel changes.
+- External Mode screens.
+- Configuration changes.
+
+G. Security and Performance
+
+Explain the improvements made and any remaining risks.
+
+H. Test Results
+
+Provide a table:
+
+Test Area| Backend| Android Integration| Local Mode| External Mode
+Authentication| | | | 
+Authorization| | | | 
+Customers| | | | 
+Suppliers| | | | 
+Products| | | | 
+Inventory| | | | 
+Sales| | | | 
+Purchases| | | | 
+Receipts and Payments| | | | 
+Accounting| | | | 
+Tax| | | | 
+Reports| | | | 
+Database Transactions| | | | 
+Security| | | | 
+
+Use only verified test results.
+
+I. Deployment Requirements
+
+Provide:
+
+- Required Node.js version.
+- Required PostgreSQL version.
+- Required environment variables.
+- Database migration commands.
+- Backend startup commands.
+- Production deployment requirements.
+- Android API base URL configuration.
+- HTTPS requirements.
+
+Use the actual project versions and commands, not guessed values.
+
+J. Remaining Issues
+
+List all incomplete, blocked, or unverified tasks.
+
+K. Manual Verification
+
+Provide practical steps to test the backend and connect the Android application to it.
+
+L. Phase Completion Status
+
+Choose exactly one:
+
+- COMPLETED: All applicable tasks have been implemented and verified.
+- PARTIALLY COMPLETED: Some tasks remain incomplete, blocked, or unverified.
+- NOT COMPLETED: The phase could not be implemented successfully.
+
+Explain the selected status.
+
+---
+
+8. FINAL RESTRICTIONS
+
+- Do not create a new application.
+- Do not replace the existing architecture.
+- Do not replace PostgreSQL or Prisma without a compelling reason.
+- Do not reset or recreate existing databases.
+- Do not delete existing user or business data.
+- Do not duplicate accounting or inventory engines.
+- Do not bypass backend authorization.
+- Do not hardcode production secrets.
+- Do not leave mock API implementations.
+- Do not leave demo-only screens in External Mode.
+- Do not claim unexecuted tests passed.
+- Do not silently ignore errors.
+- Do not break Local Mode.
+- Do not start Phase 6.
+
+YOUR PRIMARY OBJECTIVE:
+
+Complete and integrate the existing External Backend with the ERP-System-Mobile Android application, ensuring that all supported business modules use secure, validated, persistent, and consistent backend operations.
+
+Execute every task sequentially, verify each implementation, preserve existing data and functionality, and provide a truthful final delivery report.

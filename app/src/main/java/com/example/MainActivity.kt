@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
 fun AccountingApp(vm: AccountingViewModel = viewModel()) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val serverRunning by vm.serverRunning.collectAsStateWithLifecycle()
+    val apiMode by vm.apiMode.collectAsStateWithLifecycle()
+    val customUrl by vm.customUrl.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.message, state.error) {
@@ -86,7 +88,14 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
             error = state.error,
             serverOnline = serverRunning,
             serverUrl = vm.localServerUrl,
-            onLogin = { u, p -> vm.login(u, p) }
+            onLogin = { u, p -> vm.login(u, p) },
+            apiMode = apiMode,
+            externalUrl = customUrl,
+            isTestingConnection = state.isTestingConnection,
+            connectionTestResult = state.connectionTestResult,
+            onSaveApiConfig = { mode, url -> vm.updateApiConfig(mode, url) },
+            onTestConnection = { url -> vm.testExternalConnection(url) },
+            onClearConnectionTest = { vm.clearConnectionTestResult() }
         )
         return
     }
@@ -172,10 +181,16 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold
                                         )
+                                        val connectionLabel = if (apiMode == "external") {
+                                            "${state.activeSection.groupAr} • خادم خارجي"
+                                        } else {
+                                            "${state.activeSection.groupAr} • الخادم المحلي ${if (serverRunning) "متصل" else "..."}"
+                                        }
+                                        val connectionActive = apiMode == "external" || serverRunning
                                         Text(
-                                            text = "${state.activeSection.groupAr} • API ${if (serverRunning) "متصل" else "..."}",
+                                            text = connectionLabel,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = if (serverRunning) CreditGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (connectionActive) CreditGreen else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }

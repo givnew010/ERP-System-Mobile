@@ -75,30 +75,15 @@ import {
   warehouseTransferSchema,
 } from '../validation/schemas';
 
+import {
+  mapProductDto,
+  mapPurchaseReturnDto,
+  mapSalesReturnDto,
+} from '../mappers/dtoMappers';
+import { asyncHandler } from '../middleware/errorHandler';
+import { applyListFilterAndPage, parseListQuery } from '../validation/schemas';
+
 const phase3Routes = Router();
-
-function handleError(res: Response, err: any) {
-  if (err instanceof DomainError) {
-    return res.status(err.statusCode).json({ error: err.message });
-  }
-  if (err && typeof err.code === 'string') {
-    if (err.code === 'P2002') {
-      return res.status(400).json({ error: 'توجد قيمة مكررة تتعارض مع سجل حالي' });
-    }
-    if (err.code === 'P2025') {
-      return res.status(404).json({ error: 'السجل المطلوب غير موجود' });
-    }
-    if (err.code === 'P2003') {
-      return res.status(400).json({ error: 'مرجع السجل المرتبط غير صالح' });
-    }
-  }
-  return res.status(500).json({ error: 'حدث خطأ داخلي أثناء معالجة الطلب' });
-}
-
-const asyncHandler =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<any>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    Promise.resolve(fn(req, res, next)).catch((err) => handleError(res, err));
 
 // ==================== Inventory Policy ====================
 phase3Routes.get(
@@ -208,7 +193,8 @@ phase3Routes.get(
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
-    res.json(await lookupProductByBarcode(decodeURIComponent(req.params.code), branchId));
+    const rawCode = Array.isArray(req.params.code) ? req.params.code[0] : req.params.code;
+    res.json(await lookupProductByBarcode(decodeURIComponent(String(rawCode ?? '')), branchId));
   })
 );
 
@@ -279,7 +265,17 @@ phase3Routes.put(
         });
       }
     }
-    res.json(updated);
+    const fullProduct = await prisma.product.findUniqueOrThrow({
+      where: { id: updated.id },
+      include: {
+        category: true,
+        productStock: {
+          include: { warehouse: true, productUnits: { include: { unit: true } } },
+        },
+        batches: true,
+      },
+    });
+    res.json(mapProductDto(fullProduct));
   })
 );
 
@@ -623,12 +619,40 @@ phase3Routes.get(
   requireAnyView(['sales_return', 'reports_sales']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
+    const where: Prisma.SalesReturnWhereInput = {
+      ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.from || q.to
+        ? {
+            date: {
+              ...(q.from ? { gte: toUtcDateOnly(q.from) } : {}),
+              ...(q.to ? { lte: toUtcDateOnly(q.to) } : {}),
+            },
+          }
+        : {}),
+    };
     const list = await prisma.salesReturn.findMany({
-      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
-      include: { customer: true, currency: true, items: { include: { product: true } } },
-      orderBy: { id: 'desc' },
+      where,
+      include: {
+        invoiceSales: true,
+        customer: true,
+        currency: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+      },
+      orderBy: { id: q.sortDir },
     });
-    res.json(list);
+    const mapped = list.map(mapSalesReturnDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (r, s) =>
+          String(r.invoiceNo).includes(s) ||
+          r.customerName.toLowerCase().includes(s) ||
+          (r.note ?? '').toLowerCase().includes(s)
+      )
+    );
   })
 );
 
@@ -707,11 +731,14 @@ phase3Routes.post(
         const origTaxable =
           Number(origItem.taxableAmount ?? 0) > 0 || origItem.isTaxInclusive
             ? Number(origItem.taxableAmount ?? 0)
-            : roundMoney(origItem.quantity * origItem.price - origItem.discount, currency.decimal);
+            : roundMoney(
+                Number(origItem.quantity) * Number(origItem.price) - Number(origItem.discount),
+                currency.decimal
+              );
         const res = computeProportionalReturnLine({
           returnQuantity: i.quantity,
           returnUnitPrice: i.price,
-          originalQuantity: origItem.quantity,
+          originalQuantity: Number(origItem.quantity),
           originalTaxableAmount: origTaxable,
           originalTaxAmount: Number(origItem.taxAmount ?? 0),
           originalTaxRate: Number(origItem.taxRate ?? 0.15),
@@ -811,9 +838,14 @@ phase3Routes.post(
         note: body.note ?? null,
         items: { create: itemsCreate },
       },
-      include: { items: true, customer: true, currency: true },
+      include: {
+        invoiceSales: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+        customer: true,
+        currency: true,
+      },
     });
-    res.status(201).json(created);
+    res.status(201).json(mapSalesReturnDto(created));
   })
 );
 
@@ -826,7 +858,17 @@ phase3Routes.post(
     const existing = await prisma.salesReturn.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ error: 'مردود المبيعات غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
-    res.json(await postSalesReturn(id, req.auth!.id, req.auth!.username));
+    await postSalesReturn(id, req.auth!.id, req.auth!.username);
+    const full = await prisma.salesReturn.findUniqueOrThrow({
+      where: { id },
+      include: {
+        invoiceSales: true,
+        customer: true,
+        currency: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+      },
+    });
+    res.json(mapSalesReturnDto(full));
   })
 );
 
@@ -850,12 +892,40 @@ phase3Routes.get(
   requireAnyView(['purchase_return']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
+    const where: Prisma.PurchaseReturnWhereInput = {
+      ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
+      ...(q.status ? { status: q.status } : {}),
+      ...(q.from || q.to
+        ? {
+            date: {
+              ...(q.from ? { gte: toUtcDateOnly(q.from) } : {}),
+              ...(q.to ? { lte: toUtcDateOnly(q.to) } : {}),
+            },
+          }
+        : {}),
+    };
     const list = await prisma.purchaseReturn.findMany({
-      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
-      include: { supplier: true, currency: true, items: { include: { product: true } } },
-      orderBy: { id: 'desc' },
+      where,
+      include: {
+        invoicePurchase: true,
+        supplier: true,
+        currency: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+      },
+      orderBy: { id: q.sortDir },
     });
-    res.json(list);
+    const mapped = list.map(mapPurchaseReturnDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (r, s) =>
+          String(r.invoiceNo).includes(s) ||
+          r.supplierName.toLowerCase().includes(s) ||
+          (r.note ?? '').toLowerCase().includes(s)
+      )
+    );
   })
 );
 
@@ -934,7 +1004,10 @@ phase3Routes.post(
         const origTaxable =
           Number(origItem.taxableAmount ?? 0) > 0 || origItem.isTaxInclusive
             ? Number(origItem.taxableAmount ?? 0)
-            : roundMoney(Number(origItem.quantity) * Number(origItem.price) - origItem.discount, currency.decimal);
+            : roundMoney(
+                Number(origItem.quantity) * Number(origItem.price) - Number(origItem.discount),
+                currency.decimal
+              );
         const res = computeProportionalReturnLine({
           returnQuantity: i.quantity,
           returnUnitPrice: i.price,
@@ -1038,9 +1111,14 @@ phase3Routes.post(
         note: body.note ?? null,
         items: { create: itemsCreate },
       },
-      include: { items: true, supplier: true, currency: true },
+      include: {
+        invoicePurchase: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+        supplier: true,
+        currency: true,
+      },
     });
-    res.status(201).json(created);
+    res.status(201).json(mapPurchaseReturnDto(created));
   })
 );
 
@@ -1053,7 +1131,17 @@ phase3Routes.post(
     const existing = await prisma.purchaseReturn.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ error: 'مردود المشتريات غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
-    res.json(await postPurchaseReturn(id, req.auth!.id, req.auth!.username));
+    await postPurchaseReturn(id, req.auth!.id, req.auth!.username);
+    const full = await prisma.purchaseReturn.findUniqueOrThrow({
+      where: { id },
+      include: {
+        invoicePurchase: true,
+        supplier: true,
+        currency: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+      },
+    });
+    res.json(mapPurchaseReturnDto(full));
   })
 );
 

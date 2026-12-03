@@ -37,6 +37,32 @@ data class LoginResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class ChangePasswordRequest(
+    val currentPassword: String,
+    val newPassword: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiHealthResponse(
+    val ok: Boolean = false,
+    val status: String = "unknown",
+    val service: String = "",
+    val version: String = "",
+    val database: String = "",
+    val timestamp: String = "",
+    val message: String = ""
+)
+
+data class ConnectionCheckResult(
+    val ok: Boolean,
+    val message: String,
+    val service: String? = null,
+    val version: String? = null,
+    val database: String? = null,
+    val latencyMs: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
 data class UserCreateRequest(
     val username: String,
     val name: String,

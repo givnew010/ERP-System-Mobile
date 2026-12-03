@@ -110,8 +110,8 @@ function isZeroMoney(val: number): boolean {
 }
 
 function effectiveTaxableForeign(
-  totalAmount: number,
-  discountTotal: number,
+  totalAmount: number | Prisma.Decimal,
+  discountTotal: number | Prisma.Decimal,
   taxableAmount: any,
   isTaxInclusive: boolean
 ): number {
@@ -990,17 +990,21 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
 
     for (const item of inv.items) {
       if (filter.productId && item.productStock.productId !== filter.productId) continue;
-      const iGross = toBaseAmount(item.quantity * item.price, fx);
-      const iDisc = toBaseAmount(item.discount, fx);
+      const qty = Number(item.quantity);
+      const price = Number(item.price);
+      const disc = Number(item.discount);
+      const factor = Number(item.factor || 1);
+      const iGross = toBaseAmount(qty * price, fx);
+      const iDisc = toBaseAmount(disc, fx);
       const iTax = toBaseAmount(Number(item.taxAmount ?? 0), fx);
       const iTaxable = toBaseAmount(
         Number(item.taxableAmount ?? 0) > 0 || item.isTaxInclusive
           ? Number(item.taxableAmount)
-          : Math.max(0, item.quantity * item.price - item.discount),
+          : Math.max(0, qty * price - disc),
         fx
       );
       const iNet = roundMoney(iTaxable + iTax);
-      const baseQty = roundMoney(item.quantity * (item.factor || 1), 4);
+      const baseQty = roundMoney(qty * factor, 4);
       getAcc(byProduct, String(item.productStock.productId), item.productStock.product.name).add(1, baseQty, iGross, iDisc, 0, iTax, iNet, 0, 0);
     }
     for (const r of rets) {
@@ -1179,9 +1183,9 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
       const iGross = toBaseAmount(qty * price, fx);
       const iDisc = toBaseAmount(item.discount, fx);
       const iTax = toBaseAmount(Number(item.taxAmount ?? 0), fx);
-      const iTaxable = toBaseAmount(Number(item.taxableAmount ?? 0) > 0 || item.isTaxInclusive ? Number(item.taxableAmount) : Math.max(0, qty * price - item.discount), fx);
+      const iTaxable = toBaseAmount(Number(item.taxableAmount ?? 0) > 0 || item.isTaxInclusive ? Number(item.taxableAmount) : Math.max(0, qty * price - Number(item.discount)), fx);
       const iNet = roundMoney(iTaxable + iTax);
-      const factor = item.productUnit?.factor ?? 1;
+      const factor = Number(item.productUnit?.factor ?? 1);
       getAcc(byProduct, String(item.productId), item.product.name).add(1, roundMoney(qty * factor, 4), iGross, iDisc, 0, iTax, iNet, 0, 0);
     }
     for (const r of rets) {
@@ -1597,20 +1601,23 @@ export async function getInventoryReport(rawFilter: ReportFilterInput) {
     include: { product: true, warehouse: true, productUnits: true },
   });
 
-  const lowStockItems = stocks
-    .filter((st) => Number(st.quantity) <= Number(st.product.minStockLevel ?? 5))
-    .map((st) => ({
-      productId: st.productId,
-      productNo: st.product.no ?? st.productId,
-      productName: st.product.name,
-      warehouseId: st.warehouseId,
-      warehouseName: st.warehouse.name,
-      currentQty: Number(st.quantity),
-      minStockLevel: Number(st.product.minStockLevel ?? 5),
-      deficitQty: Math.max(0, roundMoney(Number(st.product.minStockLevel ?? 5) - Number(st.quantity), 4)),
-      avgCostBase: effectiveAvgCostForStock(st, st.productUnits),
-    }))
-    .sort((a, b) => b.deficitQty - a.deficitQty);
+  const lowStockItems = (
+    await Promise.all(
+      stocks
+        .filter((st) => Number(st.quantity) <= Number(st.product.minStockLevel ?? 5))
+        .map(async (st) => ({
+          productId: st.productId,
+          productNo: st.product.no ?? st.productId,
+          productName: st.product.name,
+          warehouseId: st.warehouseId,
+          warehouseName: st.warehouse.name,
+          currentQty: Number(st.quantity),
+          minStockLevel: Number(st.product.minStockLevel ?? 5),
+          deficitQty: Math.max(0, roundMoney(Number(st.product.minStockLevel ?? 5) - Number(st.quantity), 4)),
+          avgCostBase: await effectiveAvgCostForStock(st),
+        }))
+    )
+  ).sort((a, b) => b.deficitQty - a.deficitQty);
 
   const expiredBatches = expiryAlerts.expiredBatches.filter(
     (b: any) => (!allowedIds || allowedIds.has(b.warehouseId)) && (!filter.productId || b.productId === filter.productId)
@@ -1620,13 +1627,15 @@ export async function getInventoryReport(rawFilter: ReportFilterInput) {
   );
 
   const [movements, adjustments, countSessions, transfers] = await Promise.all([
-    getStockMovementsFiltered({
-      productId: filter.productId ?? undefined,
-      warehouseId: filter.warehouseId ?? undefined,
-      fromDate: filter.fromDate ?? undefined,
-      toDate: filter.toDate ?? undefined,
-      allowedBranchId: filter.branchId,
-    }),
+    getStockMovementsFiltered(
+      {
+        productId: filter.productId ?? undefined,
+        warehouseId: filter.warehouseId ?? undefined,
+        fromDate: filter.fromDate ?? undefined,
+        toDate: filter.toDate ?? undefined,
+      },
+      filter.branchId
+    ),
     getAdjustmentsDto(filter.branchId),
     getCountSessionsDto(filter.branchId),
     getTransfersDto(filter.branchId),
@@ -1789,7 +1798,7 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     if (inv.items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)) {
       const seen = new Set<string>();
       for (const it of inv.items) {
-        const lt = toBaseAmount(Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? Number(it.taxableAmount) : Math.max(0, it.quantity * it.price - it.discount), fx);
+        const lt = toBaseAmount(Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? Number(it.taxableAmount) : Math.max(0, Number(it.quantity) * Number(it.price) - Number(it.discount)), fx);
         const lTax = toBaseAmount(Number(it.taxAmount ?? 0), fx);
         const lRate = Number(it.taxRate ?? rate);
         const lCode = it.taxCode || tCode;
@@ -1874,7 +1883,7 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     if (inv.items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)) {
       const seen = new Set<string>();
       for (const it of inv.items) {
-        const lt = toBaseAmount(Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? Number(it.taxableAmount) : Math.max(0, Number(it.quantity) * Number(it.price) - it.discount), fx);
+        const lt = toBaseAmount(Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? Number(it.taxableAmount) : Math.max(0, Number(it.quantity) * Number(it.price) - Number(it.discount)), fx);
         const lTax = toBaseAmount(Number(it.taxAmount ?? 0), fx);
         const lRate = Number(it.taxRate ?? rate);
         const lCode = it.taxCode || tCode;
@@ -2062,14 +2071,14 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     salesReturnsTaxableAmount: salesRetTaxableTot,
     netSalesTaxableAmount,
     taxCollectedGross,
-    salesReturnTaxReduction,
+    salesReturnTaxReduction: salesRetTaxReduction,
     netOutputTax,
     purchaseTaxableAmount: purchTaxableTot,
     purchaseReturnsTaxableAmount: purchRetTaxableTot,
     expenseTaxableAmount: expenseTaxableTot,
     netInputTaxableAmount,
-    purchaseInputTaxGross,
-    purchaseReturnTaxReduction,
+    purchaseInputTaxGross: purchInputTaxGross,
+    purchaseReturnTaxReduction: purchRetTaxReduction,
     expenseInputTax,
     netRecoverableInputTax,
     netTaxPayable,
@@ -2417,7 +2426,7 @@ export async function getDashboardSummary(rawFilter: ReportFilterInput) {
   const sRets = sRetAll.filter((r) => matchesBranchDoc(filter.branchId, filter.warehouseId, r.branchId, r.warehouseId, whById));
   const pRets = pRetAll.filter((r) => matchesBranchDoc(filter.branchId, filter.warehouseId, r.branchId, r.warehouseId, whById));
 
-  const sumDoc = (arr: Array<{ netAmount: number; baseNetAmount: any; exchangeRate: any }>) =>
+  const sumDoc = (arr: Array<{ netAmount: number | Prisma.Decimal; baseNetAmount: any; exchangeRate: any }>) =>
     roundMoney(
       arr.reduce((s, r) => s + (Number(r.baseNetAmount ?? 0) > 0 ? Number(r.baseNetAmount) : toBaseAmount(r.netAmount, Number(r.exchangeRate ?? 1) || 1)), 0)
     );

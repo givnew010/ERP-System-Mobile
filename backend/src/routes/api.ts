@@ -1,12 +1,11 @@
-import { Router, Request, Response, NextFunction } from 'express';
-import { AccountType, Prisma, SystemAccountKey } from '@prisma/client';
+import { Router, Request, Response } from 'express';
+import { AccountType, Prisma } from '@prisma/client';
 import {
   prisma,
   DomainError,
   dec,
   findFinancialPeriodForDate,
   formatDateIso,
-  getSystemAccountId,
   nextSequence,
   postSalesInvoice,
   postPurchaseInvoice,
@@ -35,27 +34,48 @@ import {
   requireAuth,
   SectionPermissionDto,
 } from '../middleware/auth';
+import { asyncHandler } from '../middleware/errorHandler';
+import { idempotencyGuard } from '../middleware/idempotency';
+import {
+  apiRateLimiter,
+  loginRateLimiter,
+  passwordChangeRateLimiter,
+} from '../middleware/rateLimit';
 import {
   canAccessAllBranches,
   enforceBranchAccess,
-  isBranchAllowed,
   requireAnyView,
   requirePermission,
   resolveWarehouseBranchId,
 } from '../middleware/rbac';
+import {
+  mapAuditLogDto,
+  mapCurrencyDto,
+  mapCustomerDto,
+  mapProductDto,
+  mapPurchaseInvoiceDto,
+  mapSalesInvoiceDto,
+  mapSupplierDto,
+  num,
+} from '../mappers/dtoMappers';
 import {
   hashPassword,
   validateNewPassword,
   verifyPasswordWithMigration,
 } from '../utils/password';
 import {
+  applyListFilterAndPage,
   branchSchema,
   categorySchema,
+  changePasswordSchema,
   currencySchema,
   customerSchema,
   importCustomersSchema,
+  importProductsSchema,
+  importSuppliersSchema,
   loginSchema,
   parseBody,
+  parseListQuery,
   parsePositiveId,
   productSchema,
   purchaseInvoiceSchema,
@@ -64,33 +84,9 @@ import {
   unitSchema,
   userCreateSchema,
   userUpdateSchema,
-  warehouseSchema,
 } from '../validation/schemas';
 
 const router = Router();
-
-const asyncHandler =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<any>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    Promise.resolve(fn(req, res, next)).catch((err) => handleRouteError(res, err));
-
-function handleRouteError(res: Response, err: any) {
-  if (err instanceof DomainError) {
-    return res.status(err.statusCode).json({ error: err.message });
-  }
-  if (err && typeof err.code === 'string') {
-    if (err.code === 'P2002') {
-      return res.status(400).json({ error: 'توجد قيمة مكررة تتعارض مع سجل حالي' });
-    }
-    if (err.code === 'P2025') {
-      return res.status(404).json({ error: 'السجل المطلوب غير موجود' });
-    }
-    if (err.code === 'P2003') {
-      return res.status(400).json({ error: 'مرجع السجل المرتبط غير صالح' });
-    }
-  }
-  return res.status(500).json({ error: 'حدث خطأ داخلي أثناء معالجة الطلب' });
-}
 
 function buildPermissionCodesFromDto(permissions: SectionPermissionDto[]): string[] {
   const codes: string[] = [];
@@ -184,6 +180,7 @@ function formatSafeUserDto(user: {
 // ==================== Public Auth Routes ====================
 router.post(
   '/auth/login',
+  loginRateLimiter,
   asyncHandler(async (req, res) => {
     const body = parseBody(loginSchema, req, res);
     if (!body) return;
@@ -265,6 +262,8 @@ router.post(
 
 // ==================== Protected Auth Routes ====================
 router.use(requireAuth);
+router.use(apiRateLimiter);
+router.use(idempotencyGuard());
 router.use(phase3Routes);
 
 router.post(
@@ -287,6 +286,124 @@ router.post(
       username: auth.username,
     }).catch(() => {});
     res.json({ ok: true, message: 'تم تسجيل الخروج بنجاح' });
+  })
+);
+
+router.post(
+  '/auth/refresh',
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const user = await prisma.user.findUnique({
+      where: { id: auth.id },
+      include: {
+        userRoles: {
+          include: {
+            role: { include: { rolePermissions: { include: { permission: true } } } },
+          },
+        },
+        branch: true,
+      },
+    });
+    if (!user || !user.isActive || user.tokenVersion !== auth.tokenVersion) {
+      return res.status(401).json({ error: 'تعذر تجديد الجلسة؛ يرجى إعادة تسجيل الدخول' });
+    }
+
+    await prisma.revokedToken.upsert({
+      where: { jti: auth.jti },
+      update: {},
+      create: {
+        jti: auth.jti,
+        userId: auth.id,
+        expiresAt: new Date(auth.expEpochSec * 1000),
+      },
+    });
+
+    const safeUser = formatSafeUserDto(user);
+    const { token, expiresAt } = issueJwt({
+      id: user.id,
+      username: user.username,
+      role: safeUser.role,
+      branchId: user.branchId,
+      tokenVersion: user.tokenVersion,
+    });
+    res.json({ token, expiresAt, user: safeUser });
+  })
+);
+
+router.post(
+  '/auth/change-password',
+  passwordChangeRateLimiter,
+  asyncHandler(async (req, res) => {
+    const auth = req.auth!;
+    const body = parseBody(changePasswordSchema, req, res);
+    if (!body) return;
+
+    const user = await prisma.user.findUnique({
+      where: { id: auth.id },
+      include: {
+        userRoles: {
+          include: {
+            role: { include: { rolePermissions: { include: { permission: true } } } },
+          },
+        },
+        branch: true,
+      },
+    });
+    if (!user || !user.isActive) {
+      return res.status(401).json({ error: 'الحساب غير موجود أو موقوف' });
+    }
+
+    const verify = await verifyPasswordWithMigration(body.currentPassword, user.password);
+    if (!verify.valid) {
+      return res.status(400).json({ error: 'كلمة المرور الحالية غير صحيحة' });
+    }
+
+    const strengthErr = validateNewPassword(body.newPassword);
+    if (strengthErr) {
+      return res.status(400).json({ error: strengthErr });
+    }
+
+    const newHash = await hashPassword(body.newPassword);
+    const updatedUser = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        password: newHash,
+        tokenVersion: user.tokenVersion + 1,
+      },
+      include: {
+        userRoles: {
+          include: {
+            role: { include: { rolePermissions: { include: { permission: true } } } },
+          },
+        },
+        branch: true,
+      },
+    });
+
+    await prisma.revokedToken.upsert({
+      where: { jti: auth.jti },
+      update: {},
+      create: {
+        jti: auth.jti,
+        userId: auth.id,
+        expiresAt: new Date(auth.expEpochSec * 1000),
+      },
+    });
+
+    await recordAuditLog('User', 'PASSWORD_CHANGE', auth.id, null, {
+      targetUser: updatedUser.username,
+      selfService: true,
+    }).catch(() => {});
+
+    const safeUser = formatSafeUserDto(updatedUser);
+    const { token, expiresAt } = issueJwt({
+      id: updatedUser.id,
+      username: updatedUser.username,
+      role: safeUser.role,
+      branchId: updatedUser.branchId,
+      tokenVersion: updatedUser.tokenVersion,
+    });
+    res.json({ token, expiresAt, user: safeUser });
   })
 );
 
@@ -471,96 +588,21 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الفرع غير صالح' });
+    const [whCount, userCount, jeCount, salesCount, purchCount] = await Promise.all([
+      prisma.warehouse.count({ where: { branchId: id } }),
+      prisma.user.count({ where: { branchId: id } }),
+      prisma.journalEntry.count({ where: { branchId: id } }),
+      prisma.invoiceSales.count({ where: { branchId: id } }),
+      prisma.invoicePurchase.count({ where: { branchId: id } }),
+    ]);
+    if (whCount + userCount + jeCount + salesCount + purchCount > 0) {
+      return res
+        .status(400)
+        .json({ error: 'لا يمكن حذف فرع مرتبط بمستودعات أو مستخدمين أو حركات مالية' });
+    }
     await prisma.branch.delete({ where: { id } });
     await recordAuditLog('Branch', 'DELETE', req.auth!.id, { id }, null).catch(() => {});
-    res.json({ ok: true });
-  })
-);
-
-// ==================== Warehouses ====================
-router.get(
-  '/warehouses',
-  requireAnyView([
-    'settings_warehouses',
-    'sales_invoice',
-    'purchase_invoice',
-    'products',
-    'inventory_count',
-    'settings_general',
-  ]),
-  asyncHandler(async (req, res) => {
-    const auth = req.auth!;
-    const list = await prisma.warehouse.findMany({
-      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
-      include: { branch: true },
-      orderBy: { id: 'desc' },
-    });
-    res.json(list);
-  })
-);
-router.post(
-  '/warehouses',
-  requirePermission('settings_warehouses', 'add'),
-  asyncHandler(async (req, res) => {
-    const auth = req.auth!;
-    const body = parseBody(warehouseSchema, req, res);
-    if (!body) return;
-    const effectiveBranchId = canAccessAllBranches(auth)
-      ? body.branchId ?? auth.branchId ?? 1
-      : auth.branchId;
-    if (!(await enforceBranchAccess(req, res, effectiveBranchId))) return;
-    const no = await nextSequence('warehouse');
-    const created = await prisma.warehouse.create({
-      data: {
-        no,
-        name: body.name,
-        address: body.address ?? null,
-        phone: body.phone ?? null,
-        branchId: effectiveBranchId,
-      },
-    });
-    res.status(201).json(created);
-  })
-);
-router.put(
-  '/warehouses/:id',
-  requirePermission('settings_warehouses', 'edit'),
-  asyncHandler(async (req, res) => {
-    const id = parsePositiveId(req.params.id);
-    if (!id) return res.status(400).json({ error: 'معرف المستودع غير صالح' });
-    const existing = await prisma.warehouse.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ error: 'المستودع غير موجود' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
-
-    const body = parseBody(warehouseSchema, req, res);
-    if (!body) return;
-    const effectiveBranchId = canAccessAllBranches(req.auth!)
-      ? body.branchId ?? existing.branchId
-      : existing.branchId;
-
-    const updated = await prisma.warehouse.update({
-      where: { id },
-      data: {
-        name: body.name,
-        address: body.address ?? null,
-        phone: body.phone ?? null,
-        branchId: effectiveBranchId,
-      },
-    });
-    res.json(updated);
-  })
-);
-router.delete(
-  '/warehouses/:id',
-  requirePermission('settings_warehouses', 'delete'),
-  asyncHandler(async (req, res) => {
-    const id = parsePositiveId(req.params.id);
-    if (!id) return res.status(400).json({ error: 'معرف المستودع غير صالح' });
-    const existing = await prisma.warehouse.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ error: 'المستودع غير موجود' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
-    await prisma.warehouse.delete({ where: { id } });
-    res.json({ ok: true });
+    res.json({ ok: true, message: 'تم حذف الفرع بنجاح' });
   })
 );
 
@@ -692,7 +734,8 @@ router.get(
     'opening_balances',
   ]),
   asyncHandler(async (_req, res) => {
-    res.json(await prisma.currency.findMany({ orderBy: { id: 'desc' } }));
+    const list = await prisma.currency.findMany({ orderBy: { id: 'desc' } });
+    res.json(list.map(mapCurrencyDto));
   })
 );
 router.post(
@@ -702,19 +745,18 @@ router.post(
     const body = parseBody(currencySchema, req, res);
     if (!body) return;
     const no = await nextSequence('currency');
-    res.status(201).json(
-      await prisma.currency.create({
-        data: {
-          no,
-          code: body.code.toUpperCase(),
-          name: body.name,
-          symbol: body.symbol ?? null,
-          decimal: body.decimal,
-          exchangeRate: body.exchangeRate,
-          isDefault: body.isDefault,
-        },
-      })
-    );
+    const created = await prisma.currency.create({
+      data: {
+        no,
+        code: body.code.toUpperCase(),
+        name: body.name,
+        symbol: body.symbol ?? null,
+        decimal: body.decimal,
+        exchangeRate: body.exchangeRate,
+        isDefault: body.isDefault,
+      },
+    });
+    res.status(201).json(mapCurrencyDto(created));
   })
 );
 router.put(
@@ -725,19 +767,18 @@ router.put(
     if (!id) return res.status(400).json({ error: 'معرف العملة غير صالح' });
     const body = parseBody(currencySchema, req, res);
     if (!body) return;
-    res.json(
-      await prisma.currency.update({
-        where: { id },
-        data: {
-          code: body.code.toUpperCase(),
-          name: body.name,
-          symbol: body.symbol ?? null,
-          decimal: body.decimal,
-          exchangeRate: body.exchangeRate,
-          isDefault: body.isDefault,
-        },
-      })
-    );
+    const updated = await prisma.currency.update({
+      where: { id },
+      data: {
+        code: body.code.toUpperCase(),
+        name: body.name,
+        symbol: body.symbol ?? null,
+        decimal: body.decimal,
+        exchangeRate: body.exchangeRate,
+        isDefault: body.isDefault,
+      },
+    });
+    res.json(mapCurrencyDto(updated));
   })
 );
 router.delete(
@@ -746,8 +787,24 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف العملة غير صالح' });
+    const existing = await prisma.currency.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ error: 'العملة غير موجودة' });
+    if (existing.isDefault) {
+      return res.status(400).json({ error: 'لا يمكن حذف العملة الافتراضية للنظام' });
+    }
+    const [salesCount, purchCount, jeCount, recCount, payCount, expCount] = await Promise.all([
+      prisma.invoiceSales.count({ where: { currencyId: id } }),
+      prisma.invoicePurchase.count({ where: { currencyId: id } }),
+      prisma.journalEntry.count({ where: { currencyId: id } }),
+      prisma.receiptVoucher.count({ where: { currencyId: id } }),
+      prisma.paymentVoucher.count({ where: { currencyId: id } }),
+      prisma.expense.count({ where: { currencyId: id } }),
+    ]);
+    if (salesCount + purchCount + jeCount + recCount + payCount + expCount > 0) {
+      return res.status(400).json({ error: 'لا يمكن حذف عملة مستخدمة في فواتير أو قيود' });
+    }
     await prisma.currency.delete({ where: { id } });
-    res.json({ ok: true });
+    res.json({ ok: true, message: 'تم حذف العملة بنجاح' });
   })
 );
 
@@ -927,8 +984,71 @@ router.get(
     'opening_balances',
     'reports_aging',
   ]),
-  asyncHandler(async (_req, res) => {
-    res.json(await prisma.customer.findMany({ orderBy: { id: 'desc' } }));
+  asyncHandler(async (req, res) => {
+    const q = parseListQuery(req);
+    const list = await prisma.customer.findMany({ orderBy: { id: q.sortDir } });
+    const mapped = list.map(mapCustomerDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (c, s) =>
+          c.name.toLowerCase().includes(s) ||
+          (c.phone ?? '').toLowerCase().includes(s) ||
+          String(c.no).includes(s)
+      )
+    );
+  })
+);
+router.get(
+  '/customers/:id',
+  requireAnyView(['customers', 'sales_invoice', 'reports_customers', 'receipt_vouchers']),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف العميل غير صالح' });
+    const customer = await prisma.customer.findUnique({ where: { id } });
+    if (!customer) return res.status(404).json({ error: 'العميل غير موجود' });
+    res.json(mapCustomerDto(customer));
+  })
+);
+router.get(
+  '/customers/:id/statement',
+  requireAnyView(['customers', 'reports_customers', 'reports_financial', 'receipt_vouchers']),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف العميل غير صالح' });
+    const customer = await prisma.customer.findUnique({ where: { id } });
+    if (!customer) return res.status(404).json({ error: 'العميل غير موجود' });
+    const auth = req.auth!;
+    const lines = await prisma.journalLine.findMany({
+      where: {
+        customerId: id,
+        journalEntry: {
+          status: { in: ['posted', 'reversed'] },
+          ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
+        },
+      },
+      include: { account: true, journalEntry: true },
+      orderBy: { id: 'asc' },
+    });
+    res.json(
+      lines.map((l) => ({
+        id: l.id,
+        accountId: l.accountId,
+        accountCode: l.account.code,
+        accountName: l.account.name,
+        debit: roundMoney(num(l.debit, 0)),
+        credit: roundMoney(num(l.credit, 0)),
+        currencyId: l.currencyId,
+        exchangeRate: num(l.exchangeRate, 1),
+        foreignDebit: roundMoney(num(l.foreignDebit, 0)),
+        foreignCredit: roundMoney(num(l.foreignCredit, 0)),
+        customerId: l.customerId,
+        supplierId: l.supplierId,
+        invoiceNo: l.invoiceNo,
+        note: l.note ?? l.journalEntry.description,
+      }))
+    );
   })
 );
 router.post(
@@ -957,7 +1077,7 @@ router.post(
       },
     });
     await recordAuditLog('Customer', 'CREATE', req.auth!.id, null, created).catch(() => {});
-    res.status(201).json(created);
+    res.status(201).json(mapCustomerDto(created));
   })
 );
 router.post(
@@ -974,8 +1094,13 @@ router.post(
           data: {
             no,
             name: row.name,
+            email: row.email ?? null,
             phone: row.phone ?? null,
             address: row.address ?? null,
+            taxNumber: row.taxNumber ?? null,
+            commercialReg: row.commercialReg ?? null,
+            customerType: row.customerType ?? null,
+            isActive: row.isActive,
             openingBalance: row.openingBalance,
             currentBalance: row.openingBalance,
             balanceType: row.balanceType,
@@ -988,7 +1113,10 @@ router.post(
     await recordAuditLog('Customer', 'IMPORT', req.auth!.id, null, {
       importedCount: created.length,
     }).catch(() => {});
-    res.status(201).json({ importedCount: created.length, items: created });
+    res.status(201).json({
+      importedCount: created.length,
+      message: `تم استيراد ${created.length} عميل بنجاح`,
+    });
   })
 );
 router.put(
@@ -999,24 +1127,54 @@ router.put(
     if (!id) return res.status(400).json({ error: 'معرف العميل غير صالح' });
     const body = parseBody(customerSchema, req, res);
     if (!body) return;
-    const updated = await prisma.customer.update({
-      where: { id },
-      data: {
-        name: body.name,
-        email: body.email ?? null,
-        phone: body.phone ?? null,
-        address: body.address ?? null,
-        taxNumber: body.taxNumber ?? null,
-        commercialReg: body.commercialReg ?? null,
-        customerType: body.customerType ?? null,
-        isActive: body.isActive,
-        openingBalance: body.openingBalance,
-        balanceType: body.balanceType,
-        isTaxExempt: body.isTaxExempt,
-        taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
-      },
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.customer.findUnique({ where: { id } });
+      if (!existing) throw new DomainError(404, 'العميل غير موجود');
+
+      const oldOpening = num(existing.openingBalance, 0);
+      const openingChanged =
+        Math.abs(oldOpening - body.openingBalance) > 0.005 ||
+        existing.balanceType !== body.balanceType;
+
+      let nextCurrentBalance = num(existing.currentBalance, 0);
+      if (openingChanged) {
+        const [postedSales, postedReturns, postedReceipts, postedOpening] = await Promise.all([
+          tx.invoiceSales.count({ where: { customerId: id, status: 'posted' } }),
+          tx.salesReturn.count({ where: { customerId: id, status: 'posted' } }),
+          tx.receiptVoucher.count({ where: { customerId: id, status: 'posted' } }),
+          tx.openingBalanceLine.count({ where: { customerId: id, batch: { status: 'posted' } } }),
+        ]);
+        if (postedSales + postedReturns + postedReceipts + postedOpening > 0) {
+          throw new DomainError(
+            400,
+            'لا يمكن تعديل الرصيد الافتتاحي لعميل لديه عمليات أو أرصدة مرحلة'
+          );
+        }
+        nextCurrentBalance = roundMoney(nextCurrentBalance + (body.openingBalance - oldOpening));
+      }
+
+      return tx.customer.update({
+        where: { id },
+        data: {
+          name: body.name,
+          email: body.email ?? null,
+          phone: body.phone ?? null,
+          address: body.address ?? null,
+          taxNumber: body.taxNumber ?? null,
+          commercialReg: body.commercialReg ?? null,
+          customerType: body.customerType ?? null,
+          isActive: body.isActive,
+          openingBalance: body.openingBalance,
+          balanceType: body.balanceType,
+          currentBalance: nextCurrentBalance,
+          isTaxExempt: body.isTaxExempt,
+          taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
+        },
+      });
     });
-    res.json(updated);
+
+    res.json(mapCustomerDto(updated));
   })
 );
 router.delete(
@@ -1025,10 +1183,16 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف العميل غير صالح' });
-    const invCount = await prisma.invoiceSales.count({ where: { customerId: id } });
-    if (invCount > 0) return res.status(400).json({ error: 'لا يمكن حذف عميل مرتبط بفواتير مبيعات' });
+    const [invCount, retCount, voucherCount] = await Promise.all([
+      prisma.invoiceSales.count({ where: { customerId: id } }),
+      prisma.salesReturn.count({ where: { customerId: id } }),
+      prisma.receiptVoucher.count({ where: { customerId: id } }),
+    ]);
+    if (invCount + retCount + voucherCount > 0) {
+      return res.status(400).json({ error: 'لا يمكن حذف عميل مرتبط بفواتير أو سندات' });
+    }
     await prisma.customer.delete({ where: { id } });
-    res.json({ ok: true });
+    res.json({ ok: true, message: 'تم حذف العميل بنجاح' });
   })
 );
 
@@ -1044,8 +1208,71 @@ router.get(
     'opening_balances',
     'reports_aging',
   ]),
-  asyncHandler(async (_req, res) => {
-    res.json(await prisma.supplier.findMany({ orderBy: { id: 'desc' } }));
+  asyncHandler(async (req, res) => {
+    const q = parseListQuery(req);
+    const list = await prisma.supplier.findMany({ orderBy: { id: q.sortDir } });
+    const mapped = list.map(mapSupplierDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (sup, s) =>
+          sup.name.toLowerCase().includes(s) ||
+          (sup.phone ?? '').toLowerCase().includes(s) ||
+          String(sup.no).includes(s)
+      )
+    );
+  })
+);
+router.get(
+  '/suppliers/:id',
+  requireAnyView(['suppliers', 'purchase_invoice', 'reports_suppliers', 'payment_vouchers']),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المورد غير صالح' });
+    const supplier = await prisma.supplier.findUnique({ where: { id } });
+    if (!supplier) return res.status(404).json({ error: 'المورد غير موجود' });
+    res.json(mapSupplierDto(supplier));
+  })
+);
+router.get(
+  '/suppliers/:id/statement',
+  requireAnyView(['suppliers', 'reports_suppliers', 'reports_financial', 'payment_vouchers']),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المورد غير صالح' });
+    const supplier = await prisma.supplier.findUnique({ where: { id } });
+    if (!supplier) return res.status(404).json({ error: 'المورد غير موجود' });
+    const auth = req.auth!;
+    const lines = await prisma.journalLine.findMany({
+      where: {
+        supplierId: id,
+        journalEntry: {
+          status: { in: ['posted', 'reversed'] },
+          ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
+        },
+      },
+      include: { account: true, journalEntry: true },
+      orderBy: { id: 'asc' },
+    });
+    res.json(
+      lines.map((l) => ({
+        id: l.id,
+        accountId: l.accountId,
+        accountCode: l.account.code,
+        accountName: l.account.name,
+        debit: roundMoney(num(l.debit, 0)),
+        credit: roundMoney(num(l.credit, 0)),
+        currencyId: l.currencyId,
+        exchangeRate: num(l.exchangeRate, 1),
+        foreignDebit: roundMoney(num(l.foreignDebit, 0)),
+        foreignCredit: roundMoney(num(l.foreignCredit, 0)),
+        customerId: l.customerId,
+        supplierId: l.supplierId,
+        invoiceNo: l.invoiceNo,
+        note: l.note ?? l.journalEntry.description,
+      }))
+    );
   })
 );
 router.post(
@@ -1072,7 +1299,45 @@ router.post(
         taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
       },
     });
-    res.status(201).json(created);
+    res.status(201).json(mapSupplierDto(created));
+  })
+);
+router.post(
+  '/suppliers/import',
+  requirePermission('suppliers', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(importSuppliersSchema, req, res);
+    if (!body) return;
+    const created = [];
+    for (const row of body.rows) {
+      const no = await nextSequence('supplier');
+      created.push(
+        await prisma.supplier.create({
+          data: {
+            no,
+            name: row.name,
+            email: row.email ?? null,
+            phone: row.phone ?? null,
+            address: row.address ?? null,
+            commercialReg: row.commercialReg ?? null,
+            supplierType: row.supplierType ?? null,
+            isActive: row.isActive,
+            openingBalance: row.openingBalance,
+            currentBalance: row.openingBalance,
+            balanceType: row.balanceType,
+            isTaxExempt: row.isTaxExempt,
+            taxExemptionReason: row.isTaxExempt ? (row.taxExemptionReason ?? null) : null,
+          },
+        })
+      );
+    }
+    await recordAuditLog('Supplier', 'IMPORT', req.auth!.id, null, {
+      importedCount: created.length,
+    }).catch(() => {});
+    res.status(201).json({
+      importedCount: created.length,
+      message: `تم استيراد ${created.length} مورد بنجاح`,
+    });
   })
 );
 router.put(
@@ -1083,23 +1348,53 @@ router.put(
     if (!id) return res.status(400).json({ error: 'معرف المورد غير صالح' });
     const body = parseBody(supplierSchema, req, res);
     if (!body) return;
-    const updated = await prisma.supplier.update({
-      where: { id },
-      data: {
-        name: body.name,
-        email: body.email ?? null,
-        phone: body.phone ?? null,
-        address: body.address ?? null,
-        commercialReg: body.commercialReg ?? null,
-        supplierType: body.supplierType ?? null,
-        isActive: body.isActive,
-        openingBalance: body.openingBalance,
-        balanceType: body.balanceType,
-        isTaxExempt: body.isTaxExempt,
-        taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
-      },
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.supplier.findUnique({ where: { id } });
+      if (!existing) throw new DomainError(404, 'المورد غير موجود');
+
+      const oldOpening = num(existing.openingBalance, 0);
+      const openingChanged =
+        Math.abs(oldOpening - body.openingBalance) > 0.005 ||
+        existing.balanceType !== body.balanceType;
+
+      let nextCurrentBalance = num(existing.currentBalance, 0);
+      if (openingChanged) {
+        const [postedPurchases, postedReturns, postedPayments, postedOpening] = await Promise.all([
+          tx.invoicePurchase.count({ where: { supplierId: id, status: 'posted' } }),
+          tx.purchaseReturn.count({ where: { supplierId: id, status: 'posted' } }),
+          tx.paymentVoucher.count({ where: { supplierId: id, status: 'posted' } }),
+          tx.openingBalanceLine.count({ where: { supplierId: id, batch: { status: 'posted' } } }),
+        ]);
+        if (postedPurchases + postedReturns + postedPayments + postedOpening > 0) {
+          throw new DomainError(
+            400,
+            'لا يمكن تعديل الرصيد الافتتاحي لمورد لديه عمليات أو أرصدة مرحلة'
+          );
+        }
+        nextCurrentBalance = roundMoney(nextCurrentBalance + (body.openingBalance - oldOpening));
+      }
+
+      return tx.supplier.update({
+        where: { id },
+        data: {
+          name: body.name,
+          email: body.email ?? null,
+          phone: body.phone ?? null,
+          address: body.address ?? null,
+          commercialReg: body.commercialReg ?? null,
+          supplierType: body.supplierType ?? null,
+          isActive: body.isActive,
+          openingBalance: body.openingBalance,
+          balanceType: body.balanceType,
+          currentBalance: nextCurrentBalance,
+          isTaxExempt: body.isTaxExempt,
+          taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
+        },
+      });
     });
-    res.json(updated);
+
+    res.json(mapSupplierDto(updated));
   })
 );
 router.delete(
@@ -1108,10 +1403,16 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف المورد غير صالح' });
-    const invCount = await prisma.invoicePurchase.count({ where: { supplierId: id } });
-    if (invCount > 0) return res.status(400).json({ error: 'لا يمكن حذف مورد مرتبط بفواتير مشتريات' });
+    const [invCount, retCount, voucherCount] = await Promise.all([
+      prisma.invoicePurchase.count({ where: { supplierId: id } }),
+      prisma.purchaseReturn.count({ where: { supplierId: id } }),
+      prisma.paymentVoucher.count({ where: { supplierId: id } }),
+    ]);
+    if (invCount + retCount + voucherCount > 0) {
+      return res.status(400).json({ error: 'لا يمكن حذف مورد مرتبط بفواتير أو سندات' });
+    }
     await prisma.supplier.delete({ where: { id } });
-    res.json({ ok: true });
+    res.json({ ok: true, message: 'تم حذف المورد بنجاح' });
   })
 );
 
@@ -1129,6 +1430,7 @@ router.get(
   ]),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
     const products = await prisma.product.findMany({
       include: {
         category: true,
@@ -1139,10 +1441,46 @@ router.get(
             productUnits: { include: { unit: true } },
           },
         },
+        batches: true,
       },
-      orderBy: { id: 'desc' },
+      orderBy: { id: q.sortDir },
     });
-    res.json(products);
+    const mapped = products.map(mapProductDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (p, s) =>
+          p.name.toLowerCase().includes(s) ||
+          (p.barcode ?? '').toLowerCase().includes(s) ||
+          String(p.no).includes(s)
+      )
+    );
+  })
+);
+router.get(
+  '/products/:id',
+  requireAnyView(['products', 'sales_invoice', 'purchase_invoice', 'inventory_count', 'reports_products']),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف المنتج غير صالح' });
+    const auth = req.auth!;
+    const product = await prisma.product.findUnique({
+      where: { id },
+      include: {
+        category: true,
+        productStock: {
+          where: canAccessAllBranches(auth) ? {} : { warehouse: { branchId: auth.branchId } },
+          include: {
+            warehouse: true,
+            productUnits: { include: { unit: true } },
+          },
+        },
+        batches: true,
+      },
+    });
+    if (!product) return res.status(404).json({ error: 'الصنف غير موجود' });
+    res.json(mapProductDto(product));
   })
 );
 router.post(
@@ -1156,47 +1494,125 @@ router.post(
 
     const cleanBarcode = await assertUniqueBarcode(body.barcode, null);
     const no = await nextSequence('product');
-    const product = await prisma.product.create({
-      data: {
-        no,
-        name: body.name,
-        barcode: cleanBarcode,
-        categoryId: body.categoryId,
-        isStopped: body.isStopped,
-        notes: body.notes ?? null,
-        unitPrecision: body.unitPrecision,
-        trackBatch: body.trackBatch,
-        trackExpiry: body.trackExpiry,
-        allowNegativeStock: body.allowNegativeStock ?? null,
-        minStockLevel: body.minStockLevel,
-        taxConfigId: body.taxConfigId ?? null,
-        isTaxExempt: body.isTaxExempt,
-      },
-    });
-    const baseUnit = body.units.find((u) => u.isBaseUnit) ?? body.units[0];
-    const initQty = body.currentQuantity ?? body.initialQuantity ?? 0;
-    const stock = await prisma.productStock.create({
-      data: {
-        productId: product.id,
-        warehouseId: body.warehouseId,
-        quantity: initQty,
-        avgCostBase: baseUnit?.costPrice ?? baseUnit?.purchasePrice ?? 0,
-      },
-    });
-    for (const u of body.units) {
-      await prisma.productUnit.create({
+    const createdId = await prisma.$transaction(async (tx) => {
+      const product = await tx.product.create({
         data: {
-          productStockId: stock.id,
-          unitId: u.unitId,
-          isBaseUnit: u.isBaseUnit,
-          factor: u.factor,
-          salePrice: u.salePrice,
-          purchasePrice: u.purchasePrice,
-          costPrice: u.costPrice,
+          no,
+          name: body.name,
+          barcode: cleanBarcode,
+          categoryId: body.categoryId,
+          isStopped: body.isStopped,
+          notes: body.notes ?? null,
+          unitPrecision: body.unitPrecision,
+          trackBatch: body.trackBatch,
+          trackExpiry: body.trackExpiry,
+          allowNegativeStock: body.allowNegativeStock ?? null,
+          minStockLevel: body.minStockLevel,
+          taxConfigId: body.taxConfigId ?? null,
+          isTaxExempt: body.isTaxExempt,
         },
       });
+      const baseUnit = body.units.find((u) => u.isBaseUnit) ?? body.units[0];
+      const initQty = body.currentQuantity ?? body.initialQuantity ?? 0;
+      const stock = await tx.productStock.create({
+        data: {
+          productId: product.id,
+          warehouseId: body.warehouseId,
+          quantity: initQty,
+          avgCostBase: baseUnit?.costPrice ?? baseUnit?.purchasePrice ?? 0,
+        },
+      });
+      for (const u of body.units) {
+        await tx.productUnit.create({
+          data: {
+            productStockId: stock.id,
+            unitId: u.unitId,
+            isBaseUnit: u.isBaseUnit,
+            factor: u.factor,
+            salePrice: u.salePrice,
+            purchasePrice: u.purchasePrice,
+            costPrice: u.costPrice,
+          },
+        });
+      }
+      return product.id;
+    });
+    const full = await prisma.product.findUniqueOrThrow({
+      where: { id: createdId },
+      include: {
+        category: true,
+        productStock: {
+          include: { warehouse: true, productUnits: { include: { unit: true } } },
+        },
+        batches: true,
+      },
+    });
+    res.status(201).json(mapProductDto(full));
+  })
+);
+router.post(
+  '/products/import',
+  requirePermission('products', 'add'),
+  asyncHandler(async (req, res) => {
+    const body = parseBody(importProductsSchema, req, res);
+    if (!body) return;
+    let count = 0;
+    for (const row of body.rows) {
+      const whBranchId = await resolveWarehouseBranchId(row.warehouseId);
+      if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+      const cleanBarcode = await assertUniqueBarcode(row.barcode, null);
+      const no = await nextSequence('product');
+      await prisma.$transaction(async (tx) => {
+        const product = await tx.product.create({
+          data: {
+            no,
+            name: row.name,
+            barcode: cleanBarcode,
+            categoryId: row.categoryId,
+            isStopped: row.isStopped,
+            notes: row.notes ?? null,
+            unitPrecision: row.unitPrecision,
+            trackBatch: row.trackBatch,
+            trackExpiry: row.trackExpiry,
+            allowNegativeStock: row.allowNegativeStock ?? null,
+            minStockLevel: row.minStockLevel,
+            taxConfigId: row.taxConfigId ?? null,
+            isTaxExempt: row.isTaxExempt,
+          },
+        });
+        const baseUnit = row.units.find((u) => u.isBaseUnit) ?? row.units[0];
+        const initQty = row.currentQuantity ?? row.initialQuantity ?? 0;
+        const stock = await tx.productStock.create({
+          data: {
+            productId: product.id,
+            warehouseId: row.warehouseId,
+            quantity: initQty,
+            avgCostBase: baseUnit?.costPrice ?? baseUnit?.purchasePrice ?? 0,
+          },
+        });
+        for (const u of row.units) {
+          await tx.productUnit.create({
+            data: {
+              productStockId: stock.id,
+              unitId: u.unitId,
+              isBaseUnit: u.isBaseUnit,
+              factor: u.factor,
+              salePrice: u.salePrice,
+              purchasePrice: u.purchasePrice,
+              costPrice: u.costPrice,
+            },
+          });
+        }
+      });
+      count += 1;
     }
-    res.status(201).json(product);
+    await recordAuditLog('Product', 'IMPORT', req.auth!.id, null, { importedCount: count }).catch(
+      () => {}
+    );
+    res.status(201).json({
+      importedCount: count,
+      message: `تم استيراد ${count} صنف بنجاح`,
+    });
   })
 );
 router.delete(
@@ -1216,7 +1632,7 @@ router.delete(
     if (movCount > 0) return res.status(400).json({ error: 'لا يمكن حذف منتج له حركات مخزنية' });
     await prisma.productStock.deleteMany({ where: { productId: id } });
     await prisma.product.delete({ where: { id } });
-    res.json({ ok: true });
+    res.json({ ok: true, message: 'تم حذف الصنف بنجاح' });
   })
 );
 
@@ -1226,16 +1642,57 @@ router.get(
   requireAnyView(['sales_invoice', 'sales_return', 'reports_sales']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
     const list = await prisma.invoiceSales.findMany({
-      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
+      where: {
+        ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
+        ...(q.status ? { status: q.status } : {}),
+        ...(q.from || q.to
+          ? {
+              date: {
+                ...(q.from ? { gte: toUtcDateOnly(q.from) } : {}),
+                ...(q.to ? { lte: toUtcDateOnly(q.to) } : {}),
+              },
+            }
+          : {}),
+      },
       include: {
         customer: true,
         currency: true,
         items: { include: { productStock: { include: { product: true } } } },
       },
-      orderBy: { id: 'desc' },
+      orderBy: { id: q.sortDir },
     });
-    res.json(list);
+    const mapped = list.map(mapSalesInvoiceDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (inv, s) =>
+          String(inv.no).includes(s) ||
+          inv.customerName.toLowerCase().includes(s) ||
+          (inv.note ?? '').toLowerCase().includes(s)
+      )
+    );
+  })
+);
+router.get(
+  '/sales-invoices/:id',
+  requireAnyView(['sales_invoice', 'sales_return', 'reports_sales']),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const inv = await prisma.invoiceSales.findUnique({
+      where: { id },
+      include: {
+        customer: true,
+        currency: true,
+        items: { include: { productStock: { include: { product: true } } } },
+      },
+    });
+    if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    res.json(mapSalesInvoiceDto(inv));
   })
 );
 router.post(
@@ -1361,9 +1818,13 @@ router.post(
           create: salesItemsData,
         },
       },
-      include: { items: true, customer: true, currency: true },
+      include: {
+        items: { include: { productStock: { include: { product: true } } } },
+        customer: true,
+        currency: true,
+      },
     });
-    res.status(201).json(created);
+    res.status(201).json(mapSalesInvoiceDto(created));
   })
 );
 router.put(
@@ -1486,9 +1947,13 @@ router.put(
           create: updatedSalesItems,
         },
       },
-      include: { items: true, customer: true, currency: true },
+      include: {
+        items: { include: { productStock: { include: { product: true } } } },
+        customer: true,
+        currency: true,
+      },
     });
-    res.json(updated);
+    res.json(mapSalesInvoiceDto(updated));
   })
 );
 router.post(
@@ -1501,7 +1966,16 @@ router.post(
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
     if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
 
-    res.json(await postSalesInvoice(id, req.auth!.id, req.auth!.username));
+    await postSalesInvoice(id, req.auth!.id, req.auth!.username);
+    const full = await prisma.invoiceSales.findUniqueOrThrow({
+      where: { id },
+      include: {
+        customer: true,
+        currency: true,
+        items: { include: { productStock: { include: { product: true } } } },
+      },
+    });
+    res.json(mapSalesInvoiceDto(full));
   })
 );
 router.delete(
@@ -1515,7 +1989,7 @@ router.delete(
     if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
     if (inv.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف فاتورة مرحلة' });
     await prisma.invoiceSales.delete({ where: { id: inv.id } });
-    res.json({ ok: true });
+    res.json({ ok: true, message: 'تم حذف مسودة فاتورة المبيعات' });
   })
 );
 
@@ -1525,12 +1999,57 @@ router.get(
   requireAnyView(['purchase_invoice', 'purchase_return']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
     const list = await prisma.invoicePurchase.findMany({
-      where: canAccessAllBranches(auth) ? {} : { branchId: auth.branchId },
-      include: { supplier: true, currency: true, items: { include: { product: true } } },
-      orderBy: { id: 'desc' },
+      where: {
+        ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
+        ...(q.status ? { status: q.status } : {}),
+        ...(q.from || q.to
+          ? {
+              date: {
+                ...(q.from ? { gte: toUtcDateOnly(q.from) } : {}),
+                ...(q.to ? { lte: toUtcDateOnly(q.to) } : {}),
+              },
+            }
+          : {}),
+      },
+      include: {
+        supplier: true,
+        currency: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+      },
+      orderBy: { id: q.sortDir },
     });
-    res.json(list);
+    const mapped = list.map(mapPurchaseInvoiceDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (inv, s) =>
+          String(inv.invoiceNo).includes(s) ||
+          inv.supplierName.toLowerCase().includes(s) ||
+          (inv.note ?? '').toLowerCase().includes(s)
+      )
+    );
+  })
+);
+router.get(
+  '/purchase-invoices/:id',
+  requireAnyView(['purchase_invoice', 'purchase_return']),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const inv = await prisma.invoicePurchase.findUnique({
+      where: { id },
+      include: {
+        supplier: true,
+        currency: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+      },
+    });
+    if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    res.json(mapPurchaseInvoiceDto(inv));
   })
 );
 router.post(
@@ -1644,9 +2163,13 @@ router.post(
           }),
         },
       },
-      include: { items: true, supplier: true, currency: true },
+      include: {
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+        supplier: true,
+        currency: true,
+      },
     });
-    res.status(201).json(created);
+    res.status(201).json(mapPurchaseInvoiceDto(created));
   })
 );
 router.put(
@@ -1757,9 +2280,13 @@ router.put(
           }),
         },
       },
-      include: { items: true, supplier: true, currency: true },
+      include: {
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+        supplier: true,
+        currency: true,
+      },
     });
-    res.json(updated);
+    res.json(mapPurchaseInvoiceDto(updated));
   })
 );
 router.post(
@@ -1772,7 +2299,30 @@ router.post(
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
     if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
 
-    res.json(await postPurchaseInvoice(id, req.auth!.id, req.auth!.username));
+    await postPurchaseInvoice(id, req.auth!.id, req.auth!.username);
+    const full = await prisma.invoicePurchase.findUniqueOrThrow({
+      where: { id },
+      include: {
+        supplier: true,
+        currency: true,
+        items: { include: { product: true, productUnit: { include: { unit: true } } } },
+      },
+    });
+    res.json(mapPurchaseInvoiceDto(full));
+  })
+);
+router.delete(
+  '/purchase-invoices/:id',
+  requirePermission('purchase_invoice', 'delete'),
+  asyncHandler(async (req, res) => {
+    const id = parsePositiveId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
+    const inv = await prisma.invoicePurchase.findUnique({ where: { id } });
+    if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
+    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    if (inv.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف فاتورة مشتريات مرحلة' });
+    await prisma.invoicePurchase.delete({ where: { id: inv.id } });
+    res.json({ ok: true, message: 'تم حذف مسودة فاتورة المشتريات' });
   })
 );
 
@@ -1827,8 +2377,25 @@ router.get(
 router.get(
   '/audit-logs',
   requireAnyView(['settings_users', 'settings_general']),
-  asyncHandler(async (_req, res) => {
-    res.json(await prisma.auditLog.findMany({ orderBy: { id: 'desc' }, take: 100 }));
+  asyncHandler(async (req, res) => {
+    const q = parseListQuery(req);
+    const logs = await prisma.auditLog.findMany({
+      include: { user: { select: { username: true, name: true } } },
+      orderBy: { id: q.sortDir },
+      take: q.paginated ? 500 : 100,
+    });
+    const mapped = logs.map(mapAuditLogDto);
+    res.json(
+      applyListFilterAndPage(
+        mapped,
+        q,
+        (a, s) =>
+          a.tableName.toLowerCase().includes(s) ||
+          a.action.toLowerCase().includes(s) ||
+          a.userName.toLowerCase().includes(s) ||
+          a.summary.toLowerCase().includes(s)
+      )
+    );
   })
 );
 

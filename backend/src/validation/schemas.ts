@@ -1,21 +1,87 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
 
-export function parsePositiveId(raw: string): number | null {
-  const n = Number(raw);
+export function parsePositiveId(raw: unknown): number | null {
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof val !== 'string' && typeof val !== 'number') return null;
+  const trimmed = String(val).trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
   if (!Number.isInteger(n) || n <= 0) return null;
   return n;
 }
 
-export function parseBody<T>(
-  schema: z.ZodType<T>,
+export interface ListQueryOptions {
+  paginated: boolean;
+  page: number;
+  pageSize: number;
+  search: string | null;
+  status: string | null;
+  from: string | null;
+  to: string | null;
+  sortDir: 'asc' | 'desc';
+}
+
+export function parseListQuery(req: Request): ListQueryOptions {
+  const q = req.query;
+  const paginated = String(q.paginated ?? '').toLowerCase() === 'true';
+  const rawPage = Number(q.page);
+  const rawSize = Number(q.pageSize);
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const pageSize = Number.isInteger(rawSize) && rawSize > 0 ? Math.min(rawSize, 500) : 50;
+  const search = typeof q.search === 'string' && q.search.trim() ? q.search.trim() : null;
+  const status = typeof q.status === 'string' && q.status.trim() ? q.status.trim() : null;
+  const from =
+    typeof q.from === 'string' && q.from.trim()
+      ? q.from.trim()
+      : typeof q.fromDate === 'string' && q.fromDate.trim()
+        ? q.fromDate.trim()
+        : null;
+  const to =
+    typeof q.to === 'string' && q.to.trim()
+      ? q.to.trim()
+      : typeof q.toDate === 'string' && q.toDate.trim()
+        ? q.toDate.trim()
+        : null;
+  const sortDir = String(q.sortDir ?? 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
+  return { paginated, page, pageSize, search, status, from, to, sortDir };
+}
+
+export function applyListFilterAndPage<T>(
+  items: T[],
+  opts: ListQueryOptions,
+  matcher?: (item: T, searchLower: string) => boolean
+) {
+  let filtered = items;
+  if (opts.search && matcher) {
+    const s = opts.search.toLowerCase();
+    filtered = filtered.filter((it) => matcher(it, s));
+  }
+  if (!opts.paginated) {
+    return filtered;
+  }
+  const totalCount = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalCount / opts.pageSize));
+  const offset = (opts.page - 1) * opts.pageSize;
+  return {
+    items: filtered.slice(offset, offset + opts.pageSize),
+    page: opts.page,
+    pageSize: opts.pageSize,
+    totalCount,
+    totalPages,
+  };
+}
+
+export function parseBody<S extends z.ZodTypeAny>(
+  schema: S,
   req: Request,
   res: Response
-): T | null {
+): z.output<S> | null {
   const result = schema.safeParse(req.body);
   if (!result.success) {
     res.status(400).json({
       error: 'بيانات الطلب غير صالحة أو حقول مطلوبة مفقودة',
+      code: 'VALIDATION_ERROR',
     });
     return null;
   }
@@ -27,6 +93,11 @@ const optText = (max = 255) => z.string().trim().max(max).optional().nullable();
 export const loginSchema = z.object({
   username: z.string().trim().min(1).max(100),
   password: z.string().min(1).max(128),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(6).max(128),
 });
 
 export const branchSchema = z.object({
@@ -131,6 +202,10 @@ export const supplierSchema = z.object({
   taxExemptionReason: optText(255),
 });
 
+export const importSuppliersSchema = z.object({
+  rows: z.array(supplierSchema).min(1).max(1000),
+});
+
 export const productUnitInputSchema = z.object({
   unitId: z.number().int().positive(),
   isBaseUnit: z.boolean().default(false),
@@ -157,6 +232,10 @@ export const productSchema = z.object({
   taxConfigId: z.number().int().positive().optional().nullable(),
   isTaxExempt: z.boolean().optional().default(false),
   units: z.array(productUnitInputSchema).max(20).optional().default([]),
+});
+
+export const importProductsSchema = z.object({
+  rows: z.array(productSchema).min(1).max(1000),
 });
 
 export const salesInvoiceItemSchema = z.object({

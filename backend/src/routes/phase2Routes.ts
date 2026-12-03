@@ -1,5 +1,6 @@
-import { Router, Request, Response, NextFunction } from 'express';
-import { prisma, DomainError } from '../services/accountingService';
+import { Router, Request, Response } from 'express';
+import { prisma } from '../services/accountingService';
+import { asyncHandler } from '../middleware/errorHandler';
 import {
   canAccessAllBranches,
   enforceBranchAccess,
@@ -8,11 +9,13 @@ import {
 } from '../middleware/rbac';
 import {
   accountSaveSchema,
+  applyListFilterAndPage,
   expenseSchema,
   fiscalYearCreateSchema,
   manualJournalEntrySchema,
   openingBalanceBatchSchema,
   parseBody,
+  parseListQuery,
   parsePositiveId,
   paymentVoucherSchema,
   receiptVoucherSchema,
@@ -63,29 +66,6 @@ import {
 } from '../services/voucherExpenseService';
 
 const phase2Routes = Router();
-
-function handleError(res: Response, err: any) {
-  if (err instanceof DomainError) {
-    return res.status(err.statusCode).json({ error: err.message });
-  }
-  if (err && typeof err.code === 'string') {
-    if (err.code === 'P2002') {
-      return res.status(400).json({ error: 'توجد قيمة مكررة تتعارض مع سجل حالي' });
-    }
-    if (err.code === 'P2025') {
-      return res.status(404).json({ error: 'السجل المطلوب غير موجود' });
-    }
-    if (err.code === 'P2003') {
-      return res.status(400).json({ error: 'مرجع السجل المرتبط غير صالح' });
-    }
-  }
-  return res.status(500).json({ error: 'حدث خطأ داخلي أثناء معالجة الطلب' });
-}
-
-const asyncHandler =
-  (fn: (req: Request, res: Response, next: NextFunction) => Promise<any>) =>
-  (req: Request, res: Response, next: NextFunction) =>
-    Promise.resolve(fn(req, res, next)).catch((err) => handleError(res, err));
 
 function parseOptionalReversalBody(req: Request, res: Response) {
   if (!req.body || Object.keys(req.body).length === 0) {
@@ -164,8 +144,18 @@ phase2Routes.get(
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الحساب غير صالح' });
     const auth = req.auth!;
-    const fromDate = typeof req.query.from === 'string' ? req.query.from : null;
-    const toDate = typeof req.query.to === 'string' ? req.query.to : null;
+    const fromDate =
+      typeof req.query.from === 'string'
+        ? req.query.from
+        : typeof req.query.fromDate === 'string'
+          ? req.query.fromDate
+          : null;
+    const toDate =
+      typeof req.query.to === 'string'
+        ? req.query.to
+        : typeof req.query.toDate === 'string'
+          ? req.query.toDate
+          : null;
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
     res.json(await getAccountLedger(id, fromDate, toDate, branchId));
   })
@@ -177,8 +167,22 @@ phase2Routes.get(
   requireAnyView(['journal_entries', 'reports_financial', 'fiscal_periods']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
-    res.json(await getJournalEntries(branchId));
+    let items = await getJournalEntries(branchId);
+    if (q.status) items = items.filter((e: any) => e.status === q.status);
+    if (q.from) items = items.filter((e: any) => e.date >= q.from!);
+    if (q.to) items = items.filter((e: any) => e.date <= q.to!);
+    res.json(
+      applyListFilterAndPage(
+        items,
+        q,
+        (e: any, s) =>
+          String(e.entryNo).includes(s) ||
+          (e.description ?? '').toLowerCase().includes(s) ||
+          (e.referenceNo ?? '').toLowerCase().includes(s)
+      )
+    );
   })
 );
 
@@ -272,8 +276,22 @@ phase2Routes.get(
   requireAnyView(['receipt_vouchers', 'customers', 'reports_customers']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
-    res.json(await getReceiptVouchers(branchId));
+    let items = await getReceiptVouchers(branchId);
+    if (q.status) items = items.filter((v: any) => v.status === q.status);
+    if (q.from) items = items.filter((v: any) => v.date >= q.from!);
+    if (q.to) items = items.filter((v: any) => v.date <= q.to!);
+    res.json(
+      applyListFilterAndPage(
+        items,
+        q,
+        (v: any, s) =>
+          String(v.no).includes(s) ||
+          (v.customerName ?? '').toLowerCase().includes(s) ||
+          (v.referenceNo ?? '').toLowerCase().includes(s)
+      )
+    );
   })
 );
 
@@ -360,8 +378,23 @@ phase2Routes.get(
   requireAnyView(['payment_vouchers', 'suppliers', 'reports_suppliers']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
-    res.json(await getPaymentVouchers(branchId));
+    let items = await getPaymentVouchers(branchId);
+    if (q.status) items = items.filter((v: any) => v.status === q.status);
+    if (q.from) items = items.filter((v: any) => v.date >= q.from!);
+    if (q.to) items = items.filter((v: any) => v.date <= q.to!);
+    res.json(
+      applyListFilterAndPage(
+        items,
+        q,
+        (v: any, s) =>
+          String(v.no).includes(s) ||
+          (v.supplierName ?? '').toLowerCase().includes(s) ||
+          (v.payeeName ?? '').toLowerCase().includes(s) ||
+          (v.referenceNo ?? '').toLowerCase().includes(s)
+      )
+    );
   })
 );
 
@@ -448,8 +481,22 @@ phase2Routes.get(
   requireAnyView(['expenses', 'payment_vouchers', 'reports_financial']),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
+    const q = parseListQuery(req);
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
-    res.json(await getExpenses(branchId));
+    let items = await getExpenses(branchId);
+    if (q.status) items = items.filter((v: any) => v.status === q.status);
+    if (q.from) items = items.filter((v: any) => v.date >= q.from!);
+    if (q.to) items = items.filter((v: any) => v.date <= q.to!);
+    res.json(
+      applyListFilterAndPage(
+        items,
+        q,
+        (v: any, s) =>
+          String(v.no).includes(s) ||
+          (v.expenseAccountName ?? '').toLowerCase().includes(s) ||
+          (v.payeeName ?? '').toLowerCase().includes(s)
+      )
+    );
   })
 );
 
@@ -675,7 +722,12 @@ phase2Routes.get(
     const auth = req.auth!;
     const rawType = typeof req.query.type === 'string' ? req.query.type : 'customer';
     const type = rawType === 'supplier' ? 'supplier' : 'customer';
-    const asOf = typeof req.query.asOf === 'string' ? req.query.asOf : null;
+    const asOf =
+      typeof req.query.asOf === 'string'
+        ? req.query.asOf
+        : typeof req.query.asOfDate === 'string'
+          ? req.query.asOfDate
+          : null;
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
     res.json(await getAgingReport(type, asOf, branchId));
   })
@@ -691,8 +743,18 @@ phase2Routes.get(
   ]),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
-    const fromDate = typeof req.query.from === 'string' ? req.query.from : null;
-    const toDate = typeof req.query.to === 'string' ? req.query.to : null;
+    const fromDate =
+      typeof req.query.from === 'string'
+        ? req.query.from
+        : typeof req.query.fromDate === 'string'
+          ? req.query.fromDate
+          : null;
+    const toDate =
+      typeof req.query.to === 'string'
+        ? req.query.to
+        : typeof req.query.toDate === 'string'
+          ? req.query.toDate
+          : null;
     const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
     res.json(await getCashBankSummary(fromDate, toDate, branchId));
   })

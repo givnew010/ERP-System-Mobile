@@ -34,7 +34,7 @@ const phase4Routes = Router();
 
 function handleError(res: Response, err: any) {
   if (err instanceof DomainError) {
-    return res.status(err.status).json({ error: err.message });
+    return res.status(err.statusCode).json({ error: err.message });
   }
   if (err?.code === 'P2002') {
     return res.status(409).json({ error: 'تعارض: رمز الضريبة أو السجل موجود مسبقاً' });
@@ -125,7 +125,8 @@ phase4Routes.post(
   requirePermission('tax_management', 'add'),
   async (req, res) => {
     try {
-      const input = parseBody(taxConfigSaveSchema, req.body);
+      const input = parseBody(taxConfigSaveSchema, req, res);
+      if (!input) return;
       const saved = await saveTaxConfig(null, input, req.auth!.id);
       res.status(201).json(saved);
     } catch (err) {
@@ -140,7 +141,9 @@ phase4Routes.put(
   async (req, res) => {
     try {
       const id = parsePositiveId(req.params.id);
-      const input = parseBody(taxConfigSaveSchema, req.body);
+      if (!id) return res.status(400).json({ error: 'معرف الضريبة غير صالح' });
+      const input = parseBody(taxConfigSaveSchema, req, res);
+      if (!input) return;
       const saved = await saveTaxConfig(id, input, req.auth!.id);
       res.json(saved);
     } catch (err) {
@@ -155,6 +158,7 @@ phase4Routes.post(
   async (req, res) => {
     try {
       const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'معرف الضريبة غير صالح' });
       const updated = await toggleTaxConfigActive(id, req.auth!.id);
       res.json(updated);
     } catch (err) {
@@ -169,6 +173,7 @@ phase4Routes.delete(
   async (req, res) => {
     try {
       const id = parsePositiveId(req.params.id);
+      if (!id) return res.status(400).json({ error: 'معرف الضريبة غير صالح' });
       await deleteTaxConfig(id, req.auth!.id);
       res.json({ ok: true, message: 'تم حذف إعداد الضريبة' });
     } catch (err) {
@@ -312,7 +317,7 @@ phase4Routes.get(
         type === 'supplier'
           ? { ...filter, supplierId: pid, search: 'supplier' }
           : { ...filter, customerId: pid, search: 'customer' };
-      res.json(await getPartnerStatementReport(nextFilter));
+      res.json(await getPartnerStatementReport(type, pid, nextFilter));
     } catch (err) {
       handleError(res, err);
     }
@@ -459,7 +464,7 @@ phase4Routes.get('/reports/export', async (req, res) => {
       const r = await getInventoryReport(fullFilter);
       title = 'تقرير المخزون';
       headers = ['المنتج', 'المستودع', 'الكمية', 'متوسط التكلفة', 'القيمة'];
-      rows = r.stockBalances.map((x) => [x.productName, x.warehouseName, String(x.quantity), String(x.avgCostBase), String(x.totalValue)]);
+      rows = r.stockBalances.map((x) => [x.productName, x.warehouseName, String(x.quantityBase), String(x.avgCostBase), String(x.totalValue)]);
     } else {
       return res.status(400).json({ error: 'نوع التقرير غير مدعوم للتصدير المباشر' });
     }

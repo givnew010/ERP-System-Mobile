@@ -198,17 +198,22 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 
 ---
 
-## 6. آلية ربط الواجهات بالباك اند (Dual-Backend Integration)
+## 6. آلية ربط الواجهات بالباك اند (Dual-Backend Integration & Isolation)
 
-يدعم التطبيق الاتصال بـ API موحد عبر واجهة Retrofit (`AccountingApiService`)، ويحدد `AccountingRepository` عنوان الأساس ديناميكياً عبر `activeBaseUrl()`:
+يدعم التطبيق الاتصال بـ API موحد عبر واجهة Retrofit (`AccountingApiService`)، ويحدد `AccountingRepository` عنوان الأساس ديناميكياً عبر `activeBaseUrl()` مع **عزل صارم بين الوضعين** (لا توجد مزامنة تلقائية بين SQLite وPostgreSQL):
 
 1. **الوضع المحلي (`apiMode = "local"` — الافتراضي)**:
    - عند إنشاء `AccountingRepository` يتم تشغيل `LocalAccountingApiServer.start()`.
    - يقوم الخادم في الخلفية (`Dispatchers.IO`) بتنفيذ `AccountingEngine.ensureSeeded()` لبذر البيانات الأولية إذا كانت قاعدة البيانات فارغة.
    - يفتح `ServerSocket` على `127.0.0.1:18080` (أو منفذ حر تلقائي إذا كان مشغولاً)، ويستقبل طلبات `HTTP/1.1` JSON، ويوجهها داخل `route(method, rawPath, body)` إلى `AccountingDao` و`AccountingEngine`.
 2. **الوضع الخارجي (`apiMode = "external"`)**:
-   - يوجه Retrofit جميع الطلبات إلى الرابط المخصص المحفوظ في DataStore (مثلاً `http://10.0.2.2:3000/api/v1/` لمحاكي Android أو عنوان IP الخادم الفعلي).
-   - عند تغيير الإعدادات عبر `setApiConfig(mode, customUrl)` يتم تصفير `cachedUrl` و`cachedService` لإعادة بناء مثيل Retrofit فوراً ثم تحديث كافة البيانات عبر `refreshAll()`.
+   - يوجه Retrofit جميع الطلبات إلى الرابط المخصص المحفوظ في DataStore مع التحقق في `validateAndNormalizeExternalUrl()`:
+     - **الإنتاج (Release)**: يشترط `https://` لأي خادم خارجي (ويسمح بـ `http` فقط للـ loopback `127.0.0.1` / `localhost` وداخل `app/src/main/res/xml/network_security_config.xml`).
+     - **التطوير (Debug)**: يسمح إضافةً إلى ذلك بـ `http://10.0.2.2:3000/api/v1/` للاتصال بالمحاكي عبر `app/src/debug/res/xml/network_security_config.xml`.
+   - تتوفر إمكانية **تبديل الوضع واختبار الاتصال (`/api/v1/health`)** مباشرة من `LoginScreen` قبل تسجيل الدخول ومن `GeneralSettingsScreen`.
+   - عند تغيير الوضع أو رابط الخادم الخارجي عبر `setApiConfig(mode, customUrl)` يتم فوراً: مسح التوكن والجلسة المشفرة (`EncryptedSessionStore`)، مسح حالة الذاكرة (`AccountingUiState`)، وإلزام المستخدم بتسجيل الدخول على الخادم الجديد لمنع أي تداخل بيانات.
+   - **عزل النسخ الاحتياطي**: في وضع `"external"` يتم تعطيل أدوات النسخ الاحتياطي والاستعادة المحلية (SQLite / JSON) في `BackupRestoreScreen` و`GeneralSettingsScreen` و`AccountingRepository` لأن بيانات الإنتاج محفوظة في PostgreSQL وتُنسخ احتياطياً عبر `pg_dump` على الخادم.
+   - يُعطل `OkHttpClient` إعادة المحاولة الضمنية (`retryOnConnectionFailure(false)`) لتجنب تكرار طلبات الإنشاء/الترحيل عند انقطاع الشبكة، مع دعم ترويسة `Idempotency-Key` على الخادم.
 
 ---
 
@@ -337,14 +342,32 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
   - عند إضافة عمود أو جدول جديد في `Entities.kt`، يجب رفع رقم الإصدار في `AppDatabase` وإضافة `Migration` صريح، وتحديث `BackupManager.kt`/`BackupModels.kt`/`JsonBackupManager.kt` و`AccountingDao.kt` ليشمل الجدول الجديد في النسخ الاحتياطي.
   - عند إضافة شاشة جديدة، أضفها إلى `AppSection` في `AppDestinations.kt` وحدد `supportedActions()` الخاصة بها لتندمج تلقائياً مع القائمة الجانبية ونظام الصلاحيات.
 
-### الخادم الخارجي (`/backend`) — اختياري
+### الخادم الخارجي (`/backend` — PostgreSQL + Prisma + Express)
 ```bash
-cd backend
-cp .env.example .env       # اضبط DATABASE_URL و JWT_SECRET
-npm install
-npm run prisma:generate
-npm run prisma:migrate
-npm run prisma:seed
-npm run dev                # يعمل افتراضياً على المنفذ 3000
+# 1) نسخ ملف البيئة وضبط المتغيرات (DATABASE_URL, JWT_SECRET, CORS_ORIGINS)
+cp backend/.env.example backend/.env
+
+# 2) تثبيت الحزم وتوليد عميل Prisma
+npm --prefix backend install
+npm --prefix backend run prisma:generate
+
+# 3) أخذ نسخة احتياطية إلزامية قبل أي هجرة على قاعدة بيانات قائمة
+pg_dump "$DATABASE_URL" -Fc -f "almizan_pre_migrate.dump"
+
+# 4) تطبيق الهجرات بشكل غير تدميري ثم البذر والتحقق
+backend/node_modules/.bin/prisma migrate deploy --schema=backend/prisma/schema.prisma
+npm --prefix backend run prisma:seed
+npm --prefix backend run build
+npm --prefix backend test
+npm --prefix backend start   # يعمل على المنفذ 3000 خلف HTTPS Reverse Proxy (Caddy/Nginx)
 ```
-ثم من داخل التطبيق: **الإعدادات ← الإعدادات العامة ← إعدادات خادم الـ Backend API ← خادم خارجي** وأدخل الرابط `http://10.0.2.2:3000/api/v1/` (للمحاكي) أو عنوان الخادم على الشبكة.
+- **نقاط فحص وتشغيل رئيسية**:
+  - فحص الجاهزية: `GET /health` و `GET /api/v1/health`
+  - توثيق OpenAPI: `GET /api/v1/docs.json` و `GET /api/v1/docs`
+  - تدوير الجلسة وتغيير كلمة المرور: `POST /api/v1/auth/refresh` و `POST /api/v1/auth/change-password`
+- **استكشاف الأخطاء الشائعة**:
+  - `401 Unauthorized`: انتهاء الجلسة أو إبطال `jti` أو تغيير `tokenVersion` — يفرغ `AuthInterceptor` التوكن ويعيد التوجيه لشاشة الدخول.
+  - `403 Forbidden`: غياب صلاحية القسم/العملية أو اختلاف الفرع — يظهر تنبيه واضح دون إسقاط الجلسة.
+  - `409 Conflict`: تعارض ترحيل متزامن أو اختلاف حمولة `Idempotency-Key`.
+  - `429 Too Many Requests`: تجاوز حد محاولات الدخول أو الطلبات — راجع ترويسة `Retry-After`.
+  - أخطاء TLS في Release: تأكد من تفعيل HTTPS بشهادة صالحة على النطاق، حيث يُسمح بالـ HTTP في Debug فقط للمحاكي (`10.0.2.2`) والـ loopback.

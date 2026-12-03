@@ -434,7 +434,16 @@ class LocalAccountingApiServer(
         var currentActor = "مجهول"
         return try {
             if (method == "GET" && (path == "/health" || path.isEmpty())) {
-                return 200 to toJson(ApiStatusResponse(true, "ready"))
+                return 200 to toJson(
+                    ApiHealthResponse(
+                        ok = true,
+                        status = "ok",
+                        service = "AlMizan Local API",
+                        version = "1.5.0",
+                        database = "sqlite",
+                        message = "ready"
+                    )
+                )
             }
 
             if (method == "POST" && path == "/auth/login") {
@@ -494,6 +503,65 @@ class LocalAccountingApiServer(
                     dao.purgeExpiredRevokedTokens(System.currentTimeMillis() / 1000L)
                     engine.audit("Auth", "AUTH_LOGOUT", "تسجيل خروج وإبطال التوكن", auth.entity.username)
                     200 to toJson(ApiStatusResponse(true, "تم تسجيل الخروج بنجاح"))
+                }
+                method == "POST" && path == "/auth/refresh" -> {
+                    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    dao.insertRevokedToken(
+                        RevokedTokenEntity(
+                            jti = auth.jti,
+                            userId = auth.entity.id,
+                            expiresAtEpochSec = auth.expEpochSec,
+                            revokedAt = ts
+                        )
+                    )
+                    dao.purgeExpiredRevokedTokens(System.currentTimeMillis() / 1000L)
+                    val (token, claims) = jwtService.issueToken(auth.entity)
+                    200 to toJson(
+                        LoginResponse(
+                            token = token,
+                            user = auth.dto,
+                            expiresAt = claims.exp
+                        )
+                    )
+                }
+                method == "POST" && path == "/auth/change-password" -> {
+                    val req = fromJson<ChangePasswordRequest>(body)
+                    if (req.currentPassword.isBlank()) {
+                        throw HttpValidationException("كلمة المرور الحالية مطلوبة")
+                    }
+                    val verify = PasswordHasher.verify(req.currentPassword, auth.entity.password)
+                    if (!verify.matched) {
+                        throw HttpValidationException("كلمة المرور الحالية غير صحيحة")
+                    }
+                    val strengthErr = PasswordHasher.validateNewPassword(req.newPassword)
+                    if (strengthErr != null) {
+                        throw HttpValidationException(strengthErr)
+                    }
+                    val newHash = PasswordHasher.hashPassword(req.newPassword)
+                    val updated = auth.entity.copy(
+                        password = newHash,
+                        tokenVersion = auth.entity.tokenVersion + 1
+                    )
+                    dao.updateUser(updated)
+                    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    dao.insertRevokedToken(
+                        RevokedTokenEntity(
+                            jti = auth.jti,
+                            userId = auth.entity.id,
+                            expiresAtEpochSec = auth.expEpochSec,
+                            revokedAt = ts
+                        )
+                    )
+                    dao.purgeExpiredRevokedTokens(System.currentTimeMillis() / 1000L)
+                    engine.audit("User", "PASSWORD_CHANGE", "تغيير كلمة المرور للمستخدم ${updated.username}", updated.username)
+                    val (token, claims) = jwtService.issueToken(updated)
+                    200 to toJson(
+                        LoginResponse(
+                            token = token,
+                            user = updated.toDto(),
+                            expiresAt = claims.exp
+                        )
+                    )
                 }
                 method == "GET" && path == "/auth/me" -> 200 to toJson(auth.dto)
                 method == "GET" && path == "/dashboard/summary" -> {

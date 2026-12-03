@@ -3,11 +3,20 @@ package com.example.data.network
 import retrofit2.http.*
 
 interface AccountingApiService {
+    @GET("health")
+    suspend fun checkHealth(): ApiHealthResponse
+
     @POST("auth/login")
     suspend fun login(@Body req: LoginRequest): LoginResponse
 
     @POST("auth/logout")
     suspend fun logout(): ApiStatusResponse
+
+    @POST("auth/refresh")
+    suspend fun refreshSession(): LoginResponse
+
+    @POST("auth/change-password")
+    suspend fun changePassword(@Body req: ChangePasswordRequest): LoginResponse
 
     @GET("auth/me")
     suspend fun getMe(): UserDto

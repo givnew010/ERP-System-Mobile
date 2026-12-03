@@ -56,13 +56,17 @@ fun BackupRestoreScreen(
     )
     val uiState by backupVm.uiState.collectAsStateWithLifecycle()
     val history by backupVm.history.collectAsStateWithLifecycle()
+    val apiMode by accountingViewModel.apiMode.collectAsStateWithLifecycle()
+    val isExternalMode = apiMode == "external"
 
     LaunchedEffect(Unit) {
         backupVm.refreshDatabaseInfo()
     }
 
-    val canModify = (state.currentUser?.hasPermission(AppSection.SETTINGS_BACKUP, PermissionAction.EDIT) ?: true) ||
-        (state.currentUser?.hasPermission(AppSection.SETTINGS_BACKUP, PermissionAction.ADD) ?: true)
+    val canModify = !isExternalMode && (
+        (state.currentUser?.hasPermission(AppSection.SETTINGS_BACKUP, PermissionAction.EDIT) ?: true) ||
+            (state.currentUser?.hasPermission(AppSection.SETTINGS_BACKUP, PermissionAction.ADD) ?: true)
+        )
 
     val createSqliteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -481,6 +485,39 @@ fun BackupRestoreScreen(
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = "تحديث معلومات قاعدة البيانات")
+                    }
+                }
+            }
+
+            if (isExternalMode) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth().testTag("external_mode_backup_notice")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudSync,
+                            contentDescription = "عزل الوضع الخارجي",
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "وضع الخادم الخارجي (PostgreSQL) مفعّل حالياً",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "النسخ الاحتياطي والاستعادة المحلية (SQLite / JSON) معطّلة هنا لضمان عدم الخلط بين بيانات الخادم الخارجي وقاعدة SQLite المحلية. تتم إدارة نسخ PostgreSQL الاحتياطية على الخادم مباشرة.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

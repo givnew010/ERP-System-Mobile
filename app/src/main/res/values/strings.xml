@@ -6,4 +6,9 @@
     <string name="section_reports_tax">التقارير الضريبية</string>
     <string name="tax_immutability_notice">تعديل نسب أو إعدادات الضرائب يسري على المعاملات الجديدة فقط؛ تحتفظ الفواتير والمصاريف المرحّلة سابقاً بلقطاتها التاريخية دون تغيير.</string>
     <string name="tax_legal_disclaimer">الإقرار الضريبي يُعد لأغراض المراجعة المحاسبية الداخلية وفق اللقطات المرحّلة، ويجب التحقق من المتطلبات النظامية للجهة الضريبية قبل التقديم الرسمي.</string>
+    <string name="server_mode_local">الخادم المحلي (SQLite المدمج)</string>
+    <string name="server_mode_external">خادم خارجي (PostgreSQL API)</string>
+    <string name="test_connection_action">اختبار الاتصال بالخادم</string>
+    <string name="external_backup_disabled_notice">النسخ الاحتياطي والاستعادة المحلية (SQLite / JSON) متاحان في الوضع المحلي فقط. في وضع الخادم الخارجي تُدار النسخ الاحتياطية لقاعدة PostgreSQL مباشرة على الخادم.</string>
+    <string name="change_password_title">تغيير كلمة المرور</string>
 </resources>

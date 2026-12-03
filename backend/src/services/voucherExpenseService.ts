@@ -123,7 +123,7 @@ export async function saveReceiptVoucher(
       if (!inv || inv.customerId !== cust.id || inv.status !== 'posted' || inv.paymentType !== 'credit') {
         throw new DomainError(400, `الفاتورة #${inv?.no ?? a.invoiceId} غير مؤهلة للتحصيل لهذا العميل`);
       }
-      const rem = roundMoney(inv.netAmount - Number(inv.paidAmount));
+      const rem = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
       if (a.allocatedAmount - rem > 0.01) {
         throw new DomainError(400, `المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي (${rem})`);
       }
@@ -222,12 +222,20 @@ export async function postReceiptVoucher(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.receiptVoucher.updateMany({
+      where: { id, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.receiptVoucher.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'سند القبض غير موجود');
+      throw new DomainError(409, 'سند القبض مرحل أو معكوس أو قيد المعالجة مسبقاً');
+    }
     const v = await tx.receiptVoucher.findUnique({
       where: { id },
       include: { customer: true, cashAccount: true, currency: true, allocations: true },
     });
     if (!v) throw new DomainError(404, 'سند القبض غير موجود');
-    if (v.status !== 'draft') throw new DomainError(400, 'سند القبض مرحل أو معكوس مسبقاً');
 
     const period = await requireOpenPeriod(v.date, tx);
     await requireCashOrBankAccount(v.cashAccountId, tx);
@@ -249,11 +257,11 @@ export async function postReceiptVoucher(
         throw new DomainError(400, `الفاتورة #${inv?.no ?? a.salesInvoiceId} غير صالحة للسداد`);
       }
       const allocAmt = roundMoney(a.allocatedAmount);
-      const rem = roundMoney(inv.netAmount - Number(inv.paidAmount));
+      const rem = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
       if (allocAmt - rem > 0.01) {
         throw new DomainError(400, `المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي (${rem})`);
       }
-      const newPaid = Math.min(inv.netAmount, roundMoney(Number(inv.paidAmount) + allocAmt));
+      const newPaid = Math.min(Number(inv.netAmount), roundMoney(Number(inv.paidAmount) + allocAmt));
       await tx.invoiceSales.update({
         where: { id: inv.id },
         data: { paidAmount: newPaid },
@@ -373,12 +381,20 @@ export async function reverseReceiptVoucher(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.receiptVoucher.updateMany({
+      where: { id, status: 'posted' },
+      data: { status: 'reversing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.receiptVoucher.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'سند القبض غير موجود');
+      throw new DomainError(409, 'يمكن عكس سندات القبض المرحلة فقط');
+    }
     const v = await tx.receiptVoucher.findUnique({
       where: { id },
       include: { allocations: true },
     });
     if (!v) throw new DomainError(404, 'سند القبض غير موجود');
-    if (v.status !== 'posted') throw new DomainError(400, 'يمكن عكس سندات القبض المرحلة فقط');
     if (!v.journalEntryId) throw new DomainError(400, 'القيد المحاسبي المرتبط غير موجود');
 
     const origJe = await tx.journalEntry.findUnique({
@@ -568,7 +584,7 @@ export async function savePaymentVoucher(
         if (!inv || inv.supplierId !== sup.id || inv.status !== 'posted' || inv.paymentType !== 'credit') {
           throw new DomainError(400, `فاتورة المشتريات #${inv?.invoiceNo ?? a.invoiceId} غير مؤهلة للسداد`);
         }
-        const rem = roundMoney(inv.netAmount - Number(inv.paidAmount));
+        const rem = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
         if (a.allocatedAmount - rem > 0.01) {
           throw new DomainError(400, `المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo}`);
         }
@@ -706,12 +722,20 @@ export async function postPaymentVoucher(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.paymentVoucher.updateMany({
+      where: { id, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.paymentVoucher.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'سند الصرف غير موجود');
+      throw new DomainError(409, 'سند الصرف مرحل أو معكوس أو قيد المعالجة مسبقاً');
+    }
     const v = await tx.paymentVoucher.findUnique({
       where: { id },
       include: { supplier: true, targetAccount: true, currency: true, allocations: true },
     });
     if (!v) throw new DomainError(404, 'سند الصرف غير موجود');
-    if (v.status !== 'draft') throw new DomainError(400, 'سند الصرف مرحل أو معكوس مسبقاً');
 
     const period = await requireOpenPeriod(v.date, tx);
     await requireCashOrBankAccount(v.cashAccountId, tx);
@@ -738,11 +762,11 @@ export async function postPaymentVoucher(
           throw new DomainError(400, `فاتورة المشتريات غير مؤهلة للسداد`);
         }
         const allocAmt = roundMoney(a.allocatedAmount);
-        const rem = roundMoney(inv.netAmount - Number(inv.paidAmount));
+        const rem = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
         if (allocAmt - rem > 0.01) {
           throw new DomainError(400, `المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo}`);
         }
-        const newPaid = Math.min(inv.netAmount, roundMoney(Number(inv.paidAmount) + allocAmt));
+        const newPaid = Math.min(Number(inv.netAmount), roundMoney(Number(inv.paidAmount) + allocAmt));
         await tx.invoicePurchase.update({
           where: { id: inv.id },
           data: { paidAmount: newPaid },
@@ -892,12 +916,20 @@ export async function reversePaymentVoucher(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.paymentVoucher.updateMany({
+      where: { id, status: 'posted' },
+      data: { status: 'reversing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.paymentVoucher.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'سند الصرف غير موجود');
+      throw new DomainError(409, 'يمكن عكس سندات الصرف المرحلة فقط');
+    }
     const v = await tx.paymentVoucher.findUnique({
       where: { id },
       include: { allocations: true },
     });
     if (!v) throw new DomainError(404, 'سند الصرف غير موجود');
-    if (v.status !== 'posted') throw new DomainError(400, 'يمكن عكس سندات الصرف المرحلة فقط');
     if (!v.journalEntryId) throw new DomainError(400, 'القيد المحاسبي المرتبط غير موجود');
 
     const origJe = await tx.journalEntry.findUnique({
@@ -1186,13 +1218,22 @@ export async function postExpense(
 ) {
   const { resolveTaxAccountId } = await import('./taxPhase4Service');
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.expense.updateMany({
+      where: { id, status: 'draft' },
+      data: { status: 'posting' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.expense.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'المصروف غير موجود');
+      throw new DomainError(409, 'تم ترحيل هذا المصروف أو هو قيد المعالجة مسبقاً');
+    }
     const e = await tx.expense.findUnique({
       where: { id },
       include: { expenseAccount: true, currency: true },
     });
     if (!e) throw new DomainError(404, 'المصروف غير موجود');
-    if (e.status !== 'draft' || e.journalEntryId) {
-      throw new DomainError(400, 'تم ترحيل هذا المصروف مسبقاً ولا يمكن تكرار الترحيل');
+    if (e.journalEntryId) {
+      throw new DomainError(409, 'تم ترحيل هذا المصروف مسبقاً ولا يمكن تكرار الترحيل');
     }
     const period = await requireOpenPeriod(e.date, tx);
     if (!e.expenseAccount.isLeaf || !e.expenseAccount.isActive || e.expenseAccount.type !== AccountType.EXPENSE) {
@@ -1298,9 +1339,17 @@ export async function reverseExpense(
   actorName?: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const claimed = await tx.expense.updateMany({
+      where: { id, status: 'posted' },
+      data: { status: 'reversing' },
+    });
+    if (claimed.count === 0) {
+      const exists = await tx.expense.findUnique({ where: { id }, select: { id: true } });
+      if (!exists) throw new DomainError(404, 'المصروف غير موجود');
+      throw new DomainError(409, 'يمكن عكس المصاريف المرحلة فقط');
+    }
     const e = await tx.expense.findUnique({ where: { id } });
     if (!e) throw new DomainError(404, 'المصروف غير موجود');
-    if (e.status !== 'posted') throw new DomainError(400, 'يمكن عكس المصاريف المرحلة فقط');
 
     const settledVoucher = await tx.paymentVoucher.findFirst({
       where: { expenseId: e.id, status: 'posted' },

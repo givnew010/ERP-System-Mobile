@@ -93,7 +93,10 @@ data class AccountingUiState(
     val expenseReport: ExpenseReportDto? = null,
     val inventoryReport: InventoryReportDto? = null,
     val taxReport: TaxReportDto? = null,
-    val taxReconciliationReport: TaxReconciliationReportDto? = null
+    val taxReconciliationReport: TaxReconciliationReportDto? = null,
+    // Phase 5: External Backend Integration
+    val isTestingConnection: Boolean = false,
+    val connectionTestResult: ConnectionCheckResult? = null
 )
 
 class AccountingViewModel(application: Application) : AndroidViewModel(application) {
@@ -103,10 +106,10 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
     val uiState: StateFlow<AccountingUiState> = _uiState.asStateFlow()
 
     val apiMode: StateFlow<String> = repository.apiModeFlow.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), "local"
+        viewModelScope, SharingStarted.Eagerly, "local"
     )
     val customUrl: StateFlow<String> = repository.customUrlFlow.stateIn(
-        viewModelScope, SharingStarted.WhileSubscribed(5000), AccountingRepository.DEFAULT_EXTERNAL_API_URL
+        viewModelScope, SharingStarted.Eagerly, AccountingRepository.DEFAULT_EXTERNAL_API_URL
     )
     val generalSettings: StateFlow<AppGeneralSettings> = repository.generalSettingsFlow.stateIn(
         viewModelScope, SharingStarted.Eagerly, AppGeneralSettings()
@@ -953,6 +956,42 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         SelectionDirective(AppSection.SETTINGS_USERS, isDelete = true)
     }
 
+    fun clearConnectionTestResult() {
+        _uiState.update { it.copy(connectionTestResult = null) }
+    }
+
+    fun testExternalConnection(url: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingConnection = true, connectionTestResult = null, error = null) }
+            val result = repository.testExternalConnection(url)
+            _uiState.update { it.copy(isTestingConnection = false, connectionTestResult = result) }
+        }
+    }
+
+    fun changePassword(currentPassword: String, newPassword: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null, message = null) }
+            runCatching {
+                val resp = repository.api().changePassword(
+                    ChangePasswordRequest(currentPassword = currentPassword, newPassword = newPassword)
+                )
+                repository.persistSession(resp.token, resp.user, resp.expiresAt)
+                resp
+            }.onSuccess { resp ->
+                _uiState.update {
+                    it.copy(
+                        currentUser = resp.user,
+                        isLoading = false,
+                        message = "تم تغيير كلمة المرور وتحديث جلسة الأمان بنجاح"
+                    )
+                }
+                onSuccess()
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
+    }
+
     fun updateApiConfig(mode: String, url: String) {
         viewModelScope.launch {
             runCatching {
@@ -967,7 +1006,7 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                         )
                     }
                 } else {
-                    _uiState.update { it.copy(message = "تم تحديث إعدادات الاتصال بالخادم") }
+                    _uiState.update { it.copy(message = "تم تحديث إعدادات الاتصال بالخادم", connectionTestResult = null) }
                     refreshAll()
                 }
             }.onFailure { t ->

@@ -20,12 +20,14 @@ import com.example.security.LocalJwtService
 import com.example.security.PersistedAuthSession
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
@@ -36,10 +38,17 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+import javax.crypto.SecretKey
+
 private val Context.dataStore by preferencesDataStore(name = "almizan_settings")
 
-class AccountingRepository(private val context: Context) {
-    val sessionStore = EncryptedSessionStore(context)
+class AccountingRepository internal constructor(
+    private val context: Context,
+    overrideSessionKey: SecretKey?
+) {
+    constructor(context: Context) : this(context, null)
+
+    val sessionStore = EncryptedSessionStore(context, overrideSessionKey)
     val localServer = LocalAccountingApiServer(
         dbProvider = { AppDatabase.getInstance(context) },
         jwtSecretProvider = { sessionStore.getOrCreateJwtSigningKey() }
@@ -83,6 +92,8 @@ class AccountingRepository(private val context: Context) {
     private val okHttp = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
         .addInterceptor(authInterceptor)
         .addInterceptor(loggingInterceptor)
         .build()
@@ -183,17 +194,77 @@ class AccountingRepository(private val context: Context) {
         sessionStore.clearSession()
     }
 
+    suspend fun isExternalMode(): Boolean = apiModeFlow.first() == "external"
+
     fun validateAndNormalizeExternalUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         val parsed = trimmed.toHttpUrlOrNull()
             ?: throw IllegalArgumentException("رابط الخادم الخارجي غير صالح")
         val scheme = parsed.scheme.lowercase(Locale.US)
         val host = parsed.host.lowercase(Locale.US)
-        val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
-        if (scheme != "https" && !(scheme == "http" && isLoopback)) {
+        val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+        val isDebugEmulatorHost = BuildConfig.DEBUG && host == "10.0.2.2"
+        if (scheme != "https" && !(scheme == "http" && (isLoopback || isDebugEmulatorHost))) {
             throw IllegalArgumentException("يجب استخدام بروتوكول HTTPS للاتصال بالخوادم الخارجية")
         }
         return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+    }
+
+    suspend fun testExternalConnection(rawUrl: String): ConnectionCheckResult {
+        val normalized = runCatching { validateAndNormalizeExternalUrl(rawUrl) }
+            .getOrElse { err ->
+                return ConnectionCheckResult(
+                    ok = false,
+                    message = err.message ?: "رابط الخادم الخارجي غير صالح"
+                )
+            }
+
+        return withContext(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
+            try {
+                val probeClient = OkHttpClient.Builder()
+                    .connectTimeout(6, TimeUnit.SECONDS)
+                    .readTimeout(8, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(false)
+                    .build()
+                val probeApi = Retrofit.Builder()
+                    .baseUrl(normalized)
+                    .client(probeClient)
+                    .addConverterFactory(MoshiConverterFactory.create(moshi))
+                    .build()
+                    .create(AccountingApiService::class.java)
+                val health = probeApi.checkHealth()
+                val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                if (health.ok || health.status.equals("ok", ignoreCase = true)) {
+                    val dbInfo = health.database.takeIf { it.isNotBlank() } ?: "connected"
+                    val svcInfo = health.service.takeIf { it.isNotBlank() } ?: "AlMizan API"
+                    ConnectionCheckResult(
+                        ok = true,
+                        message = "الاتصال بالخادم ناجح ($svcInfo • قاعدة البيانات: $dbInfo • ${elapsed}ms)",
+                        service = health.service,
+                        version = health.version,
+                        database = health.database,
+                        latencyMs = elapsed
+                    )
+                } else {
+                    ConnectionCheckResult(
+                        ok = false,
+                        message = "استجاب الخادم ولكن الخدمة غير جاهزة (${health.status} / ${health.database})",
+                        service = health.service,
+                        version = health.version,
+                        database = health.database,
+                        latencyMs = elapsed
+                    )
+                }
+            } catch (t: Throwable) {
+                val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                ConnectionCheckResult(
+                    ok = false,
+                    message = "فشل الاتصال بالخادم الخارجي: ${parseError(t)}",
+                    latencyMs = elapsed
+                )
+            }
+        }
     }
 
     suspend fun setApiConfig(mode: String, customUrl: String, actorUsername: String = "system") {
@@ -245,6 +316,9 @@ class AccountingRepository(private val context: Context) {
     }
 
     suspend fun exportBackup(uri: Uri): String {
+        check(!isExternalMode()) {
+            "النسخ الاحتياطي المحلي متاح في الوضع المحلي فقط. في وضع الخادم الخارجي تُدار النسخ الاحتياطية على الخادم."
+        }
         val current = generalSettingsFlow.first()
         val timestamp = backupManager.exportToUri(uri, current)
         context.dataStore.edit { it[lastBackupAtKey] = timestamp }
@@ -252,6 +326,9 @@ class AccountingRepository(private val context: Context) {
     }
 
     suspend fun restoreBackup(uri: Uri): FullBackupPayload {
+        check(!isExternalMode()) {
+            "استعادة النسخ الاحتياطية المحلية متاحة في الوضع المحلي فقط ولا تنطبق على الخادم الخارجي."
+        }
         val payload = backupManager.restoreFromUri(uri)
         saveGeneralSettings(payload.settings)
         return payload
