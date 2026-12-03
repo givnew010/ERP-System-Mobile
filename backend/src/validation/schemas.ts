@@ -37,9 +37,12 @@ export const branchSchema = z.object({
 });
 
 export const warehouseSchema = z.object({
+  code: optText(40),
   name: z.string().trim().min(1).max(120),
   address: optText(255),
   phone: optText(50),
+  description: optText(500),
+  isActive: z.boolean().optional().default(true),
   branchId: z.number().int().positive().optional().nullable(),
 });
 
@@ -140,17 +143,27 @@ export const productSchema = z.object({
   warehouseId: z.number().int().positive().default(1),
   isStopped: z.boolean().optional().default(false),
   notes: optText(500),
+  unitPrecision: z.number().int().min(0).max(6).optional().default(2),
+  trackBatch: z.boolean().optional().default(false),
+  trackExpiry: z.boolean().optional().default(false),
+  allowNegativeStock: z.boolean().optional().nullable(),
+  minStockLevel: z.number().nonnegative().max(100_000_000).optional().default(5),
   initialQuantity: z.number().nonnegative().max(100_000_000).optional().default(0),
+  currentQuantity: z.number().nonnegative().max(100_000_000).optional(),
   units: z.array(productUnitInputSchema).max(20).optional().default([]),
 });
 
 export const salesInvoiceItemSchema = z.object({
-  productStockId: z.number().int().positive(),
+  productId: z.number().int().positive().optional(),
+  productStockId: z.number().int().positive().optional(),
   unitName: z.string().trim().max(80).optional().default('حبة'),
   factor: z.number().positive().max(100_000).default(1),
   quantity: z.number().positive().max(1_000_000),
   price: z.number().nonnegative().max(100_000_000),
   discount: z.number().nonnegative().max(100_000_000).optional().default(0),
+  batchId: z.number().int().positive().optional().nullable(),
+  batchNo: optText(80),
+  expiryDate: z.string().trim().max(40).optional().nullable(),
 });
 
 export const salesInvoiceSchema = z.object({
@@ -168,9 +181,14 @@ export const purchaseInvoiceItemSchema = z.object({
   productId: z.number().int().positive(),
   unitId: z.number().int().positive().optional().nullable(),
   productUnitId: z.number().int().positive().optional().nullable(),
+  unitName: z.string().trim().max(80).optional().default('حبة'),
+  factor: z.number().positive().max(100_000).optional().default(1),
   quantity: z.number().positive().max(1_000_000),
   price: z.number().nonnegative().max(100_000_000),
   discount: z.number().nonnegative().max(100_000_000).optional().default(0),
+  batchNo: optText(80),
+  manufacturingDate: z.string().trim().max(40).optional().nullable(),
+  expiryDate: z.string().trim().max(40).optional().nullable(),
 });
 
 export const purchaseInvoiceSchema = z.object({
@@ -315,4 +333,138 @@ export const fiscalYearCreateSchema = z.object({
 
 export const reopenPeriodSchema = z.object({
   reason: z.string().trim().min(3).max(400),
+});
+
+// ==================== Phase 3 Inventory Control Schemas ====================
+
+export const inventoryPolicySchema = z.object({
+  allowNegativeStock: z.boolean().default(false),
+  costingMethod: z.enum(['WAC']).default('WAC'),
+  expiryWarningDays: z.number().int().min(0).max(3650).default(30),
+  blockExpiredIssue: z.boolean().default(true),
+  allocationPolicy: z.enum(['FEFO', 'FIFO']).default('FEFO'),
+  enforceBatchOnTracked: z.boolean().default(true),
+});
+
+export const warehouseTransferItemSchema = z.object({
+  productId: z.number().int().positive(),
+  unitName: z.string().trim().max(80).default('حبة'),
+  factor: z.number().positive().max(100_000).default(1),
+  quantity: z.number().positive().max(1_000_000),
+  batchId: z.number().int().positive().optional().nullable(),
+  batchNo: optText(80),
+  expiryDate: z.string().trim().max(40).optional().nullable(),
+  note: optText(300),
+});
+
+export const warehouseTransferSchema = z.object({
+  date: z.string().trim().max(40).optional().nullable(),
+  fromWarehouseId: z.number().int().positive(),
+  toWarehouseId: z.number().int().positive(),
+  branchId: z.number().int().positive().optional().nullable(),
+  status: z.enum(['draft', 'posted', 'reversed']).optional().default('draft'),
+  note: optText(500),
+  items: z.array(warehouseTransferItemSchema).min(1).max(300),
+});
+
+export const productBatchSchema = z.object({
+  id: z.number().int().nonnegative().optional().default(0),
+  productId: z.number().int().positive(),
+  warehouseId: z.number().int().positive(),
+  batchNo: z.string().trim().min(1).max(80),
+  manufacturingDate: z.string().trim().max(40).optional().nullable(),
+  expiryDate: z.string().trim().max(40).optional().nullable(),
+  receivedQtyBase: z.number().nonnegative().max(100_000_000).optional().default(0),
+  remainingQtyBase: z.number().nonnegative().max(100_000_000).optional().default(0),
+  unitCostBase: z.number().nonnegative().max(100_000_000).optional().default(0),
+  status: z.enum(['ACTIVE', 'DEPLETED', 'EXPIRED', 'BLOCKED']).optional().default('ACTIVE'),
+});
+
+export const inventoryAdjustmentItemSchema = z.object({
+  productId: z.number().int().positive(),
+  unitName: z.string().trim().max(80).optional().default('حبة'),
+  factor: z.number().positive().max(100_000).optional().default(1),
+  actualQty: z.number().nonnegative().max(100_000_000),
+  unitCost: z.number().nonnegative().max(100_000_000).optional().default(0),
+  batchId: z.number().int().positive().optional().nullable(),
+  batchNo: optText(80),
+  expiryDate: z.string().trim().max(40).optional().nullable(),
+  reason: optText(300),
+});
+
+export const inventoryAdjustmentSchema = z.object({
+  date: z.string().trim().max(40).optional().nullable(),
+  warehouseId: z.number().int().positive(),
+  status: z.enum(['draft', 'posted', 'reversed']).optional().default('draft'),
+  note: optText(500),
+  items: z.array(inventoryAdjustmentItemSchema).min(1).max(500),
+});
+
+export const stockCountCreateSchema = z.object({
+  warehouseId: z.number().int().positive(),
+  date: z.string().trim().max(40).optional().nullable(),
+  note: optText(500),
+});
+
+export const stockCountItemUpdateSchema = z.object({
+  id: z.number().int().nonnegative().optional().default(0),
+  productId: z.number().int().positive(),
+  countedQtyBase: z.number().nonnegative().max(100_000_000).optional().nullable(),
+  reason: optText(300),
+});
+
+export const stockCountItemsUpdateSchema = z.object({
+  items: z.array(stockCountItemUpdateSchema).min(1).max(1000),
+});
+
+export const stockCountScanSchema = z.object({
+  barcode: z.string().trim().min(1).max(80),
+  incrementBy: z.number().positive().max(1_000_000).optional().default(1),
+  setExactQty: z.number().nonnegative().max(100_000_000).optional().nullable(),
+});
+
+export const salesReturnItemSchema = z.object({
+  productId: z.number().int().positive(),
+  unitName: z.string().trim().max(80).optional().default('حبة'),
+  factor: z.number().positive().max(100_000).optional().default(1),
+  quantity: z.number().positive().max(1_000_000),
+  price: z.number().nonnegative().max(100_000_000),
+  batchId: z.number().int().positive().optional().nullable(),
+  batchNo: optText(80),
+  expiryDate: z.string().trim().max(40).optional().nullable(),
+});
+
+export const salesReturnSchema = z.object({
+  date: z.string().trim().max(40).optional().nullable(),
+  saleId: z.number().int().positive(),
+  customerId: z.number().int().positive(),
+  warehouseId: z.number().int().positive().default(1),
+  paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
+  currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
+  note: optText(500),
+  items: z.array(salesReturnItemSchema).min(1).max(200),
+});
+
+export const purchaseReturnItemSchema = z.object({
+  productId: z.number().int().positive(),
+  unitName: z.string().trim().max(80).optional().default('حبة'),
+  factor: z.number().positive().max(100_000).optional().default(1),
+  quantity: z.number().positive().max(1_000_000),
+  price: z.number().nonnegative().max(100_000_000),
+  batchId: z.number().int().positive().optional().nullable(),
+  batchNo: optText(80),
+  expiryDate: z.string().trim().max(40).optional().nullable(),
+});
+
+export const purchaseReturnSchema = z.object({
+  date: z.string().trim().max(40).optional().nullable(),
+  purchaseId: z.number().int().positive(),
+  supplierId: z.number().int().positive(),
+  warehouseId: z.number().int().positive().default(1),
+  paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
+  currencyId: z.number().int().positive().default(1),
+  exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
+  note: optText(500),
+  items: z.array(purchaseReturnItemSchema).min(1).max(200),
 });

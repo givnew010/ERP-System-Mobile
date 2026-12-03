@@ -26,6 +26,8 @@ interface AccountingApiService {
 
     @GET("warehouses")
     suspend fun getWarehouses(): List<WarehouseDto>
+    @GET("warehouses/{id}/details")
+    suspend fun getWarehouseDetails(@Path("id") id: Int): WarehouseDetailsDto
     @POST("warehouses")
     suspend fun createWarehouse(@Body dto: WarehouseDto): WarehouseDto
     @PUT("warehouses/{id}")
@@ -97,6 +99,10 @@ interface AccountingApiService {
 
     @GET("products")
     suspend fun getProducts(): List<ProductDto>
+    @GET("products/barcode/{code}")
+    suspend fun lookupProductByBarcode(@Path("code", encoded = false) code: String): BarcodeLookupResponseDto
+    @GET("products/{id}/stock-details")
+    suspend fun getProductStockDetails(@Path("id") id: Int): ProductStockDetailsDto
     @POST("products")
     suspend fun createProduct(@Body dto: ProductDto): ProductDto
     @POST("products/import")
@@ -146,13 +152,81 @@ interface AccountingApiService {
     @DELETE("purchase-returns/{id}")
     suspend fun deletePurchaseReturn(@Path("id") id: Int): ApiStatusResponse
 
+    // Phase 3 Inventory Policy, Transfers, Batches, Controlled Adjustments, Stock Counts & Valuation
+    @GET("inventory/policy")
+    suspend fun getInventoryPolicy(): InventoryPolicyDto
+    @PUT("inventory/policy")
+    suspend fun updateInventoryPolicy(@Body dto: InventoryPolicyDto): InventoryPolicyDto
+
+    @GET("warehouse-transfers")
+    suspend fun getWarehouseTransfers(): List<WarehouseTransferDto>
+    @POST("warehouse-transfers")
+    suspend fun createWarehouseTransfer(@Body dto: WarehouseTransferDto): WarehouseTransferDto
+    @PUT("warehouse-transfers/{id}")
+    suspend fun updateWarehouseTransfer(@Path("id") id: Int, @Body dto: WarehouseTransferDto): WarehouseTransferDto
+    @POST("warehouse-transfers/{id}/post")
+    suspend fun postWarehouseTransfer(@Path("id") id: Int): WarehouseTransferDto
+    @POST("warehouse-transfers/{id}/reverse")
+    suspend fun reverseWarehouseTransfer(@Path("id") id: Int): WarehouseTransferDto
+    @DELETE("warehouse-transfers/{id}")
+    suspend fun deleteWarehouseTransfer(@Path("id") id: Int): ApiStatusResponse
+
+    @GET("batches")
+    suspend fun getBatches(
+        @Query("productId") productId: Int? = null,
+        @Query("warehouseId") warehouseId: Int? = null,
+        @Query("status") status: String? = null
+    ): List<ProductBatchDto>
+    @GET("batches/alerts")
+    suspend fun getExpiryAlerts(): ExpiryAlertsSummaryDto
+    @POST("batches")
+    suspend fun saveBatchMetadata(@Body dto: ProductBatchDto): ProductBatchDto
+
     @GET("inventory-adjustments")
     suspend fun getInventoryAdjustments(): List<InventoryAdjustmentDto>
     @POST("inventory-adjustments")
-    suspend fun createInventoryAdjustment(@Body dto: InventoryAdjustmentDto): InventoryAdjustmentDto
+    suspend fun createInventoryAdjustment(
+        @Body dto: InventoryAdjustmentDto,
+        @Query("post") post: Boolean? = null
+    ): InventoryAdjustmentDto
+    @PUT("inventory-adjustments/{id}")
+    suspend fun updateInventoryAdjustment(@Path("id") id: Int, @Body dto: InventoryAdjustmentDto): InventoryAdjustmentDto
+    @POST("inventory-adjustments/{id}/post")
+    suspend fun postInventoryAdjustment(@Path("id") id: Int): InventoryAdjustmentDto
+    @POST("inventory-adjustments/{id}/reverse")
+    suspend fun reverseInventoryAdjustment(@Path("id") id: Int): InventoryAdjustmentDto
+    @DELETE("inventory-adjustments/{id}")
+    suspend fun deleteInventoryAdjustment(@Path("id") id: Int): ApiStatusResponse
+
+    @GET("stock-counts")
+    suspend fun getStockCountSessions(): List<StockCountSessionDto>
+    @POST("stock-counts")
+    suspend fun createStockCountSession(@Body dto: StockCountSessionDto): StockCountSessionDto
+    @PUT("stock-counts/{id}/items")
+    suspend fun updateStockCountItems(@Path("id") id: Int, @Body dto: StockCountSessionDto): StockCountSessionDto
+    @POST("stock-counts/{id}/scan")
+    suspend fun scanBarcodeInCountSession(@Path("id") id: Int, @Body req: StockCountScanRequest): StockCountSessionDto
+    @POST("stock-counts/{id}/refresh-snapshot")
+    suspend fun refreshStockCountSnapshot(@Path("id") id: Int): StockCountSessionDto
+    @POST("stock-counts/{id}/post")
+    suspend fun postStockCountSession(
+        @Path("id") id: Int,
+        @Query("allowConflicts") allowConflicts: Boolean? = null
+    ): StockCountSessionDto
+    @POST("stock-counts/{id}/cancel")
+    suspend fun cancelStockCountSession(@Path("id") id: Int): StockCountSessionDto
+
+    @GET("inventory/reconciliation")
+    suspend fun getInventoryReconciliation(): InventoryReconciliationReportDto
 
     @GET("stock-movements")
-    suspend fun getStockMovements(): List<StockMovementDto>
+    suspend fun getStockMovements(
+        @Query("productId") productId: Int? = null,
+        @Query("warehouseId") warehouseId: Int? = null,
+        @Query("movementType") movementType: String? = null,
+        @Query("from") from: String? = null,
+        @Query("to") to: String? = null
+    ): List<StockMovementDto>
 
     @GET("accounts")
     suspend fun getAccounts(): List<AccountDto>

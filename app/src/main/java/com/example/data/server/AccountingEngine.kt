@@ -7,6 +7,7 @@ import com.example.security.AuditSanitizer
 import com.example.security.PasswordHasher
 import com.example.ui.defaultAccountantPermissions
 import com.example.ui.defaultAllPermissions
+import com.example.util.InventoryMath
 import com.example.util.MoneyMath
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -19,6 +20,8 @@ import kotlin.math.abs
 
 class AccountingEngine(internal val db: AppDatabase) {
     internal val dao = db.dao()
+    val inventory = InventoryEngine(this)
+    val inventoryControl = InventoryControlEngine(this, inventory)
     private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
     private val permListType = Types.newParameterizedType(List::class.java, SectionPermissionDto::class.java)
     private val permAdapter = moshi.adapter<List<SectionPermissionDto>>(permListType)
@@ -59,6 +62,8 @@ class AccountingEngine(internal val db: AppDatabase) {
         "payment_voucher" -> dao.getPaymentVouchers().maxOfOrNull { it.no }
         "expense" -> dao.getExpenses().maxOfOrNull { it.no }
         "opening_batch" -> dao.getOpeningBalanceBatches().maxOfOrNull { it.no }
+        "warehouse_transfer" -> dao.getWarehouseTransfers().maxOfOrNull { it.no }
+        "stock_count" -> dao.getStockCountSessions().maxOfOrNull { it.no }
         else -> dao.getSequence(name)?.currentNo
     }
 
@@ -100,7 +105,9 @@ class AccountingEngine(internal val db: AppDatabase) {
         receiptVoucher = peekNextNo("receipt_voucher"),
         paymentVoucher = peekNextNo("payment_voucher"),
         expense = peekNextNo("expense"),
-        openingBatch = peekNextNo("opening_batch")
+        openingBatch = peekNextNo("opening_batch"),
+        warehouseTransfer = peekNextNo("warehouse_transfer"),
+        stockCount = peekNextNo("stock_count")
     )
 
     suspend fun audit(table: String, action: String, summary: String, userName: String = "النظام") {
@@ -217,6 +224,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 createMonthlyPeriodsInternal(fyId, yr)
             }
         }
+        inventory.ensurePolicy()
     }
 
     private suspend fun createMonthlyPeriodsInternal(fiscalYearId: Int, year: Int) {
@@ -272,18 +280,24 @@ class AccountingEngine(internal val db: AppDatabase) {
         val whMainId = dao.insertWarehouse(
             WarehouseEntity(
                 no = 1,
+                code = "WH-001",
                 name = "المستودع الرئيسي",
                 address = "الحي الصناعي الثاني - الرياض",
                 phone = "0118765432",
+                description = "المستودع المركزي للتوريد والتوزيع",
+                isActive = true,
                 branchId = branchId
             )
         ).toInt()
         dao.insertWarehouse(
             WarehouseEntity(
                 no = 2,
+                code = "WH-002",
                 name = "مستودع المعرض",
                 address = "طريق الملك فهد",
                 phone = "0112349900",
+                description = "مستودع صالة البيع المباشر",
+                isActive = true,
                 branchId = branchId
             )
         )
@@ -434,7 +448,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 ProductEntity(no = no, name = name, barcode = barcode, categoryId = catId, isStopped = false, notes = "منتج معتمد")
             ).toInt()
             val sid = dao.insertProductStock(
-                ProductStockEntity(productId = pid, warehouseId = whMainId, quantity = qty)
+                ProductStockEntity(productId = pid, warehouseId = whMainId, quantity = qty, avgCostBase = purchP, updatedAt = nowTimestamp())
             ).toInt()
             dao.insertProductUnit(
                 ProductUnitEntity(productStockId = sid, unitId = uPiece, isBaseUnit = true, factor = 1.0, salePrice = saleP, purchasePrice = purchP, costPrice = purchP)
@@ -522,6 +536,8 @@ class AccountingEngine(internal val db: AppDatabase) {
         dao.saveSequence(SequenceEntity("sales_return", 100))
         dao.saveSequence(SequenceEntity("purchase_return", 100))
         dao.saveSequence(SequenceEntity("adjustment", 100))
+        dao.saveSequence(SequenceEntity("warehouse_transfer", 0))
+        dao.saveSequence(SequenceEntity("stock_count", 0))
 
         audit("System", "SEED", "تم تهيئة قاعدة البيانات والشجرة المحاسبية بنجاح")
     }
@@ -533,11 +549,12 @@ class AccountingEngine(internal val db: AppDatabase) {
         val pReturns = dao.getPurchaseReturns().filter { it.status == "posted" }
         val stocks = dao.getAllProductStocks()
         val pUnits = dao.getAllProductUnits()
+        val products = dao.getProducts()
+        val productsById = products.associateBy { it.id }
 
         val inventoryVal = MoneyMath.sum(stocks.map { st ->
-            val u = pUnits.firstOrNull { it.productStockId == st.id && it.isBaseUnit }
-                ?: pUnits.firstOrNull { it.productStockId == st.id }
-            MoneyMath.multiply(st.quantity, u?.costPrice ?: 0.0)
+            val avg = inventory.effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
+            InventoryMath.computeLineValue(st.quantity, avg)
         })
         val postedJeIds = dao.getJournalEntries()
             .filter { it.status == "posted" || it.status == "reversed" }
@@ -561,10 +578,10 @@ class AccountingEngine(internal val db: AppDatabase) {
             totalPurchaseReturns = MoneyMath.sum(pReturns.map { if (it.baseNetAmount > 0.0) it.baseNetAmount else it.netAmount }),
             inventoryValue = inventoryVal,
             cashBalance = cashBal,
-            productsCount = dao.getProducts().size,
+            productsCount = products.size,
             customersCount = dao.getCustomers().size,
             suppliersCount = dao.getSuppliers().size,
-            lowStockCount = stocks.count { it.quantity <= 5.0 }
+            lowStockCount = stocks.count { it.quantity <= (productsById[it.productId]?.minStockLevel ?: 5.0) }
         )
     }
 
@@ -575,12 +592,14 @@ class AccountingEngine(internal val db: AppDatabase) {
         val units = dao.getUnits().associateBy { it.id }
         val stocks = dao.getAllProductStocks()
         val pUnits = dao.getAllProductUnits()
+        val batches = dao.getProductBatches()
 
         return products.map { p ->
-            val stock = stocks.firstOrNull { it.productId == p.id }
-            val wh = stock?.let { warehouses[it.warehouseId] }
-            val unitDtos = if (stock != null) {
-                pUnits.filter { it.productStockId == stock.id }.map { pu ->
+            val prodStocks = stocks.filter { it.productId == p.id }
+            val primaryStock = prodStocks.firstOrNull { it.warehouseId == 1 } ?: prodStocks.firstOrNull()
+            val wh = primaryStock?.let { warehouses[it.warehouseId] }
+            val unitDtos = if (primaryStock != null) {
+                pUnits.filter { it.productStockId == primaryStock.id }.map { pu ->
                     ProductUnitDto(
                         id = pu.id,
                         productStockId = pu.productStockId,
@@ -595,6 +614,28 @@ class AccountingEngine(internal val db: AppDatabase) {
                 }
             } else emptyList()
 
+            val whStockDtos = prodStocks.mapNotNull { st ->
+                val w = warehouses[st.warehouseId] ?: return@mapNotNull null
+                val avg = inventory.effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
+                val activeBatchCnt = batches.count { it.productId == p.id && it.warehouseId == st.warehouseId && it.remainingQtyBase > 0.0001 && it.status != "BLOCKED" }
+                ProductWarehouseStockDto(
+                    productStockId = st.id,
+                    warehouseId = st.warehouseId,
+                    warehouseCode = w.code.ifBlank { "WH-${w.no.toString().padStart(3, '0')}" },
+                    warehouseName = w.name,
+                    isWarehouseActive = w.isActive,
+                    quantity = MoneyMath.round(st.quantity, 4),
+                    avgCostBase = MoneyMath.round(avg, 6),
+                    valuation = InventoryMath.computeLineValue(st.quantity, avg),
+                    activeBatchesCount = activeBatchCnt
+                )
+            }
+            val totalQtyAll = MoneyMath.sum(whStockDtos.map { it.quantity }, 4)
+            val primaryAvg = primaryStock?.let { inventory.effectiveAvgCost(it, pUnits.filter { u -> u.productStockId == it.id }) }
+                ?: whStockDtos.firstOrNull()?.avgCostBase ?: 0.0
+            val activeBatches = batches.filter { it.productId == p.id && it.remainingQtyBase > 0.0001 && it.status != "BLOCKED" }
+            val earliestExp = activeBatches.mapNotNull { it.expiryDate?.takeIf { d -> d.isNotBlank() } }.minOrNull() ?: p.expiryDate
+
             ProductDto(
                 id = p.id,
                 no = p.no,
@@ -602,19 +643,33 @@ class AccountingEngine(internal val db: AppDatabase) {
                 barcode = p.barcode,
                 categoryId = p.categoryId,
                 categoryName = categories[p.categoryId]?.name ?: "",
-                warehouseId = stock?.warehouseId ?: 1,
+                warehouseId = primaryStock?.warehouseId ?: 1,
                 warehouseName = wh?.name ?: "المستودع الرئيسي",
-                productStockId = stock?.id ?: 0,
-                currentQuantity = stock?.quantity ?: 0.0,
+                productStockId = primaryStock?.id ?: 0,
+                currentQuantity = MoneyMath.round(primaryStock?.quantity ?: 0.0, 4),
+                totalQuantityAllWarehouses = totalQtyAll,
+                avgCostBase = MoneyMath.round(primaryAvg, 6),
+                unitPrecision = p.unitPrecision,
+                trackBatch = p.trackBatch,
+                trackExpiry = p.trackExpiry,
+                allowNegativeStock = p.allowNegativeStock,
+                minStockLevel = p.minStockLevel,
                 isStopped = p.isStopped,
                 expiryDate = p.expiryDate,
                 notes = p.notes,
-                units = unitDtos
+                units = unitDtos,
+                warehouseStocks = whStockDtos,
+                activeBatchesCount = activeBatches.size,
+                earliestExpiryDate = earliestExp
             )
         }
     }
 
     suspend fun saveProduct(dto: ProductDto): ProductDto {
+        val cleanName = dto.name.trim()
+        if (cleanName.isBlank()) throw IllegalStateException("اسم الصنف مطلوب")
+        val cleanBarcode = inventory.validateUniqueBarcode(dto.barcode, dto.id)
+        val safePrecision = dto.unitPrecision.coerceIn(0, 6)
         val no = if (dto.id > 0) {
             dao.getProductById(dto.id)?.no ?: if (dto.no > 0) dto.no else nextSeq("product", 1001)
         } else {
@@ -625,12 +680,17 @@ class AccountingEngine(internal val db: AppDatabase) {
                 ProductEntity(
                     id = dto.id,
                     no = no,
-                    name = dto.name,
-                    barcode = dto.barcode,
+                    name = cleanName,
+                    barcode = cleanBarcode,
                     categoryId = dto.categoryId,
                     isStopped = dto.isStopped,
-                    expiryDate = dto.expiryDate,
-                    notes = dto.notes
+                    expiryDate = dto.expiryDate?.trim()?.takeIf { it.isNotEmpty() },
+                    notes = dto.notes,
+                    unitPrecision = safePrecision,
+                    trackBatch = dto.trackBatch,
+                    trackExpiry = dto.trackExpiry,
+                    allowNegativeStock = dto.allowNegativeStock,
+                    minStockLevel = dto.minStockLevel.coerceAtLeast(0.0)
                 )
             )
             dto.id
@@ -638,31 +698,58 @@ class AccountingEngine(internal val db: AppDatabase) {
             dao.insertProduct(
                 ProductEntity(
                     no = no,
-                    name = dto.name,
-                    barcode = dto.barcode,
+                    name = cleanName,
+                    barcode = cleanBarcode,
                     categoryId = dto.categoryId,
                     isStopped = dto.isStopped,
-                    expiryDate = dto.expiryDate,
-                    notes = dto.notes
+                    expiryDate = dto.expiryDate?.trim()?.takeIf { it.isNotEmpty() },
+                    notes = dto.notes,
+                    unitPrecision = safePrecision,
+                    trackBatch = dto.trackBatch,
+                    trackExpiry = dto.trackExpiry,
+                    allowNegativeStock = dto.allowNegativeStock,
+                    minStockLevel = dto.minStockLevel.coerceAtLeast(0.0)
                 )
             ).toInt()
         }
 
         val whId = if (dto.warehouseId > 0) dto.warehouseId else 1
-        var stock = dao.getStock(pid, whId)
+        val unitsToSave = if (dto.units.isNotEmpty()) dto.units else listOf(
+            ProductUnitDto(unitId = 1, isBaseUnit = true, factor = 1.0, salePrice = 100.0, purchasePrice = 70.0, costPrice = 70.0)
+        )
+        val baseUnitDto = unitsToSave.firstOrNull { it.isBaseUnit } ?: unitsToSave.first()
+        val initialBaseCost = when {
+            baseUnitDto.costPrice > 0.0 -> MoneyMath.divide(baseUnitDto.costPrice, if (baseUnitDto.factor > 0) baseUnitDto.factor else 1.0, 6)
+            baseUnitDto.purchasePrice > 0.0 -> MoneyMath.divide(baseUnitDto.purchasePrice, if (baseUnitDto.factor > 0) baseUnitDto.factor else 1.0, 6)
+            dto.avgCostBase > 0.0 -> dto.avgCostBase
+            else -> 0.0
+        }
+
+        val stock = dao.getStock(pid, whId)
         val stockId = if (stock == null) {
-            dao.insertProductStock(ProductStockEntity(productId = pid, warehouseId = whId, quantity = dto.currentQuantity)).toInt()
+            dao.insertProductStock(
+                ProductStockEntity(
+                    productId = pid,
+                    warehouseId = whId,
+                    quantity = dto.currentQuantity,
+                    avgCostBase = initialBaseCost,
+                    updatedAt = nowTimestamp()
+                )
+            ).toInt()
         } else {
-            if (dto.id == 0) {
-                dao.updateProductStock(stock.copy(quantity = dto.currentQuantity))
+            if (dto.id == 0 || stock.avgCostBase <= 0.000001) {
+                dao.updateProductStock(
+                    stock.copy(
+                        quantity = if (dto.id == 0) dto.currentQuantity else stock.quantity,
+                        avgCostBase = if (stock.avgCostBase <= 0.000001) initialBaseCost else stock.avgCostBase,
+                        updatedAt = nowTimestamp()
+                    )
+                )
             }
             stock.id
         }
 
         dao.deleteProductUnitsByStock(stockId)
-        val unitsToSave = if (dto.units.isNotEmpty()) dto.units else listOf(
-            ProductUnitDto(unitId = 1, isBaseUnit = true, factor = 1.0, salePrice = 100.0, purchasePrice = 70.0, costPrice = 70.0)
-        )
         for (u in unitsToSave) {
             dao.insertProductUnit(
                 ProductUnitEntity(
@@ -676,7 +763,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 )
             )
         }
-        audit("Product", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ المنتج: ${dto.name}")
+        audit("Product", if (dto.id > 0) "UPDATE" else "CREATE", "حفظ المنتج: $cleanName")
         return getProductsDto().first { it.id == pid }
     }
 
@@ -687,6 +774,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 throw IllegalStateException("لا يمكن تعديل فاتورة مبيعات مرحلة")
             }
         }
+        val wh = inventory.requireActiveWarehouse(dto.warehouseId)
         val dateStr = dto.date.ifBlank { today() }
         val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
         val no = if (dto.id > 0) {
@@ -700,7 +788,7 @@ class AccountingEngine(internal val db: AppDatabase) {
         )
         val baseNet = MoneyMath.toBase(totals.netAmount, fxRate)
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
-        val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
+        val whBranchId = wh.branchId ?: dto.branchId ?: 1
 
         val invId = db.withTransaction {
             val entity = InvoiceSalesEntity(
@@ -732,21 +820,23 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
 
             for (item in dto.items) {
-                val stockId = if (item.productStockId > 0) item.productStockId else {
-                    dao.getStock(item.productId, dto.warehouseId)?.id
-                        ?: dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = dto.warehouseId, quantity = 0.0)).toInt()
-                }
+                val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val validatedQty = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية البيع (${prod.name})")
+                val stock = inventory.ensureStockWithUnits(item.productId, dto.warehouseId)
                 dao.insertSalesInvoiceItem(
                     InvoiceSalesItemEntity(
                         invoiceId = id,
-                        productStockId = stockId,
+                        productStockId = stock.id,
                         productId = item.productId,
-                        productName = item.productName,
+                        productName = item.productName.ifBlank { prod.name },
                         unitName = item.unitName.ifBlank { "حبة" },
                         factor = if (item.factor > 0) item.factor else 1.0,
-                        quantity = item.quantity,
+                        quantity = validatedQty,
                         price = item.price,
-                        discount = item.discount
+                        discount = item.discount,
+                        batchId = item.batchId,
+                        batchNo = item.batchNo,
+                        expiryDate = item.expiryDate
                     )
                 )
             }
@@ -770,7 +860,10 @@ class AccountingEngine(internal val db: AppDatabase) {
                 factor = it.factor,
                 quantity = it.quantity,
                 price = it.price,
-                discount = it.discount
+                discount = it.discount,
+                batchId = it.batchId,
+                batchNo = it.batchNo,
+                expiryDate = it.expiryDate
             )
         }
         val baseNet = if (inv.baseNetAmount > 0.0) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
@@ -804,9 +897,11 @@ class AccountingEngine(internal val db: AppDatabase) {
     }
 
     suspend fun postSalesInvoice(invoiceId: Int): SalesInvoiceDto {
+        val policy = inventory.ensurePolicy()
         db.withTransaction {
             val inv = dao.getSalesInvoiceById(invoiceId) ?: throw IllegalStateException("فاتورة المبيعات غير موجودة")
             if (inv.status == "posted") throw IllegalStateException("الفاتورة مرحلة مسبقاً")
+            val wh = inventory.requireActiveWarehouse(inv.warehouseId)
             val items = dao.getSalesInvoiceItems(inv.id)
             if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
             val period = requireOpenPeriod(inv.date)
@@ -815,35 +910,83 @@ class AccountingEngine(internal val db: AppDatabase) {
 
             var totalCost = 0.0
             for (item in items) {
-                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
-                val stock = dao.getProductStockById(item.productStockId)
-                    ?: dao.getStock(item.productId, inv.warehouseId)
-                    ?: continue
-                val beforeQty = stock.quantity
-                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 4)
-                dao.updateProductStock(stock.copy(quantity = afterQty))
+                val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف (${item.productName}) غير موجود")
+                val validatedQty = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية البيع (${prod.name})")
+                val baseQty = MoneyMath.multiply(validatedQty, item.factor, 6)
+                val stock = inventory.ensureStockWithUnits(prod.id, inv.warehouseId)
+                val units = dao.getProductUnitsByStock(stock.id)
 
-                val baseUnit = dao.getProductUnitsByStock(stock.id).firstOrNull { it.isBaseUnit }
-                val unitCost = baseUnit?.costPrice ?: 0.0
-                val lineCost = MoneyMath.multiply(unitCost, baseQty)
-                totalCost = MoneyMath.add(totalCost, lineCost)
+                val allowNeg = InventoryMath.resolveAllowNegative(prod.allowNegativeStock, policy.allowNegativeStock)
+                InventoryMath.assertStockAvailable(prod.name, wh.name, stock.quantity, baseQty, allowNeg)
 
-                dao.insertStockMovement(
-                    StockMovementEntity(
-                        productId = stock.productId,
-                        warehouseId = stock.warehouseId,
-                        date = inv.date,
-                        movementType = "SALE_OUT",
-                        referenceType = "INVOICE_SALES",
-                        referenceId = inv.id,
-                        quantityBaseOut = baseQty,
-                        beforeQtyBase = beforeQty,
-                        afterQtyBase = afterQty,
-                        unitCostBase = unitCost,
-                        totalCost = lineCost,
-                        note = "ترحيل فاتورة مبيعات #${inv.no}"
-                    )
+                val allocations = inventory.consumeFromBatches(
+                    product = prod,
+                    warehouseId = inv.warehouseId,
+                    qtyBase = baseQty,
+                    preferredBatchId = item.batchId,
+                    preferredBatchNo = item.batchNo
                 )
+
+                val beforeQty = stock.quantity
+                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 6)
+                val stockUnitCost = inventory.effectiveAvgCost(stock, units)
+                dao.updateProductStock(stock.copy(quantity = afterQty, avgCostBase = stockUnitCost, updatedAt = nowTimestamp()))
+
+                if (allocations.isNotEmpty()) {
+                    var runningQty = beforeQty
+                    for (alloc in allocations) {
+                        val unitCost = if (alloc.unitCostBase > 0.000001) alloc.unitCostBase else stockUnitCost
+                        val allocCost = InventoryMath.computeLineValue(alloc.allocatedQtyBase, unitCost)
+                        totalCost = MoneyMath.add(totalCost, allocCost)
+                        val stepAfter = MoneyMath.subtract(runningQty, alloc.allocatedQtyBase, 6)
+                        dao.insertStockMovement(
+                            StockMovementEntity(
+                                productId = stock.productId,
+                                warehouseId = stock.warehouseId,
+                                date = inv.date,
+                                movementType = "SALE_OUT",
+                                referenceType = "INVOICE_SALES",
+                                referenceId = inv.id,
+                                quantityBaseOut = alloc.allocatedQtyBase,
+                                beforeQtyBase = runningQty,
+                                afterQtyBase = stepAfter,
+                                unitCostBase = unitCost,
+                                totalCost = allocCost,
+                                unitName = item.unitName,
+                                factor = item.factor,
+                                batchId = alloc.batchId,
+                                batchNo = alloc.batchNo,
+                                createdBy = "النظام",
+                                createdAt = nowTimestamp(),
+                                note = "ترحيل فاتورة مبيعات #${inv.no}"
+                            )
+                        )
+                        runningQty = stepAfter
+                    }
+                } else {
+                    val lineCost = InventoryMath.computeLineValue(baseQty, stockUnitCost)
+                    totalCost = MoneyMath.add(totalCost, lineCost)
+                    dao.insertStockMovement(
+                        StockMovementEntity(
+                            productId = stock.productId,
+                            warehouseId = stock.warehouseId,
+                            date = inv.date,
+                            movementType = "SALE_OUT",
+                            referenceType = "INVOICE_SALES",
+                            referenceId = inv.id,
+                            quantityBaseOut = baseQty,
+                            beforeQtyBase = beforeQty,
+                            afterQtyBase = afterQty,
+                            unitCostBase = stockUnitCost,
+                            totalCost = lineCost,
+                            unitName = item.unitName,
+                            factor = item.factor,
+                            createdBy = "النظام",
+                            createdAt = nowTimestamp(),
+                            note = "ترحيل فاتورة مبيعات #${inv.no}"
+                        )
+                    )
+                }
             }
 
             val subtotalForeign = MoneyMath.subtract(inv.totalAmount, inv.discountTotal).coerceAtLeast(0.0)
@@ -997,17 +1140,22 @@ class AccountingEngine(internal val db: AppDatabase) {
                 dao.insertSalesReturn(entity).toInt()
             }
             for (it in dto.items) {
+                val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val validatedQty = InventoryMath.requirePositivePrecision(it.quantity, prod.unitPrecision, "كمية المرتجع (${prod.name})")
                 dao.insertSalesReturnItem(
                     SalesReturnItemEntity(
                         salesReturnId = savedId,
                         productId = it.productId,
                         productStockId = it.productStockId,
-                        productName = it.productName,
+                        productName = it.productName.ifBlank { prod.name },
                         unitName = it.unitName.ifBlank { "حبة" },
                         factor = if (it.factor > 0) it.factor else 1.0,
-                        quantity = it.quantity,
+                        quantity = validatedQty,
                         price = it.price,
-                        total = MoneyMath.multiply(it.quantity, it.price)
+                        total = MoneyMath.multiply(validatedQty, it.price),
+                        batchId = it.batchId,
+                        batchNo = it.batchNo,
+                        expiryDate = it.expiryDate
                     )
                 )
             }
@@ -1031,7 +1179,10 @@ class AccountingEngine(internal val db: AppDatabase) {
                 unitName = it.unitName,
                 factor = it.factor,
                 quantity = it.quantity,
-                price = it.price
+                price = it.price,
+                batchId = it.batchId,
+                batchNo = it.batchNo,
+                expiryDate = it.expiryDate
             )
         }
         val baseNet = if (sr.baseNetAmount > 0.0) sr.baseNetAmount else MoneyMath.toBase(sr.netAmount, sr.exchangeRate)
@@ -1063,20 +1214,55 @@ class AccountingEngine(internal val db: AppDatabase) {
         db.withTransaction {
             val sr = dao.getSalesReturnById(id) ?: throw IllegalStateException("مردود المبيعات غير موجود")
             if (sr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+            inventory.requireActiveWarehouse(sr.warehouseId)
             val period = requireOpenPeriod(sr.date)
             val (curr, fxRate) = resolveCurrencyAndRate(sr.currencyId, sr.exchangeRate)
             val isForeign = !curr.isDefault
 
+            val origSaleMovements = dao.getStockMovementsByReference("INVOICE_SALES", sr.saleId)
+                .filter { it.movementType == "SALE_OUT" }
+
             val items = dao.getSalesReturnItems(sr.id)
+            var totalReturnedCost = 0.0
             for (item in items) {
-                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
-                val stock = dao.getStock(item.productId, sr.warehouseId)
-                    ?: dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = sr.warehouseId, quantity = 0.0)).let {
-                        dao.getProductStockById(it.toInt())!!
-                    }
+                val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 6)
+                val stock = inventory.ensureStockWithUnits(item.productId, sr.warehouseId)
+                val units = dao.getProductUnitsByStock(stock.id)
+
+                val origMove = origSaleMovements.firstOrNull { it.productId == item.productId && (item.batchId == null || it.batchId == item.batchId) }
+                    ?: origSaleMovements.firstOrNull { it.productId == item.productId }
+                val currentWac = inventory.effectiveAvgCost(stock, units)
+                val returnUnitCost = origMove?.unitCostBase?.takeIf { it > 0.000001 } ?: currentWac
+                val lineCost = InventoryMath.computeLineValue(baseQty, returnUnitCost)
+                totalReturnedCost = MoneyMath.add(totalReturnedCost, lineCost)
+
+                var batchId = item.batchId ?: origMove?.batchId
+                var batchNo = item.batchNo ?: origMove?.batchNo
+                if (batchId != null) {
+                    inventory.restoreToBatch(batchId, baseQty)
+                } else if (prod.trackBatch || prod.trackExpiry || !batchNo.isNullOrBlank() || !item.expiryDate.isNullOrBlank()) {
+                    val (bId, bNo) = inventory.receiveIntoBatch(
+                        product = prod,
+                        warehouseId = sr.warehouseId,
+                        batchNoRaw = batchNo ?: "SR-${sr.invoiceNo}",
+                        mfgDate = null,
+                        expiryDate = item.expiryDate,
+                        qtyBase = baseQty,
+                        unitCostBase = returnUnitCost,
+                        sourceType = "SALES_RETURN",
+                        sourceId = sr.id
+                    )
+                    batchId = bId
+                    batchNo = bNo
+                }
+
                 val beforeQty = stock.quantity
-                val afterQty = MoneyMath.add(beforeQty, baseQty, 4)
-                dao.updateProductStock(stock.copy(quantity = afterQty))
+                val afterQty = MoneyMath.add(beforeQty, baseQty, 6)
+                val newWac = InventoryMath.computeWac(beforeQty, currentWac, baseQty, returnUnitCost)
+                dao.updateProductStock(stock.copy(quantity = afterQty, avgCostBase = newWac, updatedAt = nowTimestamp()))
+                inventory.syncBaseCostToUnits(stock.id, newWac)
+
                 dao.insertStockMovement(
                     StockMovementEntity(
                         productId = item.productId,
@@ -1088,6 +1274,14 @@ class AccountingEngine(internal val db: AppDatabase) {
                         quantityBaseIn = baseQty,
                         beforeQtyBase = beforeQty,
                         afterQtyBase = afterQty,
+                        unitCostBase = returnUnitCost,
+                        totalCost = lineCost,
+                        unitName = item.unitName,
+                        factor = item.factor,
+                        batchId = batchId,
+                        batchNo = batchNo,
+                        createdBy = "النظام",
+                        createdAt = nowTimestamp(),
                         note = "ترحيل مردود مبيعات #${sr.invoiceNo}"
                     )
                 )
@@ -1113,6 +1307,8 @@ class AccountingEngine(internal val db: AppDatabase) {
             val creditAcc = dao.getAccountBySystemKey(creditKey)!!
             val srAcc = dao.getAccountBySystemKey("SALES_RETURN")!!
             val taxOutAcc = dao.getAccountBySystemKey("TAX_OUTPUT")!!
+            val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
+            val cogsAcc = dao.getAccountBySystemKey("COGS")!!
 
             val jeId = dao.insertJournalEntry(
                 JournalEntryEntity(
@@ -1158,6 +1354,20 @@ class AccountingEngine(internal val db: AppDatabase) {
                     customerId = sr.customerId, invoiceNo = sr.invoiceNo, note = "تسوية مردود مبيعات"
                 )
             )
+            if (MoneyMath.isPositive(totalReturnedCost)) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
+                        debit = totalReturnedCost, credit = 0.0, invoiceNo = sr.invoiceNo, note = "إرجاع بضاعة للمخزون (مردود مبيعات #${sr.invoiceNo})"
+                    )
+                )
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = cogsAcc.id, accountCode = cogsAcc.code, accountName = cogsAcc.name,
+                        debit = 0.0, credit = totalReturnedCost, invoiceNo = sr.invoiceNo, note = "عكس تكلفة البضاعة المباعة"
+                    )
+                )
+            }
 
             dao.updateSalesReturn(sr.copy(status = "posted", currencyId = curr.id, exchangeRate = fxRate, baseNetAmount = baseNet, financialPeriodId = period.id))
             audit("SalesReturn", "POST", "ترحيل مردود مبيعات #${sr.invoiceNo}")
@@ -1216,19 +1426,24 @@ class AccountingEngine(internal val db: AppDatabase) {
                 dao.insertPurchaseInvoice(entity).toInt()
             }
             for (it in dto.items) {
-                val lineNet = MoneyMath.subtract(MoneyMath.multiply(it.quantity, it.price), it.discount)
+                val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val validatedQty = InventoryMath.requirePositivePrecision(it.quantity, prod.unitPrecision, "كمية الشراء (${prod.name})")
+                val lineNet = MoneyMath.subtract(MoneyMath.multiply(validatedQty, it.price), it.discount)
                 dao.insertPurchaseInvoiceItem(
                     InvoicePurchaseItemEntity(
                         invoiceId = savedId,
                         productId = it.productId,
                         productUnitId = it.productUnitId,
-                        productName = it.productName,
+                        productName = it.productName.ifBlank { prod.name },
                         unitName = it.unitName.ifBlank { "حبة" },
                         factor = if (it.factor > 0) it.factor else 1.0,
-                        quantity = it.quantity,
+                        quantity = validatedQty,
                         price = it.price,
                         discount = it.discount,
-                        total = lineNet
+                        total = lineNet,
+                        batchNo = it.batchNo,
+                        manufacturingDate = it.manufacturingDate,
+                        expiryDate = it.expiryDate
                     )
                 )
             }
@@ -1252,7 +1467,10 @@ class AccountingEngine(internal val db: AppDatabase) {
                 factor = it.factor,
                 quantity = it.quantity,
                 price = it.price,
-                discount = it.discount
+                discount = it.discount,
+                batchNo = it.batchNo,
+                manufacturingDate = it.manufacturingDate,
+                expiryDate = it.expiryDate
             )
         }
         val baseNet = if (inv.baseNetAmount > 0.0) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
@@ -1289,6 +1507,7 @@ class AccountingEngine(internal val db: AppDatabase) {
         db.withTransaction {
             val inv = dao.getPurchaseInvoiceById(invoiceId) ?: throw IllegalStateException("فاتورة المشتريات غير موجودة")
             if (inv.status == "posted") throw IllegalStateException("الفاتورة مرحلة مسبقاً")
+            inventory.requireActiveWarehouse(inv.warehouseId)
             val items = dao.getPurchaseInvoiceItems(inv.id)
             if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
             val period = requireOpenPeriod(inv.date)
@@ -1296,15 +1515,39 @@ class AccountingEngine(internal val db: AppDatabase) {
             val isForeign = !curr.isDefault
 
             for (item in items) {
-                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
-                val existingStock = dao.getStock(item.productId, inv.warehouseId)
-                val stock = if (existingStock != null) existingStock else {
-                    val sid = dao.insertProductStock(ProductStockEntity(productId = item.productId, warehouseId = inv.warehouseId, quantity = 0.0)).toInt()
-                    dao.getProductStockById(sid)!!
-                }
+                val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val validatedQty = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية الشراء (${prod.name})")
+                val baseQty = MoneyMath.multiply(validatedQty, item.factor, 6)
+                val stock = inventory.ensureStockWithUnits(item.productId, inv.warehouseId)
+                val units = dao.getProductUnitsByStock(stock.id)
+
                 val beforeQty = stock.quantity
-                val afterQty = MoneyMath.add(beforeQty, baseQty, 4)
-                dao.updateProductStock(stock.copy(quantity = afterQty))
+                val currentWac = inventory.effectiveAvgCost(stock, units)
+                val lineNetBase = MoneyMath.toBase(item.total, fxRate)
+                val incomingUnitCostBase = MoneyMath.divide(lineNetBase, baseQty, 6)
+                val newWac = InventoryMath.computeWac(beforeQty, currentWac, baseQty, incomingUnitCostBase)
+                val afterQty = MoneyMath.add(beforeQty, baseQty, 6)
+
+                dao.updateProductStock(
+                    stock.copy(
+                        quantity = afterQty,
+                        avgCostBase = newWac,
+                        updatedAt = nowTimestamp()
+                    )
+                )
+                inventory.syncBaseCostToUnits(stock.id, newWac)
+
+                val (batchId, batchNo) = inventory.receiveIntoBatch(
+                    product = prod,
+                    warehouseId = inv.warehouseId,
+                    batchNoRaw = item.batchNo,
+                    mfgDate = item.manufacturingDate,
+                    expiryDate = item.expiryDate,
+                    qtyBase = baseQty,
+                    unitCostBase = incomingUnitCostBase,
+                    sourceType = "INVOICE_PURCHASE",
+                    sourceId = inv.id
+                )
 
                 dao.insertStockMovement(
                     StockMovementEntity(
@@ -1317,8 +1560,14 @@ class AccountingEngine(internal val db: AppDatabase) {
                         quantityBaseIn = baseQty,
                         beforeQtyBase = beforeQty,
                         afterQtyBase = afterQty,
-                        unitCostBase = MoneyMath.divide(MoneyMath.toBase(item.price, fxRate), item.factor),
-                        totalCost = MoneyMath.toBase(item.total, fxRate),
+                        unitCostBase = incomingUnitCostBase,
+                        totalCost = lineNetBase,
+                        unitName = item.unitName,
+                        factor = item.factor,
+                        batchId = batchId,
+                        batchNo = batchNo,
+                        createdBy = "النظام",
+                        createdAt = nowTimestamp(),
                         note = "ترحيل فاتورة مشتريات #${inv.invoiceNo}"
                     )
                 )
@@ -1457,17 +1706,22 @@ class AccountingEngine(internal val db: AppDatabase) {
                 dao.insertPurchaseReturn(entity).toInt()
             }
             for (it in dto.items) {
+                val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val validatedQty = InventoryMath.requirePositivePrecision(it.quantity, prod.unitPrecision, "كمية مردود الشراء (${prod.name})")
                 dao.insertPurchaseReturnItem(
                     PurchaseReturnItemEntity(
                         purchaseReturnId = savedId,
                         productId = it.productId,
                         productUnitId = it.productUnitId,
-                        productName = it.productName,
+                        productName = it.productName.ifBlank { prod.name },
                         unitName = it.unitName.ifBlank { "حبة" },
                         factor = if (it.factor > 0) it.factor else 1.0,
-                        quantity = it.quantity,
+                        quantity = validatedQty,
                         price = it.price,
-                        total = MoneyMath.multiply(it.quantity, it.price)
+                        total = MoneyMath.multiply(validatedQty, it.price),
+                        batchId = it.batchId,
+                        batchNo = it.batchNo,
+                        expiryDate = it.expiryDate
                     )
                 )
             }
@@ -1491,7 +1745,10 @@ class AccountingEngine(internal val db: AppDatabase) {
                 unitName = it.unitName,
                 factor = it.factor,
                 quantity = it.quantity,
-                price = it.price
+                price = it.price,
+                batchId = it.batchId,
+                batchNo = it.batchNo,
+                expiryDate = it.expiryDate
             )
         }
         val baseNet = if (pr.baseNetAmount > 0.0) pr.baseNetAmount else MoneyMath.toBase(pr.netAmount, pr.exchangeRate)
@@ -1520,34 +1777,94 @@ class AccountingEngine(internal val db: AppDatabase) {
     }
 
     suspend fun postPurchaseReturn(id: Int): PurchaseReturnDto {
+        val policy = inventory.ensurePolicy()
         db.withTransaction {
             val pr = dao.getPurchaseReturnById(id) ?: throw IllegalStateException("مردود المشتريات غير موجود")
             if (pr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+            val wh = inventory.requireActiveWarehouse(pr.warehouseId)
             val period = requireOpenPeriod(pr.date)
             val (curr, fxRate) = resolveCurrencyAndRate(pr.currencyId, pr.exchangeRate)
             val isForeign = !curr.isDefault
 
             val items = dao.getPurchaseReturnItems(pr.id)
+            var totalRemovedInventoryCost = 0.0
             for (item in items) {
-                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 4)
-                val stock = dao.getStock(item.productId, pr.warehouseId) ?: continue
-                val beforeQty = stock.quantity
-                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 4)
-                dao.updateProductStock(stock.copy(quantity = afterQty))
-                dao.insertStockMovement(
-                    StockMovementEntity(
-                        productId = item.productId,
-                        warehouseId = pr.warehouseId,
-                        date = pr.date,
-                        movementType = "PURCHASE_RETURN_OUT",
-                        referenceType = "PURCHASE_RETURN",
-                        referenceId = pr.id,
-                        quantityBaseOut = baseQty,
-                        beforeQtyBase = beforeQty,
-                        afterQtyBase = afterQty,
-                        note = "ترحيل مردود مشتريات #${pr.invoiceNo}"
-                    )
+                val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 6)
+                val stock = inventory.ensureStockWithUnits(item.productId, pr.warehouseId)
+                val units = dao.getProductUnitsByStock(stock.id)
+
+                val allowNeg = InventoryMath.resolveAllowNegative(prod.allowNegativeStock, policy.allowNegativeStock)
+                InventoryMath.assertStockAvailable(prod.name, wh.name, stock.quantity, baseQty, allowNeg)
+
+                val allocations = inventory.consumeFromBatches(
+                    product = prod,
+                    warehouseId = pr.warehouseId,
+                    qtyBase = baseQty,
+                    preferredBatchId = item.batchId,
+                    preferredBatchNo = item.batchNo
                 )
+
+                val beforeQty = stock.quantity
+                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 6)
+                val wac = inventory.effectiveAvgCost(stock, units)
+                dao.updateProductStock(stock.copy(quantity = afterQty, avgCostBase = wac, updatedAt = nowTimestamp()))
+
+                if (allocations.isNotEmpty()) {
+                    var running = beforeQty
+                    for (alloc in allocations) {
+                        val uCost = if (alloc.unitCostBase > 0.000001) alloc.unitCostBase else wac
+                        val lineCost = InventoryMath.computeLineValue(alloc.allocatedQtyBase, uCost)
+                        totalRemovedInventoryCost = MoneyMath.add(totalRemovedInventoryCost, lineCost)
+                        val stepAfter = MoneyMath.subtract(running, alloc.allocatedQtyBase, 6)
+                        dao.insertStockMovement(
+                            StockMovementEntity(
+                                productId = item.productId,
+                                warehouseId = pr.warehouseId,
+                                date = pr.date,
+                                movementType = "PURCHASE_RETURN_OUT",
+                                referenceType = "PURCHASE_RETURN",
+                                referenceId = pr.id,
+                                quantityBaseOut = alloc.allocatedQtyBase,
+                                beforeQtyBase = running,
+                                afterQtyBase = stepAfter,
+                                unitCostBase = uCost,
+                                totalCost = lineCost,
+                                unitName = item.unitName,
+                                factor = item.factor,
+                                batchId = alloc.batchId,
+                                batchNo = alloc.batchNo,
+                                createdBy = "النظام",
+                                createdAt = nowTimestamp(),
+                                note = "ترحيل مردود مشتريات #${pr.invoiceNo}"
+                            )
+                        )
+                        running = stepAfter
+                    }
+                } else {
+                    val lineCost = InventoryMath.computeLineValue(baseQty, wac)
+                    totalRemovedInventoryCost = MoneyMath.add(totalRemovedInventoryCost, lineCost)
+                    dao.insertStockMovement(
+                        StockMovementEntity(
+                            productId = item.productId,
+                            warehouseId = pr.warehouseId,
+                            date = pr.date,
+                            movementType = "PURCHASE_RETURN_OUT",
+                            referenceType = "PURCHASE_RETURN",
+                            referenceId = pr.id,
+                            quantityBaseOut = baseQty,
+                            beforeQtyBase = beforeQty,
+                            afterQtyBase = afterQty,
+                            unitCostBase = wac,
+                            totalCost = lineCost,
+                            unitName = item.unitName,
+                            factor = item.factor,
+                            createdBy = "النظام",
+                            createdAt = nowTimestamp(),
+                            note = "ترحيل مردود مشتريات #${pr.invoiceNo}"
+                        )
+                    )
+                }
             }
             val baseNet = MoneyMath.toBase(pr.netAmount, fxRate)
             val baseTax = MoneyMath.toBase(pr.taxAmount, fxRate)
@@ -1568,6 +1885,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 else -> "AP"
             }
             val debitAcc = dao.getAccountBySystemKey(debitKey)!!
+            val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
             val prAcc = dao.getAccountBySystemKey("PURCHASE_RETURN")!!
             val taxInAcc = dao.getAccountBySystemKey("TAX_INPUT")!!
 
@@ -1595,15 +1913,43 @@ class AccountingEngine(internal val db: AppDatabase) {
                     supplierId = pr.supplierId, invoiceNo = pr.invoiceNo, note = "تسوية مردود مشتريات"
                 )
             )
-            dao.insertJournalLine(
-                JournalLineEntity(
-                    journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
-                    debit = 0.0, credit = baseTotal,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = 0.0, foreignCredit = if (isForeign) pr.totalAmount else 0.0,
-                    invoiceNo = pr.invoiceNo, note = "مردود مشتريات"
+            if (MoneyMath.isPositive(totalRemovedInventoryCost)) {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
+                        debit = 0.0, credit = totalRemovedInventoryCost,
+                        invoiceNo = pr.invoiceNo, note = "صرف مخزون بمردود المشتريات #${pr.invoiceNo}"
+                    )
                 )
-            )
+                val priceVariance = MoneyMath.subtract(baseTotal, totalRemovedInventoryCost)
+                if (priceVariance > 0.005) {
+                    dao.insertJournalLine(
+                        JournalLineEntity(
+                            journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
+                            debit = 0.0, credit = priceVariance,
+                            invoiceNo = pr.invoiceNo, note = "فارق سعر مردود مشتريات"
+                        )
+                    )
+                } else if (priceVariance < -0.005) {
+                    dao.insertJournalLine(
+                        JournalLineEntity(
+                            journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
+                            debit = abs(priceVariance), credit = 0.0,
+                            invoiceNo = pr.invoiceNo, note = "فارق تكلفة مردود مشتريات"
+                        )
+                    )
+                }
+            } else {
+                dao.insertJournalLine(
+                    JournalLineEntity(
+                        journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
+                        debit = 0.0, credit = baseTotal,
+                        currencyId = curr.id, exchangeRate = fxRate,
+                        foreignDebit = 0.0, foreignCredit = if (isForeign) pr.totalAmount else 0.0,
+                        invoiceNo = pr.invoiceNo, note = "مردود مشتريات"
+                    )
+                )
+            }
             if (MoneyMath.isPositive(baseTax)) {
                 dao.insertJournalLine(
                     JournalLineEntity(
@@ -1623,92 +1969,12 @@ class AccountingEngine(internal val db: AppDatabase) {
     }
 
     suspend fun createAndPostInventoryAdjustment(dto: InventoryAdjustmentDto): InventoryAdjustmentDto {
-        val dateStr = dto.date.ifBlank { today() }
-        val adjId = db.withTransaction {
-            val period = requireOpenPeriod(dateStr)
-            val no = if (dto.no > 0) dto.no else nextSeq("adjustment", 101)
-            val id = dao.insertInventoryAdjustment(
-                InventoryAdjustmentEntity(no = no, date = dateStr, warehouseId = dto.warehouseId, status = "posted", note = dto.note)
-            ).toInt()
-
-            var totalVarianceValue = 0.0
-            for (item in dto.items) {
-                val stock = dao.getStock(item.productId, dto.warehouseId)
-                val systemQty = stock?.quantity ?: 0.0
-                val diff = MoneyMath.subtract(item.actualQty, systemQty, 4)
-                val unitCost = if (item.unitCost > 0) item.unitCost else {
-                    stock?.let { s -> dao.getProductUnitsByStock(s.id).firstOrNull { it.isBaseUnit }?.costPrice } ?: 0.0
-                }
-                dao.insertInventoryAdjustmentItem(
-                    InventoryAdjustmentItemEntity(
-                        adjustmentId = id,
-                        productId = item.productId,
-                        productName = item.productName,
-                        systemQty = systemQty,
-                        actualQty = item.actualQty,
-                        quantityDifference = diff,
-                        unitCost = unitCost,
-                        reason = item.reason
-                    )
-                )
-                if (stock != null && abs(diff) > 0.0001) {
-                    val lineVariance = MoneyMath.multiply(diff, unitCost)
-                    dao.updateProductStock(stock.copy(quantity = item.actualQty))
-                    dao.insertStockMovement(
-                        StockMovementEntity(
-                            productId = item.productId,
-                            warehouseId = dto.warehouseId,
-                            date = dateStr,
-                            movementType = "INVENTORY_COUNT",
-                            referenceType = "ADJUSTMENT",
-                            referenceId = id,
-                            quantityBaseIn = if (diff > 0) diff else 0.0,
-                            quantityBaseOut = if (diff < 0) abs(diff) else 0.0,
-                            beforeQtyBase = systemQty,
-                            afterQtyBase = item.actualQty,
-                            unitCostBase = unitCost,
-                            totalCost = lineVariance,
-                            note = "جرد مخزني #$no"
-                        )
-                    )
-                    totalVarianceValue = MoneyMath.add(totalVarianceValue, lineVariance)
-                }
-            }
-
-            if (!MoneyMath.isZero(totalVarianceValue)) {
-                val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
-                val adjAcc = dao.getAccountBySystemKey("ADJUSTMENT")!!
-                val jeId = dao.insertJournalEntry(
-                    JournalEntryEntity(
-                        entryNo = nextSeq("journal_entry"),
-                        date = dateStr,
-                        description = "قيد تسوية جرد مخزني #$no",
-                        sourceType = "ADJUSTMENT",
-                        sourceId = id,
-                        status = "posted",
-                        financialPeriodId = period.id,
-                        createdBy = "النظام",
-                        postedAt = nowTimestamp()
-                    )
-                ).toInt()
-                val v = MoneyMath.round(abs(totalVarianceValue))
-                if (totalVarianceValue > 0) {
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = v, credit = 0.0, note = "فائض جرد مخزني"))
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = 0.0, credit = v, note = "أرباح فروقات جرد"))
-                } else {
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = v, credit = 0.0, note = "خسائر عجز جرد"))
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 0.0, credit = v, note = "تخفيض مخزون بالعجز"))
-                }
-            }
-            audit("InventoryAdjustment", "POST", "اعتماد وترحيل جرد مخزني #$no")
-            id
-        }
-        val adj = dao.getInventoryAdjustmentById(adjId)!!
-        val wh = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }
-        val savedItems = dao.getInventoryAdjustmentItems(adjId).map {
-            InventoryAdjustmentItemDto(it.id, it.productId, it.productName, it.systemQty, it.actualQty, it.quantityDifference, it.unitCost, it.reason)
-        }
-        return InventoryAdjustmentDto(adjId, adj.no, dateStr, dto.warehouseId, wh?.name ?: "", "posted", dto.note, savedItems)
+        val draft = inventoryControl.saveAdjustmentDraft(
+            dto.copy(
+                items = dto.items.map { it.copy(reason = it.reason?.takeIf { r -> r.isNotBlank() } ?: dto.note?.takeIf { n -> n.isNotBlank() } ?: "جرد مخزني") }
+            )
+        )
+        return inventoryControl.postAdjustment(draft.id)
     }
 
     suspend fun getFinancialReport(): FinancialReportDto {

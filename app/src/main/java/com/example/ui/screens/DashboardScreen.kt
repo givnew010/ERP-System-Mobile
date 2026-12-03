@@ -113,6 +113,54 @@ fun DashboardScreen(
             }
         }
 
+        // Inventory Control Alerts (Phase 3)
+        val expiryAlerts = state.expiryAlerts
+        val recon = state.inventoryReconciliation
+        val hasExpiryAlert = (expiryAlerts?.expiredCount ?: 0) > 0 || (expiryAlerts?.expiringSoonCount ?: 0) > 0
+        val hasReconAlert = (recon?.negativeStockCount ?: 0) > 0 || (recon != null && !recon.isGlReconciled)
+        if (hasExpiryAlert || hasReconAlert) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if ((expiryAlerts?.expiredCount ?: 0) > 0 || (recon?.isGlReconciled == false)) DebitCrimsonBg.copy(alpha = 0.7f) else DraftAmberBg.copy(alpha = 0.7f),
+                border = BorderStroke(
+                    1.dp,
+                    if ((expiryAlerts?.expiredCount ?: 0) > 0 || (recon?.isGlReconciled == false)) DebitCrimson.copy(alpha = 0.45f) else DraftAmber.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Filled.Warning,
+                            contentDescription = "تنبيهات الرقابة المخزنية",
+                            tint = if ((expiryAlerts?.expiredCount ?: 0) > 0 || (recon?.isGlReconciled == false)) DebitCrimson else DraftAmber
+                        )
+                        Text("تنبيهات الرقابة المخزنية", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                    }
+                    if (hasExpiryAlert && expiryAlerts != null) {
+                        Text(
+                            "دفعات الصلاحية: ${expiryAlerts.expiredCount} منتهي الصلاحية • ${expiryAlerts.expiringSoonCount} قريب الانتهاء",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (recon != null && recon.negativeStockCount > 0) {
+                        Text("تنبيه: يوجد ${recon.negativeStockCount} صنف برصيد مخزني سالب", style = MaterialTheme.typography.bodySmall, color = DebitCrimson)
+                    }
+                    if (recon != null && !recon.isGlReconciled) {
+                        Text("فارق مطابقة المخزون مع حساب 1104: ${fmtMoney(recon.glValuationVariance)} ر.س", style = MaterialTheme.typography.bodySmall, color = DebitCrimson)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (hasExpiryAlert && (state.currentUser?.canView(AppSection.PRODUCT_BATCHES) != false)) {
+                            TextButton(onClick = { onNavigate(AppSection.PRODUCT_BATCHES) }) { Text("عرض الدفعات") }
+                        }
+                        if (hasReconAlert && (state.currentUser?.canView(AppSection.INVENTORY_VALUATION) != false)) {
+                            TextButton(onClick = { onNavigate(AppSection.INVENTORY_VALUATION) }) { Text("تقرير المطابقة") }
+                        }
+                    }
+                }
+            }
+        }
+
         // Financial Visual Bar Chart + Quick Actions
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val isWide = maxWidth >= 700.dp
@@ -316,9 +364,9 @@ private fun QuickActionsCard(
         Triple("فاتورة مبيعات", Icons.Filled.PointOfSale, AppSection.SALES_INVOICE),
         Triple("فاتورة مشتريات", Icons.Filled.ShoppingCart, AppSection.PURCHASE_INVOICE),
         Triple("إضافة منتج", Icons.Filled.Inventory2, AppSection.PRODUCTS),
-        Triple("الجرد المخزني", Icons.Filled.FactCheck, AppSection.INVENTORY_COUNT),
-        Triple("الشجرة المحاسبية", Icons.Filled.AccountTree, AppSection.CHART_OF_ACCOUNTS),
-        Triple("التقارير المالية", Icons.Filled.AccountBalance, AppSection.REPORTS_FINANCIAL)
+        Triple("تحويل مخزني", Icons.Filled.SwapHoriz, AppSection.WAREHOUSE_TRANSFERS),
+        Triple("الجرد والتسويات", Icons.Filled.FactCheck, AppSection.INVENTORY_COUNT),
+        Triple("تقييم المخزون", Icons.Filled.Assessment, AppSection.INVENTORY_VALUATION)
     )
     val actions = allActions.filter { (_, _, target) -> currentUser?.canView(target) ?: true }
     if (actions.isEmpty()) return

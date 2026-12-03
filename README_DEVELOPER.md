@@ -82,45 +82,57 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 │       ├── MainActivity.kt                    # نقطة الدخول، Theme، CompositionLocals، التوجيه، الـ Sidebar المتجاوب
 │       ├── data/
 │       │   ├── local/
-│       │   │   ├── Entities.kt                # تعريف 27 جدول Room (@Entity)
+│       │   │   ├── Entities.kt                # تعريف 43 جدول Room (@Entity) شاملة المخزون والدفعات والجرد
 │       │   │   ├── AccountingDao.kt           # استعلامات SQL وإدراج الدفعات للنسخ الاحتياطي
-│       │   │   ├── AppDatabase.kt             # مثيل Room (version = 2) والترقية MIGRATION_1_2
-│       │   │   └── BackupManager.kt           # التصدير والاستعادة الكاملة بصيغة JSON عبر SAF
+│       │   │   ├── AppDatabase.kt             # مثيل Room (version = 5) والترقيات 1->2->3->4->5
+│       │   │   └── BackupManager.kt / JsonBackupManager.kt / SqliteBackupManager.kt
 │       │   ├── network/
-│       │   │   ├── ApiModels.kt               # نماذج DTOs للطلبات والاستجابات والصلاحيات
+│       │   │   ├── ApiModels.kt               # نماذج DTOs للمحاسبة والمخزون والدفعات والجرد والتقييم
 │       │   │   ├── AccountingApiService.kt    # واجهة Retrofit لكافة الـ Endpoints
 │       │   │   └── AccountingRepository.kt    # إدارة DataStore وRetrofit وLocalServer وBackupManager
 │       │   └── server/
 │       │       ├── LocalAccountingApiServer.kt# خادم HTTP/1.1 محلي مدمج على 127.0.0.1:18080
-│       │       └── AccountingEngine.kt        # محرك الأعمال: البذر الأولي، القيود، المخزون، التقارير، الصلاحيات
+│       │       ├── LocalInventoryRoutes.kt    # مسارات المخزون والدفعات والتحويلات والجرد والتقييم
+│       │       ├── AccountingEngine.kt        # محرك الأعمال المحاسبي وتكامل الفواتير والمردودات
+│       │       ├── AccountingPhase2Engine.kt  # شجرة الحسابات والقيود والفترات والأرصدة الافتتاحية
+│       │       ├── AccountingVoucherExpenseEngine.kt # سندات القبض والصرف والمصاريف
+│       │       ├── InventoryEngine.kt         # سياسات المخزون والمستودعات والباركود والدفعات/الصلاحية
+│       │       └── InventoryControlEngine.kt  # التحويلات المخزنية والتسويات وجلسات الجرد والمطابقة
 │       ├── ui/
 │       │   ├── AppDestinations.kt             # تعريف AppSection وPermissionAction ودوال فحص الصلاحيات
 │       │   ├── AccountingViewModel.kt         # الحالة المركزية AccountingUiState وتنفيذ جميع الأوامر
 │       │   ├── theme/                         # Color.kt, Type.kt, Theme.kt
 │       │   ├── components/
-│       │   │   ├── AccountingComponents.kt    # CompactTextField, CompactDateTimeField, SearchableDropdown, AppDropdown...
+│       │   │   ├── FormComponents.kt          # حقول الإدخال والبحث والتاريخ
+│       │   │   ├── BarcodeScannerDialog.kt    # ماسح الباركود بالكاميرا (CameraX + ML Kit) والإدخال اليدوي
 │       │   │   ├── CollapsibleSidebar.kt      # القائمة الجانبية القابلة للطي والمفلترة بالصلاحيات
 │       │   │   └── MasterDetailLayout.kt      # قالب الشاشات الموحد + BottomSheet + HandleSelectionDirective
 │       │   └── screens/
 │       │       ├── LoginScreen.kt             # شاشة الدخول
-│       │       ├── DashboardScreen.kt         # الرئيسية والرسوم البيانية والوصول السريع
+│       │       ├── DashboardScreen.kt         # الرئيسية والرسوم البيانية وتنبيهات الرقابة المخزنية
 │       │       ├── PartnersScreens.kt         # العملاء والموردون وكشف الحساب واستيراد CSV
-│       │       ├── InvoicesScreens.kt         # فواتير ومردودات المبيعات والمشتريات
-│       │       ├── InventoryScreens.kt        # المنتجات والوحدات والتصنيفات والجرد المخزني
-│       │       ├── AccountingScreens.kt       # الشجرة المحاسبية ودفتر اليومية وحركة المخزون والمراجعة
-│       │       ├── ReportsScreen.kt           # التقارير الخمسة والطباعة PDF
-│       │       ├── SettingsScreen.kt          # المستخدمين والصلاحيات، العملات، الفروع، المستودعات
-│       │       └── GeneralSettingsScreen.kt   # الإعدادات العامة، النسخ الاحتياطي، إعدادات الـ Backend API
+│       │       ├── InvoicesScreens.kt         # فواتير ومردودات المبيعات والمشتريات (مع اختيار الدفعة/الصلاحية للأصناف المتتبعة)
+│       │       ├── InventoryScreens.kt        # المنتجات والوحدات والتصنيفات وتفاصيل الأرصدة بالمستودعات
+│       │       ├── InventoryCountScreen.kt    # جلسات الجرد الفعلي والتسويات المخزنية المتحكم بها
+│       │       ├── WarehouseTransfersScreen.kt# التحويلات بين المستودعات (مسودة/ترحيل/عكس)
+│       │       ├── InventoryControlScreens.kt # إدارة الدفعات والصلاحية، سجل الحركات، والتقييم ومطابقة الأستاذ
+│       │       ├── AccountingScreens.kt       # الشجرة المحاسبية ودفتر اليومية والسندات والمصاريف
+│       │       ├── ReportsScreen.kt           # التقارير والطباعة PDF
+│       │       ├── SettingsScreen.kt          # المستخدمين، العملات، الفروع، المستودعات (تفاصيل ومخزون المستودع)
+│       │       └── GeneralSettingsScreen.kt   # الإعدادات العامة، سياسات المخزون (WAC/FEFO/السالب)، النسخ الاحتياطي
 │       └── util/
 │           ├── CsvHelper.kt                   # قارئ ومحول ملفات CSV
+│           ├── InventoryMath.kt               # حسابات BigDecimal للمتوسط المرجح (WAC) وFEFO/FIFO والدقة والتقييم
+│           ├── MoneyMath.kt                   # حسابات BigDecimal المالية والضريبية
 │           └── PrintHelper.kt                 # مولد HTML للطباعة عبر Android PrintManager
 └── backend/                                   # خادم Node.js + Express + Prisma المرافق
     ├── prisma/schema.prisma
+    ├── prisma/migrations/
     ├── prisma/seed.ts
     └── src/
         ├── server.ts
-        ├── routes/api.ts
-        └── services/accountingService.ts
+        ├── routes/ (api.ts, phase2Routes.ts, phase3Routes.ts)
+        └── services/ (accountingService.ts, accountingPhase2Service.ts, voucherExpenseService.ts, inventoryPhase3Service.ts)
 ```
 
 ---
@@ -159,15 +171,11 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 ## 5. طبقة قاعدة البيانات والتخزين المحلي
 
 ### 5.1 Room Database (`AppDatabase.kt`, `Entities.kt`, `AccountingDao.kt`)
-- اسم القاعدة: `almizan_erp.db`، الإصدار الحالي: `version = 2`.
-- مسار الترقية (`MIGRATION_1_2`): يضيف العمود `permissionsJson TEXT NOT NULL DEFAULT ''` إلى جدول `users`.
+- اسم القاعدة: `almizan_erp.db`، الإصدار الحالي: `version = 5`.
+- مسار الترقيات الكامل دون حذف البيانات: `MIGRATION_1_2` → `MIGRATION_2_3` → `MIGRATION_3_4` → `MIGRATION_4_5`.
+- تضيف `MIGRATION_4_5` أعمدة الرقابة المخزنية (كود/حالة المستودع، `unitPrecision`, `trackBatch`, `trackExpiry`, `allowNegativeStock`, `minStockLevel`, `avgCostBase` في `product_stock`، وربط الدفعات في سطور الفواتير والمردودات والحركات والتسويات) مع الجداول الستة الجديدة للمرحلة الثالثة: `inventory_policies`, `warehouse_transfers`, `warehouse_transfer_items`, `product_batches`, `stock_count_sessions`, `stock_count_items`.
 - جميع استعلامات القوائم الرئيسية مرتبة تنازلياً (`ORDER BY id DESC`) لتحقيق ترتيب المكدس `FILO`.
-- تتألف القاعدة من **27 جدولاً**:
-  - **التهيئة والأمان**: `branches`, `warehouses`, `currencies`, `users` (`permissionsJson`), `sequences`, `audit_logs`.
-  - **المخزون والمنتجات**: `categories`, `units`, `products`, `product_stock` (فهرس فريد على `productId, warehouseId`), `product_units` (فهرس فريد على `productStockId, unitId`), `stock_movements`, `inventory_adjustments`, `inventory_adjustment_items`.
-  - **العملاء والموردون**: `customers`, `suppliers`.
-  - **الفواتير والمردودات**: `invoice_sales`, `invoice_sales_items`, `sales_returns`, `sales_return_items`, `invoice_purchases`, `invoice_purchase_items`, `purchase_returns`, `purchase_return_items`.
-  - **المحاسبة**: `accounts` (`systemKey` لربط الحسابات النظامية)، `journal_entries`, `journal_lines`.
+- تتألف القاعدة من **43 جدولاً** (27 أساسياً + 2 أمان/جلسات + 9 المرحلة الثانية محاسبة + 6 المرحلة الثالثة مخزون).
 
 ### 5.2 DataStore Preferences (`AccountingRepository.kt`)
 تُخزَّن تفضيلات التطبيق في ملف DataStore باسم `almizan_settings`:
@@ -214,15 +222,30 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 | `GET`, `POST`, `PUT`, `DELETE` | `/warehouses`, `/warehouses/{id}` | إدارة المستودعات وربطها بالفروع |
 | `GET`, `POST`, `PUT`, `DELETE` | `/currencies`, `/currencies/{id}` | إدارة العملات وأسعار التحويل |
 
-### التصنيفات والوحدات والمنتجات والجرد
+### التصنيفات والوحدات والمنتجات والمستودعات والتحويلات والدفعات والجرد (المرحلة 3)
 | Method | Endpoint | الوصف |
 | :--- | :--- | :--- |
 | `GET`, `POST`, `PUT`, `DELETE` | `/categories`, `/categories/{id}` | إدارة التصنيفات (مع منع حذف تصنيف مرتبط بمنتجات) |
 | `GET`, `POST`, `PUT`, `DELETE` | `/units`, `/units/{id}` | إدارة الوحدات (مع منع حذف وحدة مستخدمة في المنتجات) |
-| `GET`, `POST`, `PUT`, `DELETE` | `/products`, `/products/{id}` | إدارة المنتجات ووحداتها المتعددة وأرصدتها |
+| `GET`, `POST`, `PUT`, `DELETE` | `/warehouses`, `/warehouses/{id}` | إدارة المستودعات (تحقق فرادة الكود، التعطيل الآمن، حماية الحذف) |
+| `GET` | `/warehouses/{id}/details` | تفاصيل المستودع وأرصدة أصنافه وآخر حركاته |
+| `GET`, `POST`, `PUT`, `DELETE` | `/products`, `/products/{id}` | إدارة المنتجات ووحداتها المتعددة وأرصدتها وإعدادات الدفعات/الصلاحية/السالب |
+| `GET` | `/products/{id}/stock-details` | تفاصيل رصيد الصنف عبر جميع المستودعات والدفعات والحركات |
+| `GET` | `/products/by-barcode/{barcode}` | البحث الفوري بالباركود مع معلومات الرصيد والوحدات |
 | `POST` | `/products/import` | استيراد دفعة منتجات (`ImportProductsRequest`) |
-| `GET`, `POST` | `/inventory-adjustments` | عرض واعتماد محاضر الجرد المخزني وتحديث الأرصدة وتسجيل قيد التسوية |
-| `GET` | `/stock-movements` | سجل حركات المخزون (وارد/صادر) |
+| `GET`, `PUT` | `/inventory-policy` | عرض وتحديث سياسات الرقابة والتقييم المخزني (`WAC`, `FEFO`/`FIFO`, `allowNegativeStock`) |
+| `GET`, `POST`, `PUT`, `DELETE` | `/warehouse-transfers`, `/warehouse-transfers/{id}` | إنشاء وتعديل وحذف مسودات التحويلات بين المستودعات |
+| `POST` | `/warehouse-transfers/{id}/post`, `/warehouse-transfers/{id}/reverse` | ترحيل أو عكس تحويل مخزني ذرياً مع الحفاظ على التكلفة والدفعات |
+| `GET` | `/batches`, `/batches/expiry-alerts` | عرض دفعات/تشغيلات الأصناف وتنبيهات القرب والانتهاء |
+| `POST` | `/batches` | إضافة أو تعديل بيانات دفعة/تشغيلة أو حظرها (`BLOCKED`) |
+| `GET` | `/stock-movements` | دفتر حركات المخزون مع تصفية بالصنف والمستودع ونوع الحركة والتاريخ |
+| `GET`, `POST`, `PUT`, `DELETE` | `/inventory-adjustments`, `/inventory-adjustments/{id}` | مسودات التسويات المخزنية المتحكم بها مع إلزامية السبب |
+| `POST` | `/inventory-adjustments/{id}/post`, `/inventory-adjustments/{id}/reverse` | ترحيل أو عكس تسوية مخزنية وإنشاء/عكس القيد المحاسبي |
+| `GET`, `POST` | `/stock-count-sessions` | عرض وبدء جلسات الجرد الفعلي ولقطة الأرصدة (`snapshotAt`, `lastMovementIdAtSnapshot`) |
+| `PUT` | `/stock-count-sessions/{id}/items` | حفظ كميات العد الفعلي لبنود الجلسة |
+| `POST` | `/stock-count-sessions/{id}/scan` | مسح باركود لتحديث الكمية المعدودة في جلسة الجرد |
+| `POST` | `/stock-count-sessions/{id}/refresh-snapshot`, `/post`, `/cancel` | تحديث لقطة الجرد بعد حركات متزامنة أو الترحيل لتوليد تسوية آلية أو الإلغاء |
+| `GET` | `/reports/inventory-reconciliation` | تقرير تقييم المخزون ومطابقة رصيد حساب المخزون `1104` في دفتر الأستاذ |
 
 ### العملاء والموردون
 | Method | Endpoint | الوصف |
@@ -238,13 +261,13 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 | Method | Endpoint | الوصف |
 | :--- | :--- | :--- |
 | `GET`, `POST`, `PUT`, `DELETE` | `/sales-invoices`, `/sales-invoices/{id}` | إنشاء وتعديل وحذف مسودات فواتير المبيعات |
-| `POST` | `/sales-invoices/{id}/post` | ترحيل فاتورة المبيعات (تحديث المخزون + الرصيد + القيود) |
+| `POST` | `/sales-invoices/{id}/post` | ترحيل فاتورة المبيعات (تحديث المخزون + الدفعات FEFO/FIFO + الرصيد + القيود) |
 | `GET`, `POST`, `DELETE` | `/sales-returns`, `/sales-returns/{id}` | إنشاء وحذف مسودات مردود المبيعات |
-| `POST` | `/sales-returns/{id}/post` | ترحيل مردود المبيعات |
+| `POST` | `/sales-returns/{id}/post` | ترحيل مردود المبيعات واستعادة المخزون والتكلفة (`1104` / `4104`) |
 | `GET`, `POST`, `PUT`, `DELETE` | `/purchase-invoices`, `/purchase-invoices/{id}` | إنشاء وتعديل وحذف مسودات فواتير المشتريات |
-| `POST` | `/purchase-invoices/{id}/post` | ترحيل فاتورة المشتريات |
+| `POST` | `/purchase-invoices/{id}/post` | ترحيل فاتورة المشتريات وتحديث المتوسط المرجح WAC وتسجيل الدفعة |
 | `GET`, `POST`, `DELETE` | `/purchase-returns`, `/purchase-returns/{id}` | إنشاء وحذف مسودات مردود المشتريات |
-| `POST` | `/purchase-returns/{id}/post` | ترحيل مردود المشتريات |
+| `POST` | `/purchase-returns/{id}/post` | ترحيل مردود المشتريات بتكلفة WAC ومعالجة فروقات السعر مع `4102` |
 
 ### المحاسبة والتقارير والمراجعة
 | Method | Endpoint | الوصف |
@@ -258,17 +281,13 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 
 ## 8. منطق العمليات المحاسبية والمخزنية
 
-ينفذ `AccountingEngine.kt` القواعد التالية ذرياً:
-- **حساب الكمية الأساسية**: `baseQty = item.quantity * item.factor`.
-- **ضريبة القيمة المضافة**: `tax = round2((totalAmount - discountTotal) * 0.15)`.
-- **ترحيل فاتورة المبيعات**:
-  1. التحقق من توفر الكمية بالمستودع، ثم خصم `baseQty` وتوثيق `StockMovementEntity` من النوع `OUT`.
-  2. قيد الإيراد والضريبة: من حـ/ `CASH` (نقدي) أو `BANK` (تحويل) أو `AR` (آجل + زيادة رصيد العميل) ← إلى مذكورين: حـ/ `REVENUE` + حـ/ `TAX_OUTPUT`.
-  3. قيد التكلفة: من حـ/ `COGS` ← إلى حـ/ `INVENTORY`.
-- **ترحيل فاتورة المشتريات**:
-  1. زيادة مخزون المستودع وتوثيق `StockMovementEntity` من النوع `IN`.
-  2. قيد الشراء: من مذكورين: حـ/ `INVENTORY` + حـ/ `TAX_INPUT` ← إلى حـ/ `CASH` أو `BANK` أو `AP` (مع زيادة رصيد المورد).
-- **المردودات (مبيعات/مشتريات) والجرد**: تعكس الحركات المخزنية والقيود المحاسبية وأرصدة العملاء/الموردين بنفس مبدأ القيد المزدوج المتوازن.
+ينفذ `AccountingEngine.kt` و`InventoryEngine.kt` و`InventoryControlEngine.kt` القواعد التالية ذرياً باستخدام `BigDecimal` (`MoneyMath` و`InventoryMath`):
+- **حساب الكمية الأساسية والدقة**: `baseQty = item.quantity * item.factor` مع التحقق من `unitPrecision` لكل صنف.
+- **التقييم بالمتوسط المرجح (WAC)**: يُحسب المتوسط المرجح لكل صنف في كل مستودع عند الشراء أو الاستلام أو التحويل الوارد أو التسوية الموجبة دون التأثير على تكلفة المستودعات الأخرى.
+- **منع السحب بالسالب**: وفق سياسة المنشأة (`InventoryPolicy.allowNegativeStock`) مع إمكانية التجاوز المخصص لكل صنف (`Product.allowNegativeStock`).
+- **تتبع الدفعات والصلاحية (FEFO/FIFO)**: الاختياري لكل صنف (`trackBatch`, `trackExpiry`) مع منع صرف الدفعات المنتهية أو المحظورة حسب السياسة.
+- **التحويلات بين المستودعات**: تنقل الكمية والتكلفة والدفعة من مستودع لآخر بدون توليد أي قيود أرباح أو خسائر وهمية.
+- **الجرد الفعلي والتسويات المتحكم بها**: تلتقط جلسة الجرد رصيد النظام ومعرّف آخر حركة (`lastMovementIdAtSnapshot`)؛ وعند ترحيلها تُنشأ تسوية مخزنية معتمدة تسجل حركة مخزون وقيد تسوية بين `INVENTORY (1104)` و`ADJUSTMENT (4105)`.
 
 ---
 
@@ -279,13 +298,13 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
   ```bash
   gradle assembleDebug
   ```
-- **تشغيل اختبارات الوحدة**:
+- **تشغيل اختبارات الوحدة وRobolectric** (تغطي المراحل 1 و2 و3 بما فيها `InventoryPhase3UnitTest` و`InventoryPhase3RobolectricTest`):
   ```bash
   gradle :app:testDebugUnitTest
   ```
 - **ملاحظات صيانة مهمة**:
   - لا تقم بتعديل `signingConfigs` أو ملفات `debug.keystore*` في `app/build.gradle.kts`.
-  - عند إضافة عمود أو جدول جديد في `Entities.kt`، يجب رفع رقم الإصدار في `AppDatabase` وإضافة `Migration` صريح، وتحديث `BackupManager.kt` و`AccountingDao.kt` ليشمل الجدول الجديد في النسخ الاحتياطي.
+  - عند إضافة عمود أو جدول جديد في `Entities.kt`، يجب رفع رقم الإصدار في `AppDatabase` وإضافة `Migration` صريح، وتحديث `BackupManager.kt`/`BackupModels.kt`/`JsonBackupManager.kt` و`AccountingDao.kt` ليشمل الجدول الجديد في النسخ الاحتياطي.
   - عند إضافة شاشة جديدة، أضفها إلى `AppSection` في `AppDestinations.kt` وحدد `supportedActions()` الخاصة بها لتندمج تلقائياً مع القائمة الجانبية ونظام الصلاحيات.
 
 ### الخادم الخارجي (`/backend`) — اختياري

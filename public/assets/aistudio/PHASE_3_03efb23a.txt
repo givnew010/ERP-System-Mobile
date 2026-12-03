@@ -1,0 +1,1242 @@
+﻿PHASE 3 — INVENTORY MANAGEMENT & STOCK CONTROL
+
+ERP-System-Mobile | Google AI Studio Build Apps
+
+You are working on the EXISTING ERP-System-Mobile project inside Google AI Studio Build Apps.
+
+Your task is to IMPLEMENT PHASE 3 — INVENTORY MANAGEMENT & STOCK CONTROL — directly in the existing project.
+
+This is a real implementation task, NOT a planning-only task.
+
+You must inspect the existing source code, understand the current inventory architecture and database, modify the actual project files, connect all features to the existing application, and run the available tests and build checks.
+
+Do not create a new application or replace the existing project.
+
+---
+
+1. PHASE 3 SCOPE
+
+Phase 3 focuses on completing and improving inventory management.
+
+The implementation scope includes:
+
+1. Warehouse management.
+2. Warehouse-to-warehouse transfers.
+3. Stock movement tracking.
+4. Negative stock prevention.
+5. Barcode management and scanning.
+6. Product expiry date management.
+7. Inventory costing and valuation.
+8. Stock adjustments.
+9. Physical inventory counting.
+10. Inventory transaction integrity.
+11. Local Mode and External Mode consistency.
+12. Inventory UI integration and testing.
+
+IMPORTANT PHASE BOUNDARIES:
+
+- Phase 1: Security and data protection.
+- Phase 2: Accounting and financial corrections.
+- Phase 3: Inventory management and stock control.
+- Phase 4: Advanced reporting and tax improvements.
+- Phase 5: External backend completion and integration.
+- Phase 6: Final improvements, cleanup, and overall quality assurance.
+
+Preserve the completed work from previous phases.
+
+Do not duplicate existing features.
+
+Do not prematurely implement unrelated Phase 4, Phase 5, or Phase 6 features.
+
+If a Phase 3 inventory operation requires an accounting integration, implement only the accounting changes necessary for correct inventory valuation and posting. Reuse the accounting engine and rules established in Phase 2.
+
+---
+
+2. PROJECT CONTEXT
+
+The existing project may contain:
+
+- Kotlin Android application.
+- Jetpack Compose and Material 3.
+- MVVM architecture.
+- Repository pattern.
+- Room / SQLite.
+- Local Mode with an embedded Kotlin HTTP server.
+- External Mode with Node.js, TypeScript, Express, Prisma, and PostgreSQL.
+- Retrofit and OkHttp.
+- Existing product and inventory modules.
+- Existing AccountingEngine or equivalent accounting services.
+
+These are contextual hints, not guaranteed facts.
+
+You MUST inspect the actual project and identify the existing equivalents before making changes.
+
+Locate and inspect:
+
+- Product entities.
+- Product categories.
+- Units of measure.
+- Warehouses.
+- Stock balances.
+- Stock movements.
+- Inventory transactions.
+- Purchase invoices.
+- Sales invoices.
+- Purchase returns.
+- Sales returns.
+- Stock adjustments.
+- Inventory counting.
+- Barcode fields and scanning logic.
+- Batch and expiry information.
+- Costing and valuation logic.
+- Inventory-related journal entries.
+- Local Mode inventory services.
+- External Mode inventory endpoints.
+- Room DAOs and database migrations.
+- Prisma models and migrations, if applicable.
+
+Do not assume these exact names exist.
+
+---
+
+3. ABSOLUTE IMPLEMENTATION RULES
+
+Follow these rules throughout the entire implementation.
+
+1. Work on the EXISTING project.
+2. Never create a replacement application.
+3. Never rewrite the complete inventory module unnecessarily.
+4. Preserve the existing architecture and coding conventions.
+5. Preserve all existing products, warehouses, stock records, and transactions.
+6. Never reset or recreate the production database.
+7. Never delete historical stock movements.
+8. Never modify historical posted transactions silently.
+9. Never introduce duplicate stock movement logic.
+10. Keep inventory business rules in the appropriate domain/service layer.
+11. Do not place inventory calculations directly inside Compose UI.
+12. Use precise decimal arithmetic for quantities and costs where required.
+13. Respect each product's configured unit precision.
+14. Never assume that all products use integer quantities.
+15. Never allow an inventory operation to update stock without recording the corresponding stock movement.
+16. Prevent duplicate posting of inventory transactions.
+17. Use atomic database transactions for related inventory operations.
+18. Preserve accounting integration from Phase 2.
+19. Never fabricate stock balances or cost values.
+20. Never claim that tests passed unless they were actually executed.
+
+If a change could cause stock discrepancies, incorrect financial valuation, or data loss, stop that specific change and implement a safe alternative.
+
+---
+
+4. SEQUENTIAL EXECUTION PROTOCOL
+
+Execute the subphases in the exact order defined below.
+
+For EVERY subphase:
+
+A. Inspect the existing implementation.
+
+B. Identify the exact files, entities, tables, repositories, services, and APIs involved.
+
+C. Determine what already works and what is missing.
+
+D. Explain briefly what must change and why.
+
+E. Implement the actual code changes directly in the existing project.
+
+F. Add or update database migrations when necessary.
+
+G. Connect the feature to the existing UI and application architecture.
+
+H. Run relevant tests and build checks.
+
+I. Fix any errors introduced by your changes.
+
+J. Verify that existing functionality has not regressed.
+
+K. Record modified files and test results.
+
+L. Only then proceed to the next subphase.
+
+Do not stop after the initial audit.
+
+Continue implementing all safely achievable tasks.
+
+If a subphase is blocked:
+
+- Document the exact technical reason.
+- Do not invent missing data or business rules.
+- Do not use unsafe workarounds.
+- Continue with independent subphases only if they do not depend on the blocked feature.
+- Clearly mark incomplete tasks in the final report.
+
+Maintain an implementation checklist throughout the process.
+
+---
+
+5. SUBPHASE 0 — INVENTORY SYSTEM AUDIT
+
+Before modifying anything, inspect the complete inventory implementation.
+
+Inspect:
+
+1. Product management.
+2. Product categories.
+3. Units of measure.
+4. Warehouse management.
+5. Stock balances.
+6. Stock movements.
+7. Purchase operations.
+8. Sales operations.
+9. Sales returns.
+10. Purchase returns.
+11. Stock adjustments.
+12. Inventory counting.
+13. Barcode implementation.
+14. Batch tracking.
+15. Expiry date tracking.
+16. Inventory costing methods.
+17. Inventory valuation.
+18. Inventory-related accounting entries.
+19. Local Mode implementation.
+20. External Mode implementation.
+21. Existing tests.
+
+Determine:
+
+- Whether stock balances are calculated or stored.
+- How stock movements are recorded.
+- How purchase invoices affect stock.
+- How sales invoices affect stock.
+- How returns affect stock.
+- Whether warehouse transfers exist.
+- Whether negative stock is currently possible.
+- Whether barcode scanning exists.
+- Whether expiry dates are tracked.
+- Which inventory costing method is implemented.
+- Whether stock valuation reconciles with accounting.
+- Whether Local Mode and External Mode follow equivalent rules.
+
+Identify missing features and existing bugs.
+
+Do not duplicate functionality that already works correctly.
+
+After completing the audit, immediately proceed to Subphase 1.
+
+---
+
+6. SUBPHASE 1 — WAREHOUSE MANAGEMENT
+
+Inspect the existing warehouse module.
+
+Implement missing warehouse functionality.
+
+Requirements:
+
+1. Create warehouses.
+2. Edit warehouse information.
+3. Activate and deactivate warehouses.
+4. Display warehouse details.
+5. Display warehouse stock.
+6. Display warehouse movement history.
+7. Support warehouse codes and names.
+8. Support warehouse addresses or descriptions if the existing model allows them.
+9. Prevent duplicate warehouse codes.
+10. Prevent deleting warehouses containing stock or historical transactions.
+11. Preserve warehouse references in historical transactions.
+12. Prevent posting inventory operations to inactive warehouses unless explicitly allowed by an existing business rule.
+
+If the project supports multiple branches or organizations:
+
+- Preserve branch isolation.
+- Ensure users cannot access warehouses belonging to unauthorized branches or organizations.
+
+Do not create duplicate warehouse entities if an existing warehouse model already exists.
+
+UI requirements
+
+Connect the functionality to the existing application UI.
+
+Provide:
+
+- Warehouse list.
+- Warehouse details.
+- Create/edit warehouse form.
+- Warehouse stock view.
+- Warehouse movement history.
+- Loading, empty, success, and error states.
+
+Verification
+
+Test:
+
+- Creating a warehouse.
+- Duplicate code rejection.
+- Editing a warehouse.
+- Deactivating a warehouse.
+- Preventing deletion of warehouses containing stock.
+- Warehouse access restrictions.
+
+---
+
+7. SUBPHASE 2 — WAREHOUSE TRANSFERS
+
+Implement complete warehouse-to-warehouse stock transfers.
+
+A warehouse transfer must move stock from a source warehouse to a destination warehouse without changing the overall company stock quantity.
+
+Required fields:
+
+- Transfer number.
+- Transfer date.
+- Source warehouse.
+- Destination warehouse.
+- Product lines.
+- Product quantities.
+- Units of measure.
+- Batch or lot references where applicable.
+- Notes.
+- Created by.
+- Transfer status.
+
+Support:
+
+1. Creating a transfer draft.
+2. Editing a draft.
+3. Adding multiple products.
+4. Validating available source stock.
+5. Posting a transfer.
+6. Viewing transfer details.
+7. Viewing transfer history.
+8. Reversing or cancelling transfers using a controlled procedure.
+
+Mandatory validation:
+
+- Source and destination warehouses must be different.
+- Both warehouses must be valid and active.
+- Products must be valid.
+- Quantities must be greater than zero.
+- Quantities must respect unit precision.
+- Source stock must be sufficient if negative stock is disabled.
+- Batch/lot references must be valid where applicable.
+- Expired or blocked batches must follow the existing inventory policy.
+
+Posting behavior
+
+A posted transfer must:
+
+1. Reduce stock in the source warehouse.
+2. Increase stock in the destination warehouse.
+3. Create corresponding stock movement records.
+4. Preserve the product's inventory cost.
+5. Preserve batch and expiry information when supported.
+6. Record the transfer reference.
+7. Update stock balances atomically.
+
+A transfer must not create artificial purchase or sales revenue.
+
+Do not treat an internal warehouse transfer as a purchase or sale.
+
+Do not change total company inventory quantity merely because stock moved between warehouses.
+
+For a same-company internal transfer, preserve the applicable inventory valuation.
+
+If the project supports in-transit stock, inspect and reuse that model. Do not invent a new transit workflow without a clear requirement.
+
+Verification
+
+Test:
+
+- Valid transfer.
+- Multiple product transfer.
+- Insufficient source stock.
+- Same source and destination rejection.
+- Invalid warehouse rejection.
+- Invalid quantity rejection.
+- Duplicate posting prevention.
+- Stock movement creation.
+- Source and destination balance updates.
+- Total company quantity preservation.
+- Rollback after posting failure.
+
+---
+
+8. SUBPHASE 3 — NEGATIVE STOCK PREVENTION
+
+Inspect all operations that reduce inventory.
+
+These may include:
+
+- Sales invoices.
+- Sales returns.
+- Warehouse transfers.
+- Stock issues.
+- Inventory adjustments.
+- Other stock-out operations.
+
+Implement a consistent negative stock policy.
+
+Requirements:
+
+1. Inspect whether negative stock is currently allowed.
+2. Identify existing configuration or business rules.
+3. If no explicit policy exists, use prevention as the safe default for new stock-out operations.
+4. Validate available stock before posting.
+5. Validate stock at the correct warehouse.
+6. Validate stock at the correct batch/lot level when batch tracking exists.
+7. Prevent concurrent operations from consuming the same available quantity.
+8. Perform validation and stock deduction within an appropriate atomic transaction.
+9. Provide clear error messages when stock is insufficient.
+10. Never rely only on UI validation.
+
+If the project already supports a configurable negative stock policy:
+
+- Preserve it.
+- Apply it consistently across all inventory operations.
+- Enforce the policy in the business layer and server.
+
+Do not silently change historical negative stock records.
+
+Identify and report existing negative balances separately.
+
+Do not automatically create stock adjustments to hide historical discrepancies.
+
+Verification
+
+Test:
+
+- Sale with sufficient stock.
+- Sale with insufficient stock.
+- Concurrent stock deductions.
+- Warehouse transfer with insufficient stock.
+- Stock adjustment below zero.
+- Batch-level stock shortage.
+- Consistent Local/External behavior.
+
+---
+
+9. SUBPHASE 4 — STOCK MOVEMENT LEDGER
+
+Inspect the current stock movement architecture.
+
+Implement or improve a reliable inventory movement ledger.
+
+Each movement should contain the fields supported by the existing design, including:
+
+- Movement ID.
+- Product.
+- Warehouse.
+- Movement type.
+- Quantity in.
+- Quantity out.
+- Unit of measure.
+- Unit cost.
+- Total cost.
+- Transaction date.
+- Source document type.
+- Source document ID.
+- Batch/lot reference where applicable.
+- Created by.
+- Creation timestamp.
+
+Requirements:
+
+1. Every posted inventory transaction must create traceable movement records.
+2. Stock balances must reconcile with posted movements.
+3. Avoid updating stock without recording its movement.
+4. Prevent duplicate movement generation.
+5. Preserve historical movement records.
+6. Use controlled reversals for corrections.
+7. Support movement history by product.
+8. Support movement history by warehouse.
+9. Support movement history by transaction type.
+10. Support date filtering.
+
+Use the existing architecture's source of truth.
+
+If balances are derived from movements, do not introduce a second independent balance calculation.
+
+If balances are stored for performance, ensure they are updated atomically with the movement ledger.
+
+Verification
+
+Test:
+
+- Purchase receipt.
+- Sales issue.
+- Sales return.
+- Purchase return.
+- Warehouse transfer.
+- Stock adjustment.
+- Balance reconciliation.
+- Duplicate posting prevention.
+- Reversal traceability.
+
+---
+
+10. SUBPHASE 5 — BARCODE MANAGEMENT AND SCANNING
+
+Inspect the existing product barcode implementation.
+
+Implement missing barcode functionality.
+
+Requirements:
+
+1. Store product barcode values.
+2. Validate barcode uniqueness according to the existing business rules.
+3. Support barcode lookup.
+4. Support scanning during product selection.
+5. Support scanning in sales workflows.
+6. Support scanning in purchase workflows.
+7. Support scanning during stock counting where appropriate.
+8. Handle unknown barcodes.
+9. Handle duplicate barcode registration.
+10. Support manual barcode entry as a fallback.
+
+Android scanning:
+
+- Reuse an existing scanning library if available.
+- Otherwise evaluate a suitable Android-compatible scanning solution, such as CameraX with ML Kit Barcode Scanning.
+- Request camera permission only when needed.
+- Handle denied permissions gracefully.
+- Stop camera processing when the scanning screen is no longer active.
+- Avoid continuously scanning when the screen is in the background.
+- Do not require camera access for manual barcode entry.
+
+Support common barcode formats where technically appropriate, such as:
+
+- EAN-13.
+- EAN-8.
+- UPC-A.
+- UPC-E.
+- Code 128.
+- Code 39.
+- QR Code where appropriate.
+
+Do not assume all QR codes are product barcodes.
+
+Do not store duplicate barcode values for unrelated products unless the existing business rules explicitly allow them.
+
+UI requirements
+
+Provide:
+
+- Barcode field in product management.
+- Scan button.
+- Camera scanning screen.
+- Manual barcode search.
+- Unknown barcode handling.
+- Product selection after successful scan.
+
+Verification
+
+Test:
+
+- Valid barcode lookup.
+- Unknown barcode.
+- Duplicate barcode rejection.
+- Manual entry.
+- Camera permission denied.
+- Scanner lifecycle.
+- Product selection after scan.
+
+---
+
+11. SUBPHASE 6 — BATCH AND EXPIRY DATE MANAGEMENT
+
+Inspect whether the project already supports batches, lots, or expiry dates.
+
+Implement missing functionality without duplicating existing models.
+
+Where batch tracking is supported or required, track:
+
+- Product.
+- Warehouse.
+- Batch/lot number.
+- Manufacturing date if available.
+- Expiry date.
+- Received quantity.
+- Remaining quantity.
+- Unit cost.
+- Source purchase document.
+- Batch status.
+
+Requirements:
+
+1. Support products with batch tracking.
+2. Support products without batch tracking where appropriate.
+3. Record expiry dates for applicable products.
+4. Validate expiry date format and logical consistency.
+5. Prevent negative batch quantities.
+6. Preserve batch references in stock movements.
+7. Display available batch quantities.
+8. Identify expired batches.
+9. Identify batches approaching expiry.
+10. Prevent issuing expired batches according to the configured business policy.
+
+Do not force expiry tracking on products that do not require it.
+
+Expiry warnings
+
+Implement configurable warning periods if appropriate.
+
+Provide clear classifications such as:
+
+- Expired.
+- Expiring soon.
+- Valid.
+
+Do not rely on hardcoded dates.
+
+Use a consistent date and timezone policy.
+
+Batch allocation
+
+If the project uses batch allocation during stock issue:
+
+- Respect the configured allocation policy.
+- Support FEFO (First Expired, First Out) where appropriate.
+- Do not silently select an expired batch.
+- Preserve the actual batch used in the posted transaction.
+
+Do not introduce FEFO as a forced policy if the business requires a different existing policy.
+
+Verification
+
+Test:
+
+- Batch creation.
+- Batch quantity updates.
+- Expired batch detection.
+- Expiring-soon detection.
+- Expired stock issue rejection.
+- Batch allocation.
+- Batch movement history.
+- Batch balance reconciliation.
+
+---
+
+12. SUBPHASE 7 — INVENTORY COSTING AND VALUATION
+
+This is a critical financial subphase.
+
+Inspect the existing costing method before changing any code.
+
+Determine whether the project currently uses:
+
+- Weighted Average Cost.
+- FIFO.
+- Specific Identification.
+- Another explicitly configured method.
+
+Do not change the existing costing method without a safe migration and financial reconciliation plan.
+
+If no costing method is implemented, evaluate and implement an appropriate method based on the existing architecture and business requirements.
+
+Prefer reusing an existing supported method rather than introducing multiple costing methods unnecessarily.
+
+Costing requirements
+
+1. Track unit cost.
+2. Track total inventory value.
+3. Preserve cost information for posted transactions.
+4. Calculate purchase receipt costs correctly.
+5. Calculate inventory issue costs correctly.
+6. Preserve inventory cost through warehouse transfers.
+7. Handle sales returns according to the original transaction cost where available.
+8. Handle purchase returns according to the original receipt cost where available.
+9. Handle cost adjustments with traceable records.
+10. Reconcile inventory valuation with the accounting ledger.
+
+Use precise decimal arithmetic.
+
+Do not use Float or Double for monetary calculations.
+
+Apply consistent rounding rules.
+
+Weighted Average Cost
+
+If Weighted Average Cost is the existing or approved method:
+
+Calculate the new average cost using the correct available quantity and inventory value.
+
+Do not calculate an average using quantities from unrelated warehouses if the system uses warehouse-specific valuation.
+
+Inspect whether the existing accounting policy is company-wide or warehouse-specific.
+
+FIFO
+
+If FIFO is already implemented or explicitly selected:
+
+- Maintain cost layers.
+- Consume stock from the oldest eligible layer.
+- Preserve cost layer references.
+- Support partial layer consumption.
+- Preserve cost history during transfers where required.
+
+Do not implement FIFO as a simplified approximation.
+
+Warehouse transfers
+
+Internal transfers must preserve the appropriate inventory cost.
+
+A transfer must not create artificial profit or loss.
+
+Inventory valuation reconciliation
+
+Ensure that:
+
+- Stock quantities reconcile with the movement ledger.
+- Inventory valuation reconciles with the configured inventory asset account.
+- Sales cost of goods sold uses the correct issue cost.
+- Purchase receipts update inventory value correctly.
+- Returns reverse or restore the appropriate cost.
+- Adjustments create the appropriate financial effect where required.
+
+Do not silently modify historical costs.
+
+If historical cost records are incomplete, document the issue and propose a controlled migration or reconciliation process.
+
+Verification
+
+Test:
+
+- Initial inventory receipt.
+- Additional purchase receipt.
+- Stock issue.
+- Partial stock issue.
+- Warehouse transfer.
+- Sales return.
+- Purchase return.
+- Cost adjustment.
+- Inventory valuation.
+- Accounting reconciliation.
+- Decimal precision and rounding.
+
+---
+
+13. SUBPHASE 8 — STOCK ADJUSTMENTS
+
+Inspect the existing inventory adjustment module.
+
+Implement controlled stock adjustments.
+
+Support:
+
+1. Increasing stock.
+2. Decreasing stock.
+3. Recording adjustment reason.
+4. Selecting warehouse.
+5. Selecting product.
+6. Selecting batch where applicable.
+7. Recording quantity.
+8. Recording cost impact where applicable.
+9. Recording user and date.
+10. Reviewing adjustments before posting.
+
+Mandatory rules:
+
+- Require a valid adjustment reason.
+- Validate available stock for reductions.
+- Prevent unauthorized adjustments.
+- Create stock movement records.
+- Prevent duplicate posting.
+- Preserve an audit trail.
+- Update valuation where required.
+- Generate the appropriate accounting effect if required by the existing accounting design.
+
+Posted adjustments must not be silently deleted or edited.
+
+Corrections must use controlled reversal or compensating transactions.
+
+Verification
+
+Test:
+
+- Positive adjustment.
+- Negative adjustment.
+- Invalid adjustment.
+- Insufficient stock.
+- Duplicate posting.
+- Accounting effect.
+- Rollback.
+
+---
+
+14. SUBPHASE 9 — PHYSICAL INVENTORY COUNTING
+
+Inspect the existing stock counting functionality.
+
+Implement or improve physical inventory counting.
+
+Requirements:
+
+1. Create a stock count session.
+2. Select warehouse.
+3. Select all products or a specific subset.
+4. Record system quantity at the appropriate snapshot time.
+5. Record physically counted quantity.
+6. Calculate variance.
+7. Allow review before posting.
+8. Require an adjustment reason for differences.
+9. Preserve count session history.
+10. Support batch-level counting where batch tracking exists.
+
+Important:
+
+Do not allow the system quantity to change silently while the count is being reviewed.
+
+Use a safe snapshot or reconciliation strategy.
+
+Before posting adjustments, detect inventory movements that occurred after the count snapshot.
+
+Either reconcile these movements correctly or require recounting where necessary.
+
+Do not overwrite the system balance directly.
+
+Post differences through the stock adjustment workflow.
+
+Verification
+
+Test:
+
+- Starting a count session.
+- Recording counted quantities.
+- Positive variance.
+- Negative variance.
+- Concurrent stock movements.
+- Posting count adjustments.
+- Reconciliation after posting.
+
+---
+
+15. SUBPHASE 10 — INVENTORY ACCOUNTING INTEGRATION
+
+Inspect the accounting functionality implemented in Phase 2.
+
+Integrate inventory operations with the existing accounting engine.
+
+Requirements:
+
+1. Purchase receipts must produce the appropriate inventory accounting effect according to the existing purchase workflow.
+2. Sales issues must calculate cost of goods sold using the configured costing method.
+3. Inventory adjustments must create the appropriate accounting effects.
+4. Warehouse transfers must preserve company-wide inventory value.
+5. Sales returns must restore the appropriate inventory cost where applicable.
+6. Purchase returns must reduce inventory valuation appropriately.
+7. Inventory valuation must reconcile with the inventory asset account.
+8. Prevent duplicate journal entries.
+9. Use atomic transactions for inventory and accounting updates.
+10. Preserve references between stock movements and journal entries.
+
+Do not create a separate accounting engine.
+
+Do not post the same financial transaction twice.
+
+Do not invent financial accounts.
+
+Use the existing chart of accounts and configured inventory accounts.
+
+If an inventory transaction cannot be posted because required accounting configuration is missing, report the exact missing configuration and prevent an inconsistent posting.
+
+---
+
+16. SUBPHASE 11 — LOCAL MODE AND EXTERNAL MODE CONSISTENCY
+
+Inspect both Local Mode and External Mode.
+
+Ensure equivalent inventory business rules are enforced.
+
+Requirements:
+
+1. Warehouse transfers behave consistently.
+2. Stock balances are calculated consistently.
+3. Negative stock policy is consistent.
+4. Barcode lookup works in both modes where supported.
+5. Batch and expiry handling is consistent.
+6. Inventory costing follows the same configured policy.
+7. Stock adjustments have equivalent validation.
+8. Physical counts preserve inventory integrity.
+9. Inventory accounting effects are consistent.
+10. API errors are handled correctly.
+
+For Local Mode:
+
+- Use the existing Room database and inventory services.
+- Ensure all related changes are atomic.
+- Preserve the embedded server's existing security protections.
+
+For External Mode:
+
+- Inspect the actual Express API routes.
+- Implement missing endpoints only when necessary.
+- Use proper Prisma transactions.
+- Validate all request data server-side.
+- Enforce authorization and branch isolation.
+- Do not trust client-provided stock balances or costs.
+
+Do not simulate remote operations locally when the external API does not support them.
+
+If an endpoint is missing and cannot be implemented safely, document the exact limitation.
+
+Do not claim Local/External parity unless both modes have actually been verified.
+
+---
+
+17. SUBPHASE 12 — USER INTERFACE INTEGRATION
+
+Connect every implemented inventory feature to the existing application.
+
+Do not create disconnected demo screens.
+
+Reuse:
+
+- Existing navigation.
+- Existing Compose components.
+- Material 3 theme.
+- Existing form patterns.
+- Existing dialogs.
+- Existing loading and error states.
+- Existing localization and RTL conventions.
+
+Required screens where missing:
+
+1. Warehouse List.
+2. Warehouse Details.
+3. Create/Edit Warehouse.
+4. Warehouse Transfers.
+5. Create/Edit Transfer.
+6. Transfer Details.
+7. Product Stock Details.
+8. Stock Movement History.
+9. Barcode Scanner.
+10. Batch Management.
+11. Expiry Management.
+12. Inventory Valuation.
+13. Stock Adjustments.
+14. Physical Inventory Counting.
+15. Inventory Reconciliation.
+
+Follow the existing application architecture:
+
+UI → ViewModel → Repository → DAO/API → Inventory Business Logic → Database.
+
+Requirements:
+
+- Proper loading states.
+- Empty states.
+- Clear validation errors.
+- Safe success messages.
+- Confirmation before posting stock transactions.
+- Protection against repeated submissions.
+- Proper Arabic RTL layout.
+- Responsive layouts.
+- No business calculations directly inside UI components.
+
+Do not break existing navigation or existing inventory screens.
+
+---
+
+18. SUBPHASE 13 — DATABASE MIGRATIONS AND DATA PRESERVATION
+
+Inspect Room and Prisma schemas.
+
+If database changes are required:
+
+1. Add versioned migrations.
+2. Preserve existing products.
+3. Preserve existing stock balances.
+4. Preserve historical stock movements.
+5. Preserve warehouse relationships.
+6. Preserve batch and expiry references.
+7. Preserve accounting references.
+8. Add required indexes and constraints.
+9. Avoid destructive migrations.
+10. Test migration from existing supported schema versions.
+
+Never reset the database.
+
+Never use destructive migration fallback in production.
+
+If historical data needs conversion, implement a controlled, reversible migration with validation and backup.
+
+---
+
+19. SUBPHASE 14 — AUTOMATED INVENTORY TESTING
+
+Add or update tests for all implemented features.
+
+Warehouse Management
+
+- Create warehouse.
+- Duplicate warehouse code.
+- Warehouse deletion protection.
+- Inactive warehouse restrictions.
+
+Warehouse Transfers
+
+- Valid transfer.
+- Insufficient source stock.
+- Invalid destination.
+- Duplicate transfer posting.
+- Source and destination stock updates.
+- Total quantity preservation.
+- Atomic rollback.
+
+Negative Stock
+
+- Valid stock issue.
+- Insufficient stock rejection.
+- Concurrent deductions.
+- Batch-level restrictions.
+
+Stock Movement
+
+- Purchase receipt.
+- Sales issue.
+- Returns.
+- Transfers.
+- Adjustments.
+- Reconciliation.
+
+Barcode
+
+- Valid barcode.
+- Unknown barcode.
+- Duplicate barcode.
+- Manual lookup.
+- Permission handling.
+
+Batch and Expiry
+
+- Batch creation.
+- Batch movement.
+- Expired stock.
+- Expiring-soon detection.
+- FEFO if implemented.
+
+Inventory Costing
+
+- Purchase receipt.
+- Stock issue.
+- Weighted Average or FIFO according to the actual selected method.
+- Partial issue.
+- Transfers.
+- Returns.
+- Valuation reconciliation.
+
+Stock Counting
+
+- Count session.
+- Positive variance.
+- Negative variance.
+- Concurrent movements.
+- Adjustment posting.
+
+Regression
+
+Verify:
+
+- Existing product management.
+- Existing purchases.
+- Existing sales.
+- Existing returns.
+- Existing accounting.
+- Existing reports.
+- Local Mode.
+- External Mode.
+
+Do not claim tests passed unless executed.
+
+---
+
+20. SUBPHASE 15 — FINAL INVENTORY RECONCILIATION
+
+Before marking Phase 3 complete, perform controlled reconciliation.
+
+Verify:
+
+1. Product stock quantities reconcile with stock movements.
+2. Warehouse balances reconcile with their movements.
+3. Total company stock is preserved by internal warehouse transfers.
+4. No unintended negative stock exists.
+5. Batch quantities reconcile with product quantities where batch tracking applies.
+6. Expired stock is correctly identified.
+7. Inventory valuation matches the configured costing method.
+8. Purchase receipts update stock and valuation correctly.
+9. Sales issues reduce stock and recognize the correct cost.
+10. Returns restore or reverse quantities and costs correctly.
+11. Stock adjustments are traceable.
+12. Physical inventory count differences are recorded correctly.
+13. Inventory asset balances reconcile with accounting records.
+14. No duplicate stock movements or journal entries exist.
+15. Existing historical inventory data remains intact.
+
+Use controlled test data.
+
+Do not change production balances to force reconciliation.
+
+If discrepancies exist, report them and do not hide them with automatic adjustments.
+
+---
+
+21. REQUIRED EXECUTION ORDER
+
+Follow this exact order:
+
+Order| Subphase
+0| Inventory System Audit
+1| Warehouse Management
+2| Warehouse Transfers
+3| Negative Stock Prevention
+4| Stock Movement Ledger
+5| Barcode Management and Scanning
+6| Batch and Expiry Management
+7| Inventory Costing and Valuation
+8| Stock Adjustments
+9| Physical Inventory Counting
+10| Inventory Accounting Integration
+11| Local/External Mode Consistency
+12| UI Integration
+13| Database Migrations
+14| Automated Inventory Testing
+15| Final Inventory Reconciliation
+
+Do not silently skip any subphase.
+
+If a technical dependency requires changing the order, explain the dependency and document the revised sequence before proceeding.
+
+---
+
+22. FINAL DELIVERABLES
+
+When implementation is complete, provide a detailed report.
+
+A. Implementation Summary
+
+List all inventory features implemented and corrected.
+
+B. Modified Files
+
+For every modified file, provide:
+
+- Exact file path.
+- What changed.
+- Why it changed.
+
+C. New Files
+
+List new files and their purpose.
+
+D. Database Changes
+
+Document:
+
+- Room schema changes.
+- Prisma schema changes if applicable.
+- Migrations.
+- Indexes and constraints.
+- Backward compatibility.
+- Data preservation verification.
+
+E. Inventory Rules
+
+Explain:
+
+- Warehouse transfer behavior.
+- Negative stock policy.
+- Stock movement ledger.
+- Barcode handling.
+- Batch and expiry handling.
+- Costing method.
+- Inventory valuation.
+- Stock adjustment procedure.
+- Physical counting procedure.
+
+F. Accounting Integration
+
+Explain how inventory operations affect:
+
+- Inventory asset accounts.
+- Cost of goods sold.
+- Purchase transactions.
+- Sales returns.
+- Purchase returns.
+- Inventory adjustments.
+
+G. Test Results
+
+Use only these statuses:
+
+- PASS — Test actually executed successfully.
+- FAIL — Test executed and failed.
+- NOT RUN — Test was not executed.
+- BLOCKED — Test could not execute because of a documented limitation.
+
+Never mark an unexecuted test as PASS.
+
+H. Local/External Mode Status
+
+Report separately what works in each mode.
+
+I. Remaining Issues
+
+List unresolved problems, limitations, and risks.
+
+J. Manual Verification Instructions
+
+Provide practical instructions for testing the new features on an Android device and in the backend environment.
+
+K. Phase Completion Status
+
+Choose exactly one:
+
+- COMPLETED — All required and safely implementable tasks were implemented and verified.
+- PARTIALLY COMPLETED — Some tasks remain incomplete or unverified.
+- BLOCKED — A critical issue prevents safe implementation.
+
+---
+
+23. FINAL CRITICAL WARNINGS
+
+This project is an existing ERP system containing potentially valuable financial and inventory data.
+
+Data integrity and accounting accuracy are more important than implementation speed.
+
+NEVER:
+
+- Create a replacement application.
+- Reset or recreate the database.
+- Delete historical stock movements.
+- Modify posted historical transactions silently.
+- Allow stock balances to change without movement records.
+- Allow duplicate inventory posting.
+- Allow negative stock unless explicitly permitted by the existing policy.
+- Change the costing method without a controlled migration and reconciliation.
+- Use Float or Double for precise financial calculations.
+- Generate artificial profit or loss from internal warehouse transfers.
+- Post inventory accounting entries twice.
+- Create unbalanced accounting entries.
+- Trust client-provided stock balances or costs.
+- Bypass existing security and authorization mechanisms.
+- Remove features from previous phases.
+- Implement unrelated phases prematurely.
+- Report unexecuted tests as passed.
+
+Before starting, ensure the project is backed up or committed to Git.
+
+Use a separate development branch if available:
+
+feature/phase-3-inventory
+
+After completing each subphase, verify the implementation before proceeding.
+
+Update README_DEVELOPER.md and README_USER.md only after the actual implementation has been verified.
+
+BEGIN NOW.
+
+Start with Subphase 0 — inspect the existing inventory system.
+
+Then implement every subphase sequentially, modify the actual project files, run relevant tests, fix errors, preserve all existing data and functionality, and continue until all safely implementable Phase 3 tasks are completed and verified.
+
+Do not stop after producing an audit or implementation plan.

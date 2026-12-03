@@ -61,7 +61,11 @@ const ALL_SECTION_ROUTES = [
   'categories',
   'units',
   'products',
+  'product_batches',
+  'warehouse_transfers',
+  'stock_movements',
   'inventory_count',
+  'inventory_valuation',
   'chart_of_accounts',
   'journal_entries',
   'expenses',
@@ -89,6 +93,10 @@ const FALLBACK_PARENT_ROUTE: Partial<Record<string, string>> = {
   fiscal_periods: 'journal_entries',
   reports_aging: 'reports_financial',
   settings_backup: 'settings_general',
+  product_batches: 'products',
+  warehouse_transfers: 'inventory_count',
+  stock_movements: 'inventory_count',
+  inventory_valuation: 'reports_products',
 };
 
 export interface AuthUserContext {

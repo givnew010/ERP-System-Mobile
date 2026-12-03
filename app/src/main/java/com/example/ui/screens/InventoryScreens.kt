@@ -1,13 +1,18 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +23,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.network.*
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
@@ -58,6 +65,11 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var categoryId by remember { mutableIntStateOf(state.categories.firstOrNull()?.id ?: 1) }
     var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
     var currentQty by remember { mutableStateOf("0") }
+    var unitPrecision by remember { mutableStateOf("2") }
+    var minStockLevel by remember { mutableStateOf("5") }
+    var trackBatch by remember { mutableStateOf(false) }
+    var trackExpiry by remember { mutableStateOf(false) }
+    var allowNegativeOverride by remember { mutableStateOf<Boolean?>(null) }
     var isStopped by remember { mutableStateOf(false) }
     var expiryDate by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
@@ -77,6 +89,81 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         )
     }
 
+    if (state.selectedProductStockDetails != null) {
+        val details = state.selectedProductStockDetails!!
+        BackHandler { vm.dismissProductStockDetails() }
+        Dialog(
+            onDismissRequest = { vm.dismissProductStockDetails() },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 700.dp).heightIn(max = 640.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("تفاصيل مخزون: ${details.product.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("متوسط التكلفة (WAC): ${fmtMoney(details.product.avgCostBase)} ر.س • إجمالي الكمية: ${fmtMoney(details.product.totalQuantityAllWarehouses)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { vm.dismissProductStockDetails() }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+                        }
+                    }
+                    SectionHeader("الأرصدة حسب المستودع (${details.warehouseStocks.size})")
+                    if (details.warehouseStocks.isEmpty()) {
+                        Text("لا توجد أرصدة موزعة على المستودعات.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        SubTableContainer(headers = listOf("المستودع" to 1.4f, "الكمية" to 0.8f, "WAC" to 0.8f, "القيمة" to 0.9f)) {
+                            details.warehouseStocks.forEach { ws ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(ws.warehouseName, modifier = Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text(fmtMoney(ws.quantity), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                    Text(fmtMoney(ws.avgCostBase), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                    Text(fmtMoney(ws.valuation), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    if (details.batches.isNotEmpty()) {
+                        SectionHeader("التشغيلات (${details.batches.size})")
+                        SubTableContainer(headers = listOf("التشغيلة" to 1.1f, "المستودع" to 1.1f, "المتبقي" to 0.8f, "الانتهاء" to 1f)) {
+                            details.batches.forEach { b ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(b.batchNo, modifier = Modifier.weight(1.1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                    Text(b.warehouseName, modifier = Modifier.weight(1.1f), style = MaterialTheme.typography.bodySmall)
+                                    Text(fmtMoney(b.remainingQtyBase), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                    Text(b.expiryDate ?: "-", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                    SectionHeader("أحدث الحركات (${details.movements.size})")
+                    if (details.movements.isEmpty()) {
+                        Text("لا توجد حركات مسجلة لهذا المنتج.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        SubTableContainer(headers = listOf("التاريخ" to 1f, "المستودع" to 1f, "النوع" to 1f, "وارد/صادر" to 0.8f)) {
+                            details.movements.take(15).forEach { m ->
+                                val delta = if (m.quantityBaseIn > 0) "+${fmtMoney(m.quantityBaseIn)}" else "-${fmtMoney(m.quantityBaseOut)}"
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(m.date, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                    Text(m.warehouseName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    Text(m.movementType, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                    Text(delta, modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun populateForm(p: ProductDto?) {
         editingId = p?.id ?: 0
         no = p?.no?.toString() ?: ""
@@ -85,6 +172,11 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         categoryId = p?.categoryId ?: (state.categories.firstOrNull()?.id ?: 1)
         warehouseId = p?.warehouseId ?: (state.warehouses.firstOrNull()?.id ?: 1)
         currentQty = p?.currentQuantity?.toString() ?: "0"
+        unitPrecision = (p?.unitPrecision ?: 2).toString()
+        minStockLevel = (p?.minStockLevel ?: 5.0).toString()
+        trackBatch = p?.trackBatch ?: false
+        trackExpiry = p?.trackExpiry ?: false
+        allowNegativeOverride = p?.allowNegativeStock
         isStopped = p?.isStopped ?: false
         expiryDate = p?.expiryDate ?: ""
         notes = p?.notes ?: ""
@@ -141,10 +233,15 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             id = editingId,
                             no = if (editingId > 0) (no.toIntOrNull() ?: 0) else 0,
                             name = name.trim(),
-                            barcode = barcode.ifBlank { null },
+                            barcode = barcode.trim().ifBlank { null },
                             categoryId = categoryId,
                             warehouseId = warehouseId,
                             currentQuantity = currentQty.toDoubleOrNull() ?: 0.0,
+                            unitPrecision = (unitPrecision.toIntOrNull() ?: 2).coerceIn(0, 6),
+                            trackBatch = trackBatch,
+                            trackExpiry = trackExpiry,
+                            allowNegativeStock = allowNegativeOverride,
+                            minStockLevel = minStockLevel.toDoubleOrNull() ?: 5.0,
                             isStopped = isStopped,
                             expiryDate = expiryDate.ifBlank { null },
                             notes = notes.ifBlank { null },
@@ -186,20 +283,50 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
             if (selectedProduct == null) {
                 EmptySelectionHint("اختر منتجاً من القائمة لعرض تفاصيله أو اضغط جديد لإضافة منتج.")
             } else {
-                SectionHeader("تفاصيل المنتج")
+                SectionHeader("تفاصيل المنتج") {
+                    FilledTonalButton(
+                        onClick = { vm.loadProductStockDetails(selectedProduct.id) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("product_stock_details_button")
+                    ) {
+                        Icon(Icons.Filled.Info, contentDescription = "تفاصيل المخزون", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("التفاصيل والدفعات والحركات")
+                    }
+                }
                 DetailInfoCard(
                     listOf(
                         "رقم المنتج" to selectedProduct.no.toString(),
                         "اسم المنتج" to selectedProduct.name,
                         "الباركود" to (selectedProduct.barcode ?: "-"),
                         "التصنيف" to selectedProduct.categoryName,
-                        "المستودع" to selectedProduct.warehouseName,
-                        "الكمية الحالية" to fmtMoney(selectedProduct.currentQuantity),
-                        "تاريخ الانتهاء" to (selectedProduct.expiryDate ?: "-"),
+                        "المستودع الافتراضي" to selectedProduct.warehouseName,
+                        "الكمية الإجمالية بكل المستودعات" to fmtMoney(selectedProduct.totalQuantityAllWarehouses.takeIf { it != 0.0 } ?: selectedProduct.currentQuantity),
+                        "متوسط التكلفة المرجح (WAC)" to "${fmtMoney(selectedProduct.avgCostBase)} ر.س",
+                        "الدقة العشرية / حد التنبيه" to "${selectedProduct.unitPrecision} خانات • حد أدنى: ${fmtMoney(selectedProduct.minStockLevel)}",
+                        "التتبع والرقابة" to "الدفعات: ${if (selectedProduct.trackBatch) "مفعل" else "معطل"} • الصلاحية: ${if (selectedProduct.trackExpiry) "مفعل" else "معطل"}",
+                        "سياسة الرصيد السالب" to when (selectedProduct.allowNegativeStock) {
+                            true -> "سماح (تخصيص للصنف)"
+                            false -> "منع (تخصيص للصنف)"
+                            null -> "تتبع السياسة العامة"
+                        },
+                        "تاريخ الانتهاء" to (selectedProduct.expiryDate ?: selectedProduct.earliestExpiryDate ?: "-"),
                         "الحالة" to if (!selectedProduct.isStopped) "نشط" else "موقوف",
                         "ملاحظات" to (selectedProduct.notes ?: "-")
                     )
                 )
+                if (selectedProduct.warehouseStocks.isNotEmpty()) {
+                    SectionHeader("توزيع الأرصدة حسب المستودع")
+                    SubTableContainer(headers = listOf("المستودع" to 1.4f, "الكمية" to 0.8f, "WAC" to 0.8f, "القيمة" to 0.9f)) {
+                        selectedProduct.warehouseStocks.forEach { ws ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(ws.warehouseName, modifier = Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                Text(fmtMoney(ws.quantity), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                Text(fmtMoney(ws.avgCostBase), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                Text(fmtMoney(ws.valuation), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
                 SectionHeader("وحدات المنتج والأسعار")
                 SubTableContainer(headers = listOf("الوحدة" to 1.2f, "المكافئ" to 0.8f, "البيع" to 1f, "الشراء" to 1f)) {
                     selectedProduct.units.forEach { u ->
@@ -270,6 +397,44 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     keyboardType = KeyboardType.Decimal,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(
+                    value = unitPrecision,
+                    onValueChange = { unitPrecision = it },
+                    label = "الدقة العشرية للكمية (0-6)",
+                    keyboardType = KeyboardType.Number,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactTextField(
+                    value = minStockLevel,
+                    onValueChange = { minStockLevel = it },
+                    label = "الحد الأدنى للمخزون",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Switch(checked = trackBatch, onCheckedChange = { trackBatch = it })
+                    Spacer(Modifier.width(6.dp))
+                    Text("تتبع التشغيلات (Batch)", style = MaterialTheme.typography.bodySmall)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Switch(checked = trackExpiry, onCheckedChange = { trackExpiry = it })
+                    Spacer(Modifier.width(6.dp))
+                    Text("تتبع الصلاحية (Expiry)", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text("سياسة الرصيد السالب للصنف", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(null to "افتراضي السياسة", true to "سماح", false to "منع").forEach { (opt, lbl) ->
+                    FilterChip(
+                        selected = allowNegativeOverride == opt,
+                        onClick = { allowNegativeOverride = opt },
+                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 CompactDateTimeField(
@@ -519,160 +684,6 @@ fun UnitsScreen(state: AccountingUiState, vm: AccountingViewModel) {
             )
             CompactTextField(value = name, onValueChange = { name = it }, label = "اسم الوحدة *")
             CompactTextField(value = description, onValueChange = { description = it }, label = "الوصف", minLines = 3)
-        }
-    }
-}
-
-@Composable
-fun InventoryCountScreen(state: AccountingUiState, vm: AccountingViewModel) {
-    var search by remember { mutableStateOf("") }
-    var selectedIdx by remember { mutableIntStateOf(0) }
-    var mode by remember { mutableStateOf(ScreenMode.VIEW) }
-    var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
-    var date by remember { mutableStateOf(currentDateTimeString(includeTime = true)) }
-    var note by remember { mutableStateOf("جرد مخزني دوري") }
-    var actualCounts by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
-
-    val filtered = state.adjustments.filter { search.isBlank() || it.no.toString().contains(search) || (it.note ?: "").contains(search, true) }
-    val selected = filtered.getOrNull(selectedIdx)
-
-    LaunchedEffect(state.products, warehouseId) {
-        if (actualCounts.isEmpty()) {
-            actualCounts = state.products.associate { it.id to it.currentQuantity.toString() }
-        }
-    }
-
-    HandleSelectionDirective(
-        section = AppSection.INVENTORY_COUNT,
-        directive = state.selectionDirective,
-        filteredItems = filtered,
-        itemId = { it.id },
-        selectedIdx = selectedIdx,
-        hasActiveFilter = search.isNotBlank(),
-        onUpdateSelectedIdx = { selectedIdx = it },
-        onResetFilters = { search = "" },
-        onConsume = { vm.consumeSelectionDirective() }
-    )
-
-    MasterDetailScreen(
-        title = "الجرد المخزني",
-        items = filtered,
-        selectedIndex = selectedIdx,
-        onSelectIndex = { selectedIdx = it; mode = ScreenMode.VIEW },
-        searchQuery = search,
-        onSearchChange = { search = it },
-        filterOptions = listOf("الكل"),
-        toolbar = ActionToolbarConfig(
-            mode = mode,
-            hasSelection = selected != null,
-            isPosted = mode == ScreenMode.VIEW && selected != null,
-            onNew = {
-                vm.refreshNextNumbers()
-                date = currentDateTimeString(includeTime = true)
-                actualCounts = state.products.associate { it.id to it.currentQuantity.toString() }
-                mode = ScreenMode.NEW
-            },
-            onCancel = { mode = ScreenMode.VIEW },
-            onSave = if (mode == ScreenMode.NEW) ({
-                val items = state.products.map { p ->
-                    val actual = actualCounts[p.id]?.toDoubleOrNull() ?: p.currentQuantity
-                    val baseCost = p.units.firstOrNull { it.isBaseUnit }?.costPrice ?: 0.0
-                    InventoryAdjustmentItemDto(
-                        productId = p.id,
-                        productName = p.name,
-                        systemQty = p.currentQuantity,
-                        actualQty = actual,
-                        quantityDifference = actual - p.currentQuantity,
-                        unitCost = baseCost,
-                        reason = note
-                    )
-                }
-                vm.postInventoryAdjustment(InventoryAdjustmentDto(date = date, warehouseId = warehouseId, note = note, items = items))
-                mode = ScreenMode.VIEW
-            }) else null
-        ),
-        itemCard = { adj, _ ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("محضر جرد #${adj.no}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                    Text("${adj.date} • ${adj.warehouseName}", style = MaterialTheme.typography.bodySmall)
-                }
-                StatusBadge("مرحل", true)
-            }
-        }
-    ) {
-        if (mode == ScreenMode.VIEW) {
-            if (selected == null) {
-                EmptySelectionHint("لا توجد محاضر جرد سابقة، اضغط جديد لبدء جلسة جرد.")
-            } else {
-                SectionHeader("تفاصيل محضر الجرد #${selected.no}")
-                DetailInfoCard(listOf("التاريخ" to selected.date, "المستودع" to selected.warehouseName, "ملاحظات" to (selected.note ?: "-")))
-                SubTableContainer(headers = listOf("المنتج" to 2f, "النظام" to 0.9f, "الفعلي" to 0.9f, "الفرق" to 0.9f)) {
-                    selected.items.forEach { it ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(it.productName, modifier = Modifier.weight(2f), style = MaterialTheme.typography.bodySmall)
-                            Text(fmtMoney(it.systemQty), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                            Text(fmtMoney(it.actualQty), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                            Text(fmtMoney(it.quantityDifference), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-        } else {
-            SectionHeader("جلسة جرد مخزني جديدة")
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompactTextField(
-                    value = state.nextNumbers.adjustment.toString(),
-                    onValueChange = {},
-                    readOnly = true,
-                    enabled = false,
-                    label = "رقم المحضر",
-                    modifier = Modifier.weight(0.8f)
-                )
-                CompactDateTimeField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = "التاريخ والوقت",
-                    includeTime = true,
-                    modifier = Modifier.weight(1.4f)
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppDropdown(
-                    label = "المستودع",
-                    selectedText = state.warehouses.firstOrNull { it.id == warehouseId }?.name ?: "المستودع الرئيسي",
-                    options = state.warehouses,
-                    optionLabel = { it.name },
-                    onSelect = { warehouseId = it.id },
-                    modifier = Modifier.weight(1f)
-                )
-                CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات الجرد", modifier = Modifier.weight(1f))
-            }
-            state.products.forEach { p ->
-                val actualStr = actualCounts[p.id] ?: p.currentQuantity.toString()
-                val actual = actualStr.toDoubleOrNull() ?: p.currentQuantity
-                val diff = actual - p.currentQuantity
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1.4f)) {
-                            Text(p.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-                            Text("بالنظام: ${fmtMoney(p.currentQuantity)} | الفرق: ${if (diff > 0) "+" else ""}${fmtMoney(diff)}", style = MaterialTheme.typography.labelSmall, color = if (diff >= 0) CreditGreen else DebitCrimson)
-                        }
-                        CompactTextField(
-                            value = actualStr,
-                            onValueChange = { v -> actualCounts = actualCounts + (p.id to v) },
-                            label = "الفعلي",
-                            keyboardType = KeyboardType.Decimal,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
         }
     }
 }

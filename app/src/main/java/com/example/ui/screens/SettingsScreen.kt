@@ -1,11 +1,15 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,6 +19,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.network.*
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
@@ -638,17 +644,88 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
     var search by remember { mutableStateOf("") }
     var selectedIdx by remember { mutableIntStateOf(0) }
     var mode by remember { mutableStateOf(ScreenMode.VIEW) }
-    val filtered = state.warehouses.filter { search.isBlank() || it.name.contains(search, true) }
+    val filtered = state.warehouses.filter {
+        search.isBlank() || it.name.contains(search, true) || it.code.contains(search, true)
+    }
     val selected = filtered.getOrNull(selectedIdx)
 
     var editingId by remember { mutableIntStateOf(0) }
     var no by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var isActive by remember { mutableStateOf(true) }
     var branchId by remember { mutableIntStateOf(state.branches.firstOrNull()?.id ?: 1) }
 
     fun populate(w: WarehouseDto?) {
-        editingId = w?.id ?: 0; no = w?.no?.toString() ?: ""; name = w?.name ?: ""; address = w?.address ?: ""; branchId = w?.branchId ?: (state.branches.firstOrNull()?.id ?: 1)
+        editingId = w?.id ?: 0
+        no = w?.no?.toString() ?: ""
+        code = w?.code ?: ""
+        name = w?.name ?: ""
+        address = w?.address ?: ""
+        description = w?.description ?: ""
+        isActive = w?.isActive ?: true
+        branchId = w?.branchId ?: (state.branches.firstOrNull()?.id ?: 1)
+    }
+
+    if (state.selectedWarehouseDetails != null) {
+        val details = state.selectedWarehouseDetails!!
+        BackHandler { vm.dismissWarehouseDetails() }
+        Dialog(
+            onDismissRequest = { vm.dismissWarehouseDetails() },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 680.dp).heightIn(max = 620.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("أرصدة وحركات: ${details.warehouse.name}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("الرمز: ${details.warehouse.code.ifBlank { details.warehouse.no.toString() }} • القيمة: ${fmtMoney(details.warehouse.totalValuation)} ر.س", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { vm.dismissWarehouseDetails() }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+                        }
+                    }
+                    SectionHeader("أرصدة الأصناف (${details.stockItems.size})")
+                    if (details.stockItems.isEmpty()) {
+                        Text("لا توجد أرصدة مسجلة في هذا المستودع.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        SubTableContainer(headers = listOf("الصنف" to 1.6f, "الكمية" to 0.8f, "التكلفة" to 0.8f, "القيمة" to 0.9f)) {
+                            details.stockItems.take(20).forEach { item ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(item.productName, modifier = Modifier.weight(1.6f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text(fmtMoney(item.quantity), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                    Text(fmtMoney(item.avgCostBase), modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                    Text(fmtMoney(item.totalValue), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    SectionHeader("أحدث الحركات (${details.recentMovements.size})")
+                    if (details.recentMovements.isEmpty()) {
+                        Text("لا توجد حركات مسجلة.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        SubTableContainer(headers = listOf("التاريخ" to 1f, "الصنف" to 1.3f, "النوع" to 1f, "وارد/صادر" to 0.9f)) {
+                            details.recentMovements.take(15).forEach { m ->
+                                val delta = if (m.quantityBaseIn > 0) "+${fmtMoney(m.quantityBaseIn)}" else "-${fmtMoney(m.quantityBaseOut)}"
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(m.date, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                    Text(m.productName, modifier = Modifier.weight(1.3f), style = MaterialTheme.typography.bodySmall)
+                                    Text(m.movementType, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
+                                    Text(delta, modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     HandleSelectionDirective(
@@ -679,29 +756,57 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
-                    vm.saveWarehouse(WarehouseDto(editingId, if (editingId > 0) (no.toIntOrNull() ?: 0) else 0, name.trim(), address.ifBlank { null }, null, branchId))
+                    vm.saveWarehouse(
+                        WarehouseDto(
+                            id = editingId,
+                            no = if (editingId > 0) (no.toIntOrNull() ?: 0) else 0,
+                            code = code.trim(),
+                            name = name.trim(),
+                            address = address.ifBlank { null },
+                            description = description.ifBlank { null },
+                            isActive = isActive,
+                            branchId = branchId
+                        )
+                    )
                     mode = ScreenMode.VIEW
                 }
             },
             onDelete = if (selected != null && selected.id > 1) ({ vm.deleteWarehouse(selected.id); mode = ScreenMode.VIEW }) else null
         ),
         itemCard = { w, _ ->
-            Column {
-                Text("${w.no} - ${w.name}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                Text("الفرع: ${w.branchName ?: "الرئيسي"}", style = MaterialTheme.typography.bodySmall)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${w.no} - ${w.name} (${w.code.ifBlank { "WH-${w.no}" }})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                    Text("الفرع: ${w.branchName ?: "الرئيسي"} • ${w.totalProducts} صنف • قيمة: ${fmtMoney(w.totalValuation)}", style = MaterialTheme.typography.bodySmall)
+                }
+                StatusBadge(if (w.isActive) "نشط" else "موقوف", w.isActive)
             }
         }
     ) {
         if (mode == ScreenMode.VIEW) {
             if (selected == null) EmptySelectionHint("اختر مستودعاً لعرض تفاصيله.")
             else {
-                SectionHeader("تفاصيل المستودع")
+                SectionHeader("تفاصيل المستودع") {
+                    FilledTonalButton(
+                        onClick = { vm.loadWarehouseDetails(selected.id) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("view_warehouse_details_button")
+                    ) {
+                        Icon(Icons.Filled.Inventory2, contentDescription = "أرصدة المستودع", modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("أرصدة وحركات المستودع")
+                    }
+                }
                 DetailInfoCard(
                     listOf(
                         "رقم المستودع" to selected.no.toString(),
+                        "رمز المستودع" to selected.code.ifBlank { "WH-${selected.no}" },
                         "اسم المستودع" to selected.name,
+                        "الحالة" to if (selected.isActive) "نشط" else "موقوف",
                         "الفرع المرتبط" to (selected.branchName ?: "الرئيسي"),
-                        "الموقع" to (selected.address ?: "-")
+                        "الموقع" to (selected.address ?: "-"),
+                        "الوصف" to (selected.description ?: "-"),
+                        "الأصناف / الكمية" to "${selected.totalProducts} صنف • ${fmtMoney(selected.totalQuantity)}",
+                        "إجمالي التقييم المخزني" to "${fmtMoney(selected.totalValuation)} ر.س"
                     )
                 )
             }
@@ -714,9 +819,15 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
                     readOnly = true,
                     enabled = false,
                     label = "رقم المستودع",
-                    modifier = Modifier.weight(0.9f)
+                    modifier = Modifier.weight(0.75f)
                 )
-                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المستودع *", modifier = Modifier.weight(2f))
+                CompactTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = "الرمز (مثال WH-02)",
+                    modifier = Modifier.weight(1f)
+                )
+                CompactTextField(value = name, onValueChange = { name = it }, label = "اسم المستودع *", modifier = Modifier.weight(1.6f))
             }
             AppDropdown(
                 label = "الفرع المرتبط",
@@ -725,7 +836,15 @@ private fun WarehousesSettingsPane(state: AccountingUiState, vm: AccountingViewM
                 optionLabel = { it.name },
                 onSelect = { branchId = it.id }
             )
-            CompactTextField(value = address, onValueChange = { address = it }, label = "الموقع / العنوان")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                CompactTextField(value = address, onValueChange = { address = it }, label = "الموقع / العنوان", modifier = Modifier.weight(1.4f))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(0.8f).padding(top = 14.dp)) {
+                    Switch(checked = isActive, onCheckedChange = { isActive = it })
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isActive) "نشط" else "موقوف", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            CompactTextField(value = description, onValueChange = { description = it }, label = "الوصف والملاحظات", minLines = 2)
         }
     }
 }

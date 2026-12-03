@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.network.InventoryPolicyDto
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
 import com.example.ui.AppSection
@@ -59,6 +60,13 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
     var selectedMode by remember(apiMode) { mutableStateOf(apiMode) }
     var urlInput by remember(customUrl) { mutableStateOf(customUrl) }
     var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+
+    val policy = state.inventoryPolicy
+    var allowNegativeStock by remember(policy) { mutableStateOf(policy.allowNegativeStock) }
+    var allocationPolicy by remember(policy) { mutableStateOf(policy.allocationPolicy) }
+    var expiryWarningDays by remember(policy) { mutableStateOf(policy.expiryWarningDays.toString()) }
+    var blockExpiredIssue by remember(policy) { mutableStateOf(policy.blockExpiredIssue) }
+    var enforceBatchOnTracked by remember(policy) { mutableStateOf(policy.enforceBatchOnTracked) }
 
     val createBackupLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -417,6 +425,122 @@ fun GeneralSettingsPane(state: AccountingUiState, vm: AccountingViewModel) {
                                 .testTag("save_api_config_button")
                         ) {
                             Text("حفظ وتطبيق الاتصال")
+                        }
+                    }
+                }
+            }
+
+            // 4. Inventory Control & Valuation Policy (Phase 3)
+            SectionHeader("سياسات الرقابة والتقييم المخزني")
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "طريقة تقييم المخزون المعتمدة",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        StatusBadge("المتوسط المرجح (${policy.costingMethod})", true)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("السماح بالرصيد السالب افتراضياً", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("عند التعطيل يُمنع البيع أو الصرف إذا لم يكف الرصيد المتاح بالمستودع", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = allowNegativeStock,
+                            onCheckedChange = { if (canEdit) allowNegativeStock = it },
+                            enabled = canEdit,
+                            modifier = Modifier.testTag("policy_allow_negative_switch")
+                        )
+                    }
+
+                    Text("سياسة صرف التشغيلات والصلاحية", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("FEFO" to "الأقرب انتهاءً أولاً (FEFO)", "FIFO" to "الوارد أولاً يصرف أولاً (FIFO)").forEach { (key, label) ->
+                            FilterChip(
+                                selected = allocationPolicy == key,
+                                onClick = { if (canEdit) allocationPolicy = key },
+                                enabled = canEdit,
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) }
+                            )
+                        }
+                    }
+
+                    CompactTextField(
+                        value = expiryWarningDays,
+                        onValueChange = { expiryWarningDays = it },
+                        enabled = canEdit,
+                        label = "عدد أيام التنبيه قبل انتهاء الصلاحية",
+                        keyboardType = KeyboardType.Number
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("منع صرف التشغيلات منتهية الصلاحية", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("يرفض النظام ترحيل المبيعات أو التحويلات من دفعات انتهت صلاحيتها", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = blockExpiredIssue,
+                            onCheckedChange = { if (canEdit) blockExpiredIssue = it },
+                            enabled = canEdit
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("إلزام إدخال رقم التشغيلة/الصلاحية للأصناف المتتبعة", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text("يطبق فقط على المنتجات المفعّل فيها تتبع الدفعة أو الصلاحية", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = enforceBatchOnTracked,
+                            onCheckedChange = { if (canEdit) enforceBatchOnTracked = it },
+                            enabled = canEdit
+                        )
+                    }
+
+                    if (canEdit) {
+                        Button(
+                            onClick = {
+                                vm.saveInventoryPolicy(
+                                    InventoryPolicyDto(
+                                        id = policy.id,
+                                        allowNegativeStock = allowNegativeStock,
+                                        costingMethod = policy.costingMethod.ifBlank { "WAC" },
+                                        expiryWarningDays = (expiryWarningDays.toIntOrNull() ?: 30).coerceIn(1, 3650),
+                                        blockExpiredIssue = blockExpiredIssue,
+                                        allocationPolicy = allocationPolicy,
+                                        enforceBatchOnTracked = enforceBatchOnTracked
+                                    )
+                                )
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("save_inventory_policy_button")
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = "حفظ سياسات المخزون", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("حفظ سياسات الرقابة المخزنية")
                         }
                     }
                 }

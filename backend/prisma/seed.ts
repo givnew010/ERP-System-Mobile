@@ -18,13 +18,29 @@ async function main() {
 
   const mainWarehouse = await prisma.warehouse.upsert({
     where: { no: 1 },
-    update: {},
+    update: { code: 'WH-001' },
     create: {
       no: 1,
+      code: 'WH-001',
       name: 'المستودع الرئيسي',
       address: 'الحي الصناعي الثاني',
       phone: '0118765432',
+      isActive: true,
       branchId: mainBranch.id,
+    },
+  });
+
+  await prisma.inventoryPolicy.upsert({
+    where: { id: 1 },
+    update: {},
+    create: {
+      id: 1,
+      allowNegativeStock: false,
+      costingMethod: 'WAC',
+      expiryWarningDays: 30,
+      blockExpiredIssue: true,
+      allocationPolicy: 'FEFO',
+      enforceBatchOnTracked: true,
     },
   });
 
@@ -216,8 +232,10 @@ async function main() {
     'payment_voucher',
     'expense',
     'opening_batch',
+    'warehouse_transfer',
+    'stock_count',
   ]) {
-    const startVal = ['journal_entry', 'receipt_voucher', 'payment_voucher', 'expense', 'opening_batch'].includes(seq) ? 0 : 100;
+    const startVal = ['journal_entry', 'receipt_voucher', 'payment_voucher', 'expense', 'opening_batch', 'warehouse_transfer', 'stock_count'].includes(seq) ? 0 : 100;
     await prisma.sequence.upsert({
       where: { name: seq },
       update: {},
@@ -295,8 +313,8 @@ async function main() {
 
   const stock1 = await prisma.productStock.upsert({
     where: { productId_warehouseId: { productId: prod1.id, warehouseId: mainWarehouse.id } },
-    update: {},
-    create: { productId: prod1.id, warehouseId: mainWarehouse.id, quantity: 25 },
+    update: { avgCostBase: 480 },
+    create: { productId: prod1.id, warehouseId: mainWarehouse.id, quantity: 25, avgCostBase: 480 },
   });
 
   await prisma.productUnit.upsert({

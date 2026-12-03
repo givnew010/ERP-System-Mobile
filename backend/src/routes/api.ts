@@ -17,7 +17,12 @@ import {
   toUtcDateOnly,
 } from '../services/accountingService';
 import { getAccountsTree } from '../services/accountingPhase2Service';
+import {
+  assertUniqueBarcode,
+  ensureStockWithUnits,
+} from '../services/inventoryPhase3Service';
 import phase2Routes from './phase2Routes';
+import phase3Routes from './phase3Routes';
 import {
   buildSectionPermissionsDto,
   issueJwt,
@@ -254,6 +259,7 @@ router.post(
 
 // ==================== Protected Auth Routes ====================
 router.use(requireAuth);
+router.use(phase3Routes);
 
 router.post(
   '/auth/logout',
@@ -354,7 +360,8 @@ router.get(
     const inventoryValue = roundMoney(
       stocks.reduce((sum, st) => {
         const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
-        return sum.add(dec(st.quantity).mul(dec(base?.costPrice ?? 0)));
+        const avg = Number(st.avgCostBase) > 0 ? Number(st.avgCostBase) : Number(base?.costPrice ?? 0);
+        return sum.add(dec(st.quantity).mul(dec(avg)));
       }, new Prisma.Decimal(0))
     );
 
@@ -414,6 +421,8 @@ router.get(
       paymentVoucher,
       expense,
       openingBatch,
+      warehouseTransfer,
+      stockCount,
     ] = await Promise.all([
       prisma.branch.aggregate({ _max: { no: true } }),
       prisma.warehouse.aggregate({ _max: { no: true } }),
@@ -434,6 +443,8 @@ router.get(
       prisma.paymentVoucher.aggregate({ _max: { no: true } }),
       prisma.expense.aggregate({ _max: { no: true } }),
       prisma.openingBalanceBatch.aggregate({ _max: { no: true } }),
+      prisma.warehouseTransfer.aggregate({ _max: { no: true } }),
+      prisma.stockCountSession.aggregate({ _max: { no: true } }),
     ]);
     res.json({
       branch: (branch._max.no ?? 0) + 1,
@@ -455,6 +466,8 @@ router.get(
       paymentVoucher: (paymentVoucher._max.no ?? 0) + 1,
       expense: (expense._max.no ?? 0) + 1,
       openingBatch: (openingBatch._max.no ?? 0) + 1,
+      warehouseTransfer: (warehouseTransfer._max.no ?? 0) + 1,
+      stockCount: (stockCount._max.no ?? 0) + 1,
     });
   })
 );
@@ -1197,22 +1210,31 @@ router.post(
     const whBranchId = await resolveWarehouseBranchId(body.warehouseId);
     if (!(await enforceBranchAccess(req, res, whBranchId))) return;
 
+    const cleanBarcode = await assertUniqueBarcode(body.barcode, null);
     const no = await nextSequence('product');
     const product = await prisma.product.create({
       data: {
         no,
         name: body.name,
-        barcode: body.barcode ?? null,
+        barcode: cleanBarcode,
         categoryId: body.categoryId,
         isStopped: body.isStopped,
         notes: body.notes ?? null,
+        unitPrecision: body.unitPrecision,
+        trackBatch: body.trackBatch,
+        trackExpiry: body.trackExpiry,
+        allowNegativeStock: body.allowNegativeStock ?? null,
+        minStockLevel: body.minStockLevel,
       },
     });
+    const baseUnit = body.units.find((u) => u.isBaseUnit) ?? body.units[0];
+    const initQty = body.currentQuantity ?? body.initialQuantity ?? 0;
     const stock = await prisma.productStock.create({
       data: {
         productId: product.id,
         warehouseId: body.warehouseId,
-        quantity: body.initialQuantity,
+        quantity: initQty,
+        avgCostBase: baseUnit?.costPrice ?? baseUnit?.purchasePrice ?? 0,
       },
     });
     for (const u of body.units) {
@@ -1305,6 +1327,30 @@ router.post(
     const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
     const baseNetAmount = toBaseAmount(netAmount, fxRate);
 
+    const salesItemsData = await Promise.all(
+      body.items.map(async (i) => {
+        let stockId = i.productStockId ?? 0;
+        if (!stockId && i.productId) {
+          const st = await ensureStockWithUnits(i.productId, body.warehouseId);
+          stockId = st.id;
+        }
+        if (!stockId) {
+          throw new DomainError(400, 'معرف مخزون الصنف مطلوب');
+        }
+        return {
+          productStockId: stockId,
+          unitName: i.unitName,
+          factor: i.factor,
+          quantity: i.quantity,
+          price: i.price,
+          discount: i.discount,
+          batchId: i.batchId ?? null,
+          batchNo: i.batchNo ?? null,
+          expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
+        };
+      })
+    );
+
     const created = await prisma.invoiceSales.create({
       data: {
         no,
@@ -1327,14 +1373,7 @@ router.post(
         paidAmount: 0,
         note: body.note ?? null,
         items: {
-          create: body.items.map((i) => ({
-            productStockId: i.productStockId,
-            unitName: i.unitName,
-            factor: i.factor,
-            quantity: i.quantity,
-            price: i.price,
-            discount: i.discount,
-          })),
+          create: salesItemsData,
         },
       },
       include: { items: true, customer: true, currency: true },
@@ -1377,6 +1416,30 @@ router.put(
     const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
     const baseNetAmount = toBaseAmount(netAmount, fxRate);
 
+    const updatedSalesItems = await Promise.all(
+      body.items.map(async (i) => {
+        let stockId = i.productStockId ?? 0;
+        if (!stockId && i.productId) {
+          const st = await ensureStockWithUnits(i.productId, body.warehouseId);
+          stockId = st.id;
+        }
+        if (!stockId) {
+          throw new DomainError(400, 'معرف مخزون الصنف مطلوب');
+        }
+        return {
+          productStockId: stockId,
+          unitName: i.unitName,
+          factor: i.factor,
+          quantity: i.quantity,
+          price: i.price,
+          discount: i.discount,
+          batchId: i.batchId ?? null,
+          batchNo: i.batchNo ?? null,
+          expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
+        };
+      })
+    );
+
     await prisma.invoiceSalesItem.deleteMany({ where: { invoiceId: id } });
     const updated = await prisma.invoiceSales.update({
       where: { id },
@@ -1396,14 +1459,7 @@ router.put(
         baseNetAmount,
         note: body.note ?? null,
         items: {
-          create: body.items.map((i) => ({
-            productStockId: i.productStockId,
-            unitName: i.unitName,
-            factor: i.factor,
-            quantity: i.quantity,
-            price: i.price,
-            discount: i.discount,
-          })),
+          create: updatedSalesItems,
         },
       },
       include: { items: true, customer: true, currency: true },
@@ -1524,6 +1580,9 @@ router.post(
               discount: i.discount,
               total: lineTotal,
               totalLineAmount: lineTotal,
+              batchNo: i.batchNo ?? null,
+              manufacturingDate: i.manufacturingDate ? toUtcDateOnly(i.manufacturingDate) : null,
+              expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
             };
           }),
         },
@@ -1601,6 +1660,9 @@ router.put(
               discount: i.discount,
               total: lineTotal,
               totalLineAmount: lineTotal,
+              batchNo: i.batchNo ?? null,
+              manufacturingDate: i.manufacturingDate ? toUtcDateOnly(i.manufacturingDate) : null,
+              expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
             };
           }),
         },

@@ -38,7 +38,10 @@ enum class AppSection(
     CATEGORIES("categories", "التصنيفات", "إدارة المنتجات", Icons.Filled.Category),
     UNITS("units", "الوحدات", "إدارة المنتجات", Icons.Filled.Straighten),
     PRODUCTS("products", "المنتجات", "إدارة المنتجات", Icons.Filled.Inventory2),
-    INVENTORY_COUNT("inventory_count", "الجرد المخزني", "إدارة المنتجات", Icons.Filled.FactCheck),
+    PRODUCT_BATCHES("product_batches", "الدفعات والصلاحية", "إدارة المنتجات", Icons.Filled.EventNote),
+    WAREHOUSE_TRANSFERS("warehouse_transfers", "التحويلات المخزنية", "إدارة المنتجات", Icons.Filled.SwapHoriz),
+    INVENTORY_COUNT("inventory_count", "الجرد والتسويات", "إدارة المنتجات", Icons.Filled.FactCheck),
+    STOCK_MOVEMENTS("stock_movements", "دفتر حركة المخزون", "إدارة المنتجات", Icons.Filled.History),
     CHART_OF_ACCOUNTS("chart_of_accounts", "الشجرة المحاسبية", "المحاسبة", Icons.Filled.AccountTree),
     JOURNAL_ENTRIES("journal_entries", "دفتر اليومية", "المحاسبة", Icons.AutoMirrored.Filled.ReceiptLong),
     EXPENSES("expenses", "المصاريف", "المحاسبة", Icons.Filled.Receipt),
@@ -46,6 +49,7 @@ enum class AppSection(
     FISCAL_PERIODS("fiscal_periods", "الفترات والإقفال", "المحاسبة", Icons.Filled.DateRange),
     REPORTS_SALES("reports_sales", "تقارير المبيعات", "التقارير", Icons.Filled.BarChart),
     REPORTS_PRODUCTS("reports_products", "تقارير المنتجات", "التقارير", Icons.Filled.Inventory),
+    INVENTORY_VALUATION("inventory_valuation", "تقييم ومطابقة المخزون", "التقارير", Icons.Filled.Assessment),
     REPORTS_SUPPLIERS("reports_suppliers", "تقارير الموردين", "التقارير", Icons.Filled.Assessment),
     REPORTS_CUSTOMERS("reports_customers", "تقارير العملاء", "التقارير", Icons.AutoMirrored.Filled.ListAlt),
     REPORTS_FINANCIAL("reports_financial", "التقارير المالية", "التقارير", Icons.Filled.AccountBalance),
@@ -80,7 +84,11 @@ fun AppSection.supportedActions(): List<PermissionAction> = when (this) {
     AppSection.SETTINGS_CURRENCIES,
     AppSection.SETTINGS_BRANCHES,
     AppSection.SETTINGS_WAREHOUSES -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE)
-    AppSection.INVENTORY_COUNT -> listOf(PermissionAction.VIEW, PermissionAction.ADD)
+    AppSection.INVENTORY_COUNT,
+    AppSection.WAREHOUSE_TRANSFERS -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.POST, PermissionAction.PRINT)
+    AppSection.PRODUCT_BATCHES -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT)
+    AppSection.STOCK_MOVEMENTS,
+    AppSection.INVENTORY_VALUATION,
     AppSection.REPORTS_SALES,
     AppSection.REPORTS_PRODUCTS,
     AppSection.REPORTS_SUPPLIERS,
@@ -150,6 +158,10 @@ fun UserDto.permissionFor(section: AppSection): SectionPermissionDto {
         AppSection.OPENING_BALANCES,
         AppSection.FISCAL_PERIODS -> AppSection.JOURNAL_ENTRIES.route
         AppSection.REPORTS_AGING -> AppSection.REPORTS_FINANCIAL.route
+        AppSection.WAREHOUSE_TRANSFERS -> AppSection.INVENTORY_COUNT.route
+        AppSection.STOCK_MOVEMENTS,
+        AppSection.PRODUCT_BATCHES -> AppSection.PRODUCTS.route
+        AppSection.INVENTORY_VALUATION -> AppSection.REPORTS_PRODUCTS.route
         else -> null
     }
     if (fallbackParentRoute != null) {

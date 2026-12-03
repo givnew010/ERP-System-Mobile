@@ -106,6 +106,12 @@ data class JsonBackupTables(
     @Json(name = "expenses") val expenses: List<ExpenseEntity> = emptyList(),
     @Json(name = "opening_balance_batches") val opening_balance_batches: List<OpeningBalanceBatchEntity> = emptyList(),
     @Json(name = "opening_balance_lines") val opening_balance_lines: List<OpeningBalanceLineEntity> = emptyList(),
+    @Json(name = "inventory_policies") val inventory_policies: List<InventoryPolicyEntity> = emptyList(),
+    @Json(name = "warehouse_transfers") val warehouse_transfers: List<WarehouseTransferEntity> = emptyList(),
+    @Json(name = "warehouse_transfer_items") val warehouse_transfer_items: List<WarehouseTransferItemEntity> = emptyList(),
+    @Json(name = "product_batches") val product_batches: List<ProductBatchEntity> = emptyList(),
+    @Json(name = "stock_count_sessions") val stock_count_sessions: List<StockCountSessionEntity> = emptyList(),
+    @Json(name = "stock_count_items") val stock_count_items: List<StockCountItemEntity> = emptyList(),
     @Json(name = "audit_logs") val audit_logs: List<AuditLogEntity> = emptyList(),
     @Json(name = "sequences") val sequences: List<SequenceEntity> = emptyList()
 ) {
@@ -144,6 +150,12 @@ data class JsonBackupTables(
         "expenses" to expenses.size,
         "opening_balance_batches" to opening_balance_batches.size,
         "opening_balance_lines" to opening_balance_lines.size,
+        "inventory_policies" to inventory_policies.size,
+        "warehouse_transfers" to warehouse_transfers.size,
+        "warehouse_transfer_items" to warehouse_transfer_items.size,
+        "product_batches" to product_batches.size,
+        "stock_count_sessions" to stock_count_sessions.size,
+        "stock_count_items" to stock_count_items.size,
         "audit_logs" to audit_logs.size,
         "sequences" to sequences.size
     )

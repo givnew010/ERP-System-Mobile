@@ -35,10 +35,10 @@ data class ApiRequestLog(
     val timestamp: String
 )
 
-private class HttpUnauthorizedException(message: String) : RuntimeException(message)
-private class HttpForbiddenException(message: String) : RuntimeException(message)
-private class HttpValidationException(message: String) : RuntimeException(message)
-private class HttpNotFoundException(message: String) : RuntimeException(message)
+internal class HttpUnauthorizedException(message: String) : RuntimeException(message)
+internal class HttpForbiddenException(message: String) : RuntimeException(message)
+internal class HttpValidationException(message: String) : RuntimeException(message)
+internal class HttpNotFoundException(message: String) : RuntimeException(message)
 
 class LocalAccountingApiServer(
     private val dbProvider: () -> AppDatabase,
@@ -46,11 +46,11 @@ class LocalAccountingApiServer(
 ) {
     constructor(db: AppDatabase) : this({ db }, null)
 
-    private val dao: AccountingDao get() = dbProvider().dao()
-    private val engine: AccountingEngine get() = AccountingEngine(dbProvider())
+    internal val dao: AccountingDao get() = dbProvider().dao()
+    internal val engine: AccountingEngine get() = AccountingEngine(dbProvider())
     private val phase2: AccountingPhase2Engine get() = AccountingPhase2Engine(engine)
     private val voucherEngine: AccountingVoucherExpenseEngine get() = AccountingVoucherExpenseEngine(engine)
-    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    internal val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
 
     private val fallbackEphemeralSecret: ByteArray by lazy {
         ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -294,19 +294,29 @@ class LocalAccountingApiServer(
         out.flush()
     }
 
-    private inline fun <reified T> fromJson(json: String): T {
+    internal inline fun <reified T> fromJson(json: String): T {
         if (json.isBlank()) throw HttpValidationException("محتوى الطلب (JSON) مطلوب")
         return runCatching { moshi.adapter(T::class.java).fromJson(json) }.getOrNull()
             ?: throw HttpValidationException("تنسيق بيانات JSON غير صالح أو حقول إلزامية مفقودة")
     }
 
-    private inline fun <reified T> toJson(value: T): String =
+    internal inline fun <reified T> toJson(value: T): String =
         moshi.adapter(T::class.java).toJson(value)
 
-    private inline fun <reified T> listToJson(list: List<T>): String {
+    internal inline fun <reified T> listToJson(list: List<T>): String {
         val type = Types.newParameterizedType(List::class.java, T::class.java)
         return moshi.adapter<List<T>>(type).toJson(list)
     }
+
+    internal inline fun <reified T> parseJsonBody(json: String): T = fromJson(json)
+
+    internal inline fun <reified T> toJsonStr(value: T): String = toJson(value)
+
+    internal inline fun <reified T> listToJsonStr(list: List<T>): String = listToJson(list)
+
+    internal fun parseIdSegment(segment: String): Int = parsePositiveId(segment)
+
+    internal suspend fun resolveWhBranchId(warehouseId: Int): Int? = resolveWarehouseBranchId(warehouseId)
 
     private fun parsePositiveId(segment: String): Int {
         val id = segment.trim().toIntOrNull()
@@ -326,7 +336,7 @@ class LocalAccountingApiServer(
         permissions = engine.decodePermissions(permissionsJson)
     )
 
-    private data class AuthenticatedContext(
+    internal data class AuthenticatedContext(
         val entity: UserEntity,
         val dto: UserDto,
         val jti: String,
@@ -491,7 +501,8 @@ class LocalAccountingApiServer(
                     200 to toJson(engine.getDashboardSummary())
                 }
                 method == "GET" && path == "/sequences/next" -> 200 to toJson(engine.getNextNumbers())
-                else -> dispatchSettingsAndMasterRoutes(auth, method, path, body)
+                else -> dispatchPhase3InventoryRoutes(auth, method, path, queryParams, body)
+                    ?: dispatchSettingsAndMasterRoutes(auth, method, path, body)
                     ?: dispatchPartnerAndInventoryRoutes(auth, method, path, body)
                     ?: dispatchInvoiceRoutes(auth, method, path, body)
                     ?: dispatchPhase2AccountingRoutes(auth, method, path, queryParams, body)
@@ -578,74 +589,6 @@ class LocalAccountingApiServer(
             dao.getBranches().firstOrNull { it.id == id } ?: throw HttpNotFoundException("الفرع غير موجود")
             dao.deleteBranch(id)
             engine.audit("Branch", "DELETE", "حذف فرع #$id", auth.entity.username)
-            200 to toJson(ApiStatusResponse(true, "تم الحذف"))
-        }
-
-        // Warehouses
-        method == "GET" && path == "/warehouses" -> {
-            auth.requireAnyView(
-                AppSection.SETTINGS_WAREHOUSES,
-                AppSection.SALES_INVOICE,
-                AppSection.PURCHASE_INVOICE,
-                AppSection.PRODUCTS,
-                AppSection.INVENTORY_COUNT,
-                AppSection.SETTINGS_GENERAL
-            )
-            val branches = dao.getBranches().associateBy { it.id }
-            val list = dao.getWarehouses()
-                .filter { auth.filterBranchMatch(it.branchId) }
-                .map { WarehouseDto(it.id, it.no, it.name, it.address, it.phone, it.branchId, branches[it.branchId]?.name) }
-            200 to listToJson(list)
-        }
-        method == "POST" && path == "/warehouses" -> {
-            auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.ADD)
-            val dto = fromJson<WarehouseDto>(body)
-            if (dto.name.isBlank()) throw HttpValidationException("اسم المستودع مطلوب")
-            val effectiveBranchId = if (auth.canAccessAllBranches) dto.branchId else auth.entity.branchId
-            auth.requireBranchMatch(effectiveBranchId)
-            val no = engine.nextSeq("warehouse")
-            val id = dao.insertWarehouse(
-                WarehouseEntity(
-                    no = no,
-                    name = dto.name.trim(),
-                    address = dto.address?.trim(),
-                    phone = dto.phone?.trim(),
-                    branchId = effectiveBranchId
-                )
-            ).toInt()
-            engine.audit("Warehouse", "CREATE", "إضافة مستودع ${dto.name.trim()}", auth.entity.username)
-            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), branchId = effectiveBranchId))
-        }
-        method == "PUT" && path.startsWith("/warehouses/") -> {
-            auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.EDIT)
-            val id = parsePositiveId(path.substringAfterLast("/"))
-            val dto = fromJson<WarehouseDto>(body)
-            if (dto.name.isBlank()) throw HttpValidationException("اسم المستودع مطلوب")
-            val existing = dao.getWarehouses().firstOrNull { it.id == id }
-                ?: throw HttpNotFoundException("المستودع غير موجود")
-            auth.requireBranchMatch(existing.branchId)
-            val effectiveBranchId = if (auth.canAccessAllBranches) (dto.branchId ?: existing.branchId) else existing.branchId
-            dao.updateWarehouse(
-                WarehouseEntity(
-                    id = id,
-                    no = existing.no,
-                    name = dto.name.trim(),
-                    address = dto.address?.trim(),
-                    phone = dto.phone?.trim(),
-                    branchId = effectiveBranchId
-                )
-            )
-            engine.audit("Warehouse", "UPDATE", "تحديث مستودع ${dto.name.trim()}", auth.entity.username)
-            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), branchId = effectiveBranchId))
-        }
-        method == "DELETE" && path.startsWith("/warehouses/") -> {
-            auth.requireAction(AppSection.SETTINGS_WAREHOUSES, PermissionAction.DELETE)
-            val id = parsePositiveId(path.substringAfterLast("/"))
-            val existing = dao.getWarehouses().firstOrNull { it.id == id }
-                ?: throw HttpNotFoundException("المستودع غير موجود")
-            auth.requireBranchMatch(existing.branchId)
-            dao.deleteWarehouse(id)
-            engine.audit("Warehouse", "DELETE", "حذف مستودع #$id", auth.entity.username)
             200 to toJson(ApiStatusResponse(true, "تم الحذف"))
         }
 
@@ -1117,6 +1060,10 @@ class LocalAccountingApiServer(
                 AppSection.PURCHASE_INVOICE,
                 AppSection.PURCHASE_RETURN,
                 AppSection.INVENTORY_COUNT,
+                AppSection.WAREHOUSE_TRANSFERS,
+                AppSection.STOCK_MOVEMENTS,
+                AppSection.PRODUCT_BATCHES,
+                AppSection.INVENTORY_VALUATION,
                 AppSection.REPORTS_PRODUCTS
             )
             val list = engine.getProductsDto().filter {
@@ -1163,47 +1110,6 @@ class LocalAccountingApiServer(
                 dao.deleteProduct(id)
                 200 to toJson(ApiStatusResponse(true, "تم حذف المنتج"))
             }
-        }
-
-        // Inventory Adjustments & Stock Movements
-        method == "GET" && path == "/inventory-adjustments" -> {
-            auth.requireAnyView(AppSection.INVENTORY_COUNT, AppSection.REPORTS_PRODUCTS)
-            val whs = dao.getWarehouses().associateBy { it.id }
-            val list = dao.getInventoryAdjustments()
-                .filter { auth.filterBranchMatch(whs[it.warehouseId]?.branchId) }
-                .map { adj ->
-                    val items = dao.getInventoryAdjustmentItems(adj.id).map {
-                        InventoryAdjustmentItemDto(it.id, it.productId, it.productName, it.systemQty, it.actualQty, it.quantityDifference, it.unitCost, it.reason)
-                    }
-                    InventoryAdjustmentDto(adj.id, adj.no, adj.date, adj.warehouseId, whs[adj.warehouseId]?.name ?: "", adj.status, adj.note, items)
-                }
-            200 to listToJson(list)
-        }
-        method == "POST" && path == "/inventory-adjustments" -> {
-            auth.requireAction(AppSection.INVENTORY_COUNT, PermissionAction.ADD)
-            val dto = fromJson<InventoryAdjustmentDto>(body)
-            if (dto.items.isEmpty() || dto.items.any { it.actualQty < 0.0 }) {
-                throw HttpValidationException("بنود الجرد المخزني غير صالحة")
-            }
-            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-            201 to toJson(engine.createAndPostInventoryAdjustment(dto.copy(id = 0)))
-        }
-        method == "GET" && path == "/stock-movements" -> {
-            auth.requireAnyView(AppSection.INVENTORY_COUNT, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS)
-            val products = dao.getProducts().associateBy { it.id }
-            val whs = dao.getWarehouses().associateBy { it.id }
-            val list = dao.getStockMovements()
-                .filter { auth.filterBranchMatch(whs[it.warehouseId]?.branchId) }
-                .map {
-                    StockMovementDto(
-                        id = it.id, productId = it.productId, productName = products[it.productId]?.name ?: "",
-                        warehouseName = whs[it.warehouseId]?.name ?: "", date = it.date, movementType = it.movementType,
-                        referenceType = it.referenceType, referenceId = it.referenceId, quantityBaseIn = it.quantityBaseIn,
-                        quantityBaseOut = it.quantityBaseOut, beforeQtyBase = it.beforeQtyBase, afterQtyBase = it.afterQtyBase,
-                        note = it.note
-                    )
-                }
-            200 to listToJson(list)
         }
         else -> null
     }
@@ -1713,6 +1619,8 @@ class LocalAccountingApiServer(
         if (dto.categoryId <= 0) throw HttpValidationException("التصنيف غير صالح")
         if (dto.warehouseId <= 0) throw HttpValidationException("المستودع غير صالح")
         if (dto.currentQuantity < 0.0) throw HttpValidationException("الكمية لا يمكن أن تكون سالبة")
+        if (dto.unitPrecision !in 0..6) throw HttpValidationException("دقة الوحدات العشرية يجب أن تكون بين 0 و 6")
+        if (dto.minStockLevel < 0.0) throw HttpValidationException("الحد الأدنى للمخزون لا يمكن أن يكون سالباً")
         if (dto.units.any { it.factor <= 0.0 || it.salePrice < 0.0 || it.purchasePrice < 0.0 }) {
             throw HttpValidationException("أسعار أو معاملات تحويل الوحدات غير صالحة")
         }

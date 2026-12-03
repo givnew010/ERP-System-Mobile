@@ -21,6 +21,9 @@ import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
 import com.example.ui.AppSection
 import com.example.ui.components.*
+import com.example.ui.theme.CreditGreen
+import com.example.ui.theme.DebitCrimson
+import com.example.ui.theme.DebitCrimsonBg
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.PrintHelper
 import java.util.Locale
@@ -260,9 +263,22 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(0.75f)
                 )
             }
+            val selectedWh = state.warehouses.firstOrNull { it.id == warehouseId }
+            if (selectedWh != null && !selectedWh.isActive) {
+                Surface(shape = RoundedCornerShape(8.dp), color = DebitCrimsonBg, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "تنبيه: المستودع المحدد «${selectedWh.name}» موقوف حالياً ولا يسمح بالترحيل منه.",
+                        color = DebitCrimson,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
             InvoiceItemsEditor(
                 items = items,
                 products = state.products,
+                warehouseId = warehouseId,
+                batches = state.batches,
                 isPurchase = false,
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
@@ -442,6 +458,8 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             InvoiceItemsEditor(
                 items = items,
                 products = state.products,
+                warehouseId = state.salesInvoices.firstOrNull { it.id == refSaleId }?.warehouseId ?: 1,
+                batches = state.batches,
                 isPurchase = false,
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
@@ -682,9 +700,22 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(0.75f)
                 )
             }
+            val selectedPurWh = state.warehouses.firstOrNull { it.id == warehouseId }
+            if (selectedPurWh != null && !selectedPurWh.isActive) {
+                Surface(shape = RoundedCornerShape(8.dp), color = DebitCrimsonBg, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "تنبيه: المستودع المحدد «${selectedPurWh.name}» موقوف حالياً.",
+                        color = DebitCrimson,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
             InvoiceItemsEditor(
                 items = items,
                 products = state.products,
+                warehouseId = warehouseId,
+                batches = state.batches,
                 isPurchase = true,
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
@@ -864,6 +895,8 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             InvoiceItemsEditor(
                 items = items,
                 products = state.products,
+                warehouseId = state.purchaseInvoices.firstOrNull { it.id == refPurchaseId }?.warehouseId ?: 1,
+                batches = state.batches,
                 isPurchase = true,
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
@@ -880,12 +913,21 @@ private fun ReadOnlyInvoiceItemsTable(items: List<InvoiceItemDto>) {
     SubTableContainer(headers = listOf("المنتج" to 1.8f, "الوحدة" to 0.8f, "الكمية" to 0.7f, "السعر" to 0.9f, "الإجمالي" to 1f)) {
         items.forEach { it ->
             val lineNet = (it.quantity * it.price) - it.discount
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(it.productName, modifier = Modifier.weight(1.8f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                Text(it.unitName, modifier = Modifier.weight(0.8f), style = MaterialTheme.typography.bodySmall)
-                Text(fmtMoney(it.quantity), modifier = Modifier.weight(0.7f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                Text(fmtMoney(it.price), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                Text(fmtMoney(lineNet), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(it.productName, modifier = Modifier.weight(1.8f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Text(it.unitName, modifier = Modifier.weight(0.8f), style = MaterialTheme.typography.bodySmall)
+                    Text(fmtMoney(it.quantity), modifier = Modifier.weight(0.7f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                    Text(fmtMoney(it.price), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                    Text(fmtMoney(lineNet), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                }
+                if (!it.batchNo.isNullOrBlank() || !it.expiryDate.isNullOrBlank()) {
+                    Text(
+                        "تشغيلة: ${it.batchNo ?: "-"} • صلاحية: ${it.expiryDate ?: "-"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -895,6 +937,8 @@ private fun ReadOnlyInvoiceItemsTable(items: List<InvoiceItemDto>) {
 private fun InvoiceItemsEditor(
     items: List<InvoiceItemDto>,
     products: List<ProductDto>,
+    warehouseId: Int,
+    batches: List<ProductBatchDto>,
     isPurchase: Boolean,
     onChange: (List<InvoiceItemDto>) -> Unit,
     onNotifyMessage: ((String) -> Unit)? = null
@@ -902,6 +946,10 @@ private fun InvoiceItemsEditor(
     var showBarcodeScanner by remember { mutableStateOf(false) }
     val latestItems by rememberUpdatedState(items)
     val latestProducts by rememberUpdatedState(products)
+
+    fun availableInWarehouse(p: ProductDto): Double =
+        p.warehouseStocks.firstOrNull { it.warehouseId == warehouseId }?.quantity
+            ?: if (p.warehouseId == warehouseId) p.currentQuantity else 0.0
 
     if (showBarcodeScanner) {
         BarcodeScannerDialog(
@@ -999,7 +1047,12 @@ private fun InvoiceItemsEditor(
 
     items.forEachIndexed { idx, row ->
         val selectedProd = products.firstOrNull { it.id == row.productId }
+        val whAvail = selectedProd?.let { availableInWarehouse(it) } ?: 0.0
         val lineNet = (row.quantity * row.price) - row.discount
+        val isTracked = selectedProd != null && (selectedProd.trackBatch || selectedProd.trackExpiry)
+        val prodBatches = if (isTracked && !isPurchase) {
+            batches.filter { it.productId == row.productId && it.warehouseId == warehouseId && it.remainingQtyBase > 0 }
+        } else emptyList()
 
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -1018,7 +1071,7 @@ private fun InvoiceItemsEditor(
                             val u = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
                             val price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
                             val barcodePart = if (!p.barcode.isNullOrBlank()) " • باركود ${p.barcode}" else ""
-                            "رقم ${p.no}$barcodePart • المتوفر: ${fmtMoney(p.currentQuantity)} • السعر: ${fmtMoney(price)}"
+                            "رقم ${p.no}$barcodePart • بالمستودع: ${fmtMoney(availableInWarehouse(p))} • السعر: ${fmtMoney(price)}"
                         },
                         searchMatcher = { p, q ->
                             p.name.contains(q, true) || p.no.toString().contains(q) || (p.barcode ?: "").contains(q, true)
@@ -1029,7 +1082,8 @@ private fun InvoiceItemsEditor(
                                 it[idx] = row.copy(
                                     productStockId = p.productStockId, productId = p.id, productUnitId = u?.id,
                                     productName = p.name, unitName = u?.unitName ?: "حبة", factor = u?.factor ?: 1.0,
-                                    price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
+                                    price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0),
+                                    batchId = null, batchNo = null, expiryDate = null
                                 )
                             })
                         },
@@ -1045,6 +1099,14 @@ private fun InvoiceItemsEditor(
                             Icon(Icons.Filled.Delete, contentDescription = "حذف صف", tint = MaterialTheme.colorScheme.error)
                         }
                     }
+                }
+
+                if (selectedProd != null) {
+                    Text(
+                        "المتوفر بالمستودع المحدد: ${fmtMoney(whAvail)} (بالأساسية)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (!isPurchase && (row.quantity * row.factor) > whAvail) DebitCrimson else CreditGreen
+                    )
                 }
 
                 if (selectedProd != null && selectedProd.units.size > 1) {
@@ -1091,6 +1153,45 @@ private fun InvoiceItemsEditor(
                     Column(modifier = Modifier.weight(1f).padding(bottom = 8.dp), horizontalAlignment = Alignment.End) {
                         Text("الإجمالي", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(fmtMoney(lineNet), fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                // Conditional batch/expiry inputs ONLY when product tracks batch or expiry
+                if (isTracked) {
+                    if (isPurchase) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            CompactTextField(
+                                value = row.batchNo ?: "",
+                                onValueChange = { v -> onChange(items.toMutableList().also { it[idx] = row.copy(batchNo = v.ifBlank { null }) }) },
+                                label = "رقم التشغيلة",
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (selectedProd!!.trackExpiry) {
+                                CompactDateTimeField(
+                                    value = row.expiryDate ?: "",
+                                    onValueChange = { v -> onChange(items.toMutableList().also { it[idx] = row.copy(expiryDate = v.ifBlank { null }) }) },
+                                    label = "تاريخ الصلاحية",
+                                    includeTime = false,
+                                    allowClear = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    } else if (prodBatches.isNotEmpty()) {
+                        AppDropdown(
+                            label = "التشغيلة (اختياري أو صرف FEFO/FIFO تلقائي)",
+                            selectedText = row.batchNo ?: "تخصيص تلقائي",
+                            options = listOf<ProductBatchDto?>(null) + prodBatches,
+                            optionLabel = { b ->
+                                if (b == null) "تخصيص تلقائي"
+                                else "${b.batchNo} • متبقي ${fmtMoney(b.remainingQtyBase)} • انتهاء ${b.expiryDate ?: "-"}"
+                            },
+                            onSelect = { b ->
+                                onChange(items.toMutableList().also {
+                                    it[idx] = row.copy(batchId = b?.id, batchNo = b?.batchNo, expiryDate = b?.expiryDate)
+                                })
+                            }
+                        )
                     }
                 }
             }

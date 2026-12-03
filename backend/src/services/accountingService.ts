@@ -433,6 +433,33 @@ export async function updateGlBalanceForEntry(
   }
 }
 
+async function ensureBackendInventoryPolicy(db: DbClient = prisma) {
+  const existing = await db.inventoryPolicy.findUnique({ where: { id: 1 } });
+  if (existing) return existing;
+  return db.inventoryPolicy.create({
+    data: {
+      id: 1,
+      allowNegativeStock: false,
+      costingMethod: 'WAC',
+      expiryWarningDays: 30,
+      blockExpiredIssue: true,
+      allocationPolicy: 'FEFO',
+      enforceBatchOnTracked: true,
+      updatedBy: 'النظام',
+    },
+  });
+}
+
+function classifyExpiryIso(expiryDate: Date | null | undefined, warningDays = 30): { level: string } {
+  if (!expiryDate) return { level: 'NONE' };
+  const expIso = formatDateIso(expiryDate);
+  const todayIso = formatDateIso(new Date());
+  const days = Math.round((Date.parse(`${expIso}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86_400_000);
+  if (days < 0) return { level: 'EXPIRED' };
+  if (days <= warningDays) return { level: 'EXPIRING_SOON' };
+  return { level: 'VALID' };
+}
+
 export async function postSalesInvoice(
   invoiceId: number,
   userId?: number | null,
@@ -441,11 +468,17 @@ export async function postSalesInvoice(
   return prisma.$transaction(async (tx) => {
     const invoice = await tx.invoiceSales.findUnique({
       where: { id: invoiceId },
-      include: { items: { include: { productStock: true } }, customer: true },
+      include: { items: { include: { productStock: { include: { product: true, warehouse: true } } } }, customer: true },
     });
     if (!invoice) throw new DomainError(404, 'فاتورة المبيعات غير موجودة');
     if (invoice.status === 'posted') throw new DomainError(400, 'الفاتورة مرحلة مسبقاً');
 
+    const whId = invoice.warehouseId ?? 1;
+    const wh = await tx.warehouse.findUnique({ where: { id: whId } });
+    if (!wh) throw new DomainError(404, 'المستودع غير موجود');
+    if (!wh.isActive) throw new DomainError(400, `المستودع (${wh.name}) معطّل؛ لا يمكن الترحيل عليه`);
+
+    const policy = await ensureBackendInventoryPolicy(tx);
     const invDate = invoice.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
@@ -465,40 +498,118 @@ export async function postSalesInvoice(
     let totalCostDec = new Prisma.Decimal(0);
 
     for (const item of invoice.items) {
-      const baseQty = dec(item.quantity).mul(dec(item.factor || 1)).toNumber();
       const stock = item.productStock;
-      const beforeQty = stock.quantity;
-      const afterQty = roundMoney(beforeQty - baseQty, 6);
+      const product = stock.product;
+      const qtyDec = dec(item.quantity);
+      const scale = Math.max(0, Math.min(6, product.unitPrecision));
+      if (qtyDec.sub(qtyDec.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP)).abs().gt(new Prisma.Decimal('0.000001'))) {
+        throw new DomainError(400, `الكمية (${item.quantity}) تتجاوز الدقة المسموحة للصنف (${product.name})`);
+      }
 
-      await tx.productStock.update({
-        where: { id: stock.id },
-        data: { quantity: afterQty },
-      });
+      const baseQty = dec(item.quantity).mul(dec(item.factor || 1)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+      const allowNeg = product.allowNegativeStock !== null && product.allowNegativeStock !== undefined
+        ? product.allowNegativeStock
+        : policy.allowNegativeStock;
+
+      if (!allowNeg && dec(baseQty).gt(dec(stock.quantity).add(new Prisma.Decimal('0.000001')))) {
+        throw new DomainError(
+          400,
+          `الرصيد غير كافٍ للصنف (${product.name}) في مستودع (${wh.name}): المتاح ${roundMoney(stock.quantity, 4)} والمطلوب ${roundMoney(baseQty, 4)}`
+        );
+      }
 
       const baseUnit = await tx.productUnit.findFirst({
         where: { productStockId: stock.id, isBaseUnit: true },
       });
-      const unitCost = baseUnit?.costPrice ?? 0;
-      const lineCost = dec(unitCost).mul(dec(baseQty)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-      totalCostDec = totalCostDec.add(lineCost);
+      const unitCost = Number(stock.avgCostBase) > 0 ? Number(stock.avgCostBase) : (baseUnit?.costPrice ?? 0);
 
-      await tx.stockMovement.create({
-        data: {
-          productId: stock.productId,
-          warehouseId: stock.warehouseId,
-          movementType: 'SALE_OUT',
-          referenceType: 'INVOICE_SALES',
-          referenceId: invoice.id,
-          userId: userId ?? null,
-          branchId: invoice.branchId ?? null,
-          quantity: baseQty,
-          quantityBaseOut: baseQty,
-          beforeQtyBase: beforeQty,
-          afterQtyBase: afterQty,
-          unitCostBase: unitCost,
-          totalCost: lineCost.toNumber(),
-          note: `ترحيل فاتورة مبيعات رقم ${invoice.no}`,
-        },
+      // Batch & Expiry FEFO/FIFO deduction when tracked
+      const chunks: Array<{ batchId: number | null; batchNo: string | null; qtyBase: number }> = [];
+      if (product.trackBatch || product.trackExpiry || item.batchId || item.batchNo) {
+        const batches = await tx.productBatch.findMany({
+          where: { productId: stock.productId, warehouseId: stock.warehouseId },
+        });
+        if (batches.length === 0 && (product.trackBatch || product.trackExpiry) && policy.enforceBatchOnTracked) {
+          throw new DomainError(400, `الصنف (${product.name}) يتتبع التشغيلات ولا توجد تشغيلات متاحة`);
+        }
+        if (batches.length > 0) {
+          const valid = batches.filter((b) => {
+            if (b.status === 'BLOCKED' || Number(b.remainingQtyBase) <= 0.000001) return false;
+            if (policy.blockExpiredIssue && classifyExpiryIso(b.expiryDate, policy.expiryWarningDays).level === 'EXPIRED') {
+              return false;
+            }
+            return true;
+          }).sort((a, b) => {
+            const aPref = (item.batchId && a.id === item.batchId) || (item.batchNo && a.batchNo.toLowerCase() === item.batchNo.trim().toLowerCase());
+            const bPref = (item.batchId && b.id === item.batchId) || (item.batchNo && b.batchNo.toLowerCase() === item.batchNo.trim().toLowerCase());
+            if (aPref !== bPref) return aPref ? -1 : 1;
+            if (policy.allocationPolicy === 'FIFO') return a.id - b.id;
+            const ae = a.expiryDate ? a.expiryDate.getTime() : Number.MAX_SAFE_INTEGER;
+            const be = b.expiryDate ? b.expiryDate.getTime() : Number.MAX_SAFE_INTEGER;
+            return ae !== be ? ae - be : a.id - b.id;
+          });
+
+          let needed = dec(baseQty);
+          for (const b of valid) {
+            if (needed.lte(new Prisma.Decimal('0.000001'))) break;
+            const avail = dec(b.remainingQtyBase);
+            const take = avail.gte(needed) ? needed : avail;
+            const nextRem = avail.sub(take).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+            await tx.productBatch.update({
+              where: { id: b.id },
+              data: { remainingQtyBase: nextRem, status: nextRem <= 0.000001 ? 'DEPLETED' : 'ACTIVE' },
+            });
+            chunks.push({ batchId: b.id, batchNo: b.batchNo, qtyBase: take.toNumber() });
+            needed = needed.sub(take);
+          }
+          if (needed.gt(new Prisma.Decimal('0.000001'))) {
+            if ((product.trackBatch || product.trackExpiry) && policy.enforceBatchOnTracked) {
+              throw new DomainError(400, `الكمية المطلوبة من (${product.name}) تتجاوز التشغيلات الصالحة المتاحة`);
+            }
+            chunks.push({ batchId: null, batchNo: null, qtyBase: needed.toNumber() });
+          }
+        } else {
+          chunks.push({ batchId: null, batchNo: null, qtyBase: baseQty });
+        }
+      } else {
+        chunks.push({ batchId: null, batchNo: null, qtyBase: baseQty });
+      }
+
+      let runningQty = stock.quantity;
+      for (const ch of chunks) {
+        const beforeQty = runningQty;
+        runningQty = roundMoney(runningQty - ch.qtyBase, 6);
+        const lineCost = dec(unitCost).mul(dec(ch.qtyBase)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        totalCostDec = totalCostDec.add(lineCost);
+
+        await tx.stockMovement.create({
+          data: {
+            productId: stock.productId,
+            warehouseId: stock.warehouseId,
+            movementType: 'SALE_OUT',
+            referenceType: 'INVOICE_SALES',
+            referenceId: invoice.id,
+            userId: userId ?? null,
+            branchId: invoice.branchId ?? null,
+            quantity: ch.qtyBase,
+            quantityBaseOut: ch.qtyBase,
+            beforeQtyBase: beforeQty,
+            afterQtyBase: runningQty,
+            unitCostBase: unitCost,
+            totalCost: lineCost.toNumber(),
+            unitName: item.unitName,
+            factor: item.factor,
+            batchId: ch.batchId,
+            batchNo: ch.batchNo,
+            createdBy: actorName ?? null,
+            note: `ترحيل فاتورة مبيعات رقم ${invoice.no}`,
+          },
+        });
+      }
+
+      await tx.productStock.update({
+        where: { id: stock.id },
+        data: { quantity: runningQty },
       });
     }
 
@@ -626,11 +737,16 @@ export async function postPurchaseInvoice(
   return prisma.$transaction(async (tx) => {
     const invoice = await tx.invoicePurchase.findUnique({
       where: { id: invoiceId },
-      include: { items: true, supplier: true },
+      include: { items: { include: { product: true } }, supplier: true },
     });
     if (!invoice) throw new DomainError(404, 'فاتورة المشتريات غير موجودة');
     if (invoice.status === 'posted') throw new DomainError(400, 'الفاتورة مرحلة مسبقاً');
 
+    const wh = await tx.warehouse.findUnique({ where: { id: invoice.warehouseId } });
+    if (!wh) throw new DomainError(404, 'المستودع غير موجود');
+    if (!wh.isActive) throw new DomainError(400, `المستودع (${wh.name}) معطّل؛ لا يمكن الترحيل عليه`);
+
+    const policy = await ensureBackendInventoryPolicy(tx);
     const invDate = invoice.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
@@ -646,32 +762,134 @@ export async function postPurchaseInvoice(
     const taxInputId = await getSystemAccountId(SystemAccountKey.TAX_INPUT, tx);
 
     for (const item of invoice.items) {
+      const product = item.product;
+      const qtyDec = dec(item.quantity);
+      const scale = Math.max(0, Math.min(6, product.unitPrecision));
+      if (qtyDec.sub(qtyDec.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP)).abs().gt(new Prisma.Decimal('0.000001'))) {
+        throw new DomainError(400, `الكمية (${item.quantity}) تتجاوز الدقة المسموحة للصنف (${product.name})`);
+      }
+
+      if (policy.enforceBatchOnTracked) {
+        if (product.trackBatch && (!item.batchNo || !item.batchNo.trim())) {
+          throw new DomainError(400, `الصنف (${product.name}) يتتبع التشغيلات؛ يرجى إدخال رقم التشغيلة`);
+        }
+        if (product.trackExpiry && !item.expiryDate) {
+          throw new DomainError(400, `الصنف (${product.name}) يتتبع الصلاحية؛ يرجى إدخال تاريخ الانتهاء`);
+        }
+      }
+
       let factor = 1;
+      let unitName = 'حبة';
       if (item.productUnitId) {
-        const pu = await tx.productUnit.findUnique({ where: { id: item.productUnitId } });
-        if (pu) factor = pu.factor;
+        const pu = await tx.productUnit.findUnique({ where: { id: item.productUnitId }, include: { unit: true } });
+        if (pu) {
+          factor = pu.factor;
+          unitName = pu.unit?.name ?? 'حبة';
+        }
       }
       const qty = Number(item.quantity);
-      const baseQty = qty * factor;
+      const baseQty = dec(qty).mul(dec(factor)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 
       let stock = await tx.productStock.findFirst({
         where: { productId: item.productId, warehouseId: invoice.warehouseId },
+        include: { productUnits: true },
       });
       if (!stock) {
-        stock = await tx.productStock.create({
-          data: { productId: item.productId, warehouseId: invoice.warehouseId, quantity: 0 },
+        const template = await tx.productStock.findFirst({
+          where: { productId: item.productId },
+          include: { productUnits: true },
+          orderBy: { id: 'asc' },
+        });
+        const createdStock = await tx.productStock.create({
+          data: { productId: item.productId, warehouseId: invoice.warehouseId, quantity: 0, avgCostBase: template?.avgCostBase ?? 0 },
+        });
+        if (template) {
+          for (const u of template.productUnits) {
+            await tx.productUnit.create({
+              data: {
+                productStockId: createdStock.id,
+                unitId: u.unitId,
+                isBaseUnit: u.isBaseUnit,
+                factor: u.factor,
+                salePrice: u.salePrice,
+                purchasePrice: u.purchasePrice,
+                costPrice: u.costPrice,
+              },
+            });
+          }
+        }
+        stock = await tx.productStock.findUniqueOrThrow({
+          where: { id: createdStock.id },
+          include: { productUnits: true },
         });
       }
+
       const beforeQty = stock.quantity;
+      const baseUnit = stock.productUnits.find((u) => u.isBaseUnit) ?? stock.productUnits[0];
+      const curAvg = Number(stock.avgCostBase) > 0 ? Number(stock.avgCostBase) : Number(baseUnit?.costPrice ?? 0);
+      const lineCostBase = toBaseAmount(item.total, fxRate);
+      const unitCostBase = baseQty > 0 ? roundMoney(dec(lineCostBase).div(dec(baseQty)).toNumber(), 4) : 0;
+
+      const newAvg = beforeQty <= 0
+        ? unitCostBase
+        : dec(beforeQty).mul(dec(curAvg)).add(dec(lineCostBase)).div(dec(beforeQty + baseQty)).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP).toNumber();
       const afterQty = roundMoney(beforeQty + baseQty, 6);
 
       await tx.productStock.update({
         where: { id: stock.id },
-        data: { quantity: afterQty },
+        data: { quantity: afterQty, avgCostBase: newAvg },
       });
+      for (const u of stock.productUnits) {
+        await tx.productUnit.update({
+          where: { id: u.id },
+          data: { costPrice: roundMoney(dec(newAvg).mul(dec(u.factor || 1)).toNumber(), 4) },
+        });
+      }
 
-      const lineCostBase = toBaseAmount(item.total, fxRate);
-      const unitCostBase = baseQty > 0 ? roundMoney(lineCostBase / baseQty, 4) : 0;
+      let batchId: number | null = null;
+      if (item.batchNo?.trim()) {
+        const cleanBatch = item.batchNo.trim();
+        const existingBatch = await tx.productBatch.findUnique({
+          where: {
+            productId_warehouseId_batchNo: {
+              productId: item.productId,
+              warehouseId: invoice.warehouseId,
+              batchNo: cleanBatch,
+            },
+          },
+        });
+        if (existingBatch) {
+          const updatedBatch = await tx.productBatch.update({
+            where: { id: existingBatch.id },
+            data: {
+              receivedQtyBase: roundMoney(Number(existingBatch.receivedQtyBase) + baseQty, 6),
+              remainingQtyBase: roundMoney(Number(existingBatch.remainingQtyBase) + baseQty, 6),
+              unitCostBase: newAvg,
+              manufacturingDate: item.manufacturingDate ?? existingBatch.manufacturingDate,
+              expiryDate: item.expiryDate ?? existingBatch.expiryDate,
+              status: 'ACTIVE',
+            },
+          });
+          batchId = updatedBatch.id;
+        } else {
+          const createdBatch = await tx.productBatch.create({
+            data: {
+              productId: item.productId,
+              warehouseId: invoice.warehouseId,
+              batchNo: cleanBatch,
+              manufacturingDate: item.manufacturingDate ?? null,
+              expiryDate: item.expiryDate ?? null,
+              receivedQtyBase: baseQty,
+              remainingQtyBase: baseQty,
+              unitCostBase,
+              sourceType: 'INVOICE_PURCHASE',
+              sourceId: invoice.id,
+              status: 'ACTIVE',
+            },
+          });
+          batchId = createdBatch.id;
+        }
+      }
 
       await tx.stockMovement.create({
         data: {
@@ -689,6 +907,11 @@ export async function postPurchaseInvoice(
           afterQtyBase: afterQty,
           unitCostBase,
           totalCost: lineCostBase,
+          unitName,
+          factor,
+          batchId,
+          batchNo: item.batchNo ?? null,
+          createdBy: actorName ?? null,
           note: `ترحيل فاتورة مشتريات رقم ${invoice.invoiceNo}`,
         },
       });

@@ -32,6 +32,9 @@ interface AccountingDao {
     @Query("SELECT * FROM warehouses ORDER BY id DESC")
     suspend fun getWarehouses(): List<WarehouseEntity>
 
+    @Query("SELECT * FROM warehouses WHERE id = :id LIMIT 1")
+    suspend fun getWarehouseById(id: Int): WarehouseEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWarehouse(item: WarehouseEntity): Long
 
@@ -40,6 +43,27 @@ interface AccountingDao {
 
     @Query("DELETE FROM warehouses WHERE id = :id")
     suspend fun deleteWarehouse(id: Int)
+
+    @Query("SELECT COUNT(*) FROM product_stock WHERE warehouseId = :warehouseId")
+    suspend fun countProductStocksByWarehouse(warehouseId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM stock_movements WHERE warehouseId = :warehouseId")
+    suspend fun countMovementsByWarehouse(warehouseId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM invoice_sales WHERE warehouseId = :warehouseId")
+    suspend fun countSalesByWarehouse(warehouseId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM invoice_purchases WHERE warehouseId = :warehouseId")
+    suspend fun countPurchasesByWarehouse(warehouseId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM warehouse_transfers WHERE fromWarehouseId = :warehouseId OR toWarehouseId = :warehouseId")
+    suspend fun countTransfersByWarehouse(warehouseId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM inventory_adjustments WHERE warehouseId = :warehouseId")
+    suspend fun countAdjustmentsByWarehouse(warehouseId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM stock_count_sessions WHERE warehouseId = :warehouseId")
+    suspend fun countStockCountsByWarehouse(warehouseId: Int): Int
 
     // Categories
     @Query("SELECT * FROM categories ORDER BY id DESC")
@@ -112,6 +136,9 @@ interface AccountingDao {
     @Query("SELECT * FROM products WHERE id = :id")
     suspend fun getProductById(id: Int): ProductEntity?
 
+    @Query("SELECT * FROM products WHERE TRIM(LOWER(barcode)) = TRIM(LOWER(:barcode)) LIMIT 1")
+    suspend fun getProductByBarcode(barcode: String): ProductEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProduct(item: ProductEntity): Long
 
@@ -126,6 +153,9 @@ interface AccountingDao {
 
     @Query("SELECT * FROM product_stock WHERE productId = :productId")
     suspend fun getStocksByProduct(productId: Int): List<ProductStockEntity>
+
+    @Query("SELECT * FROM product_stock WHERE warehouseId = :warehouseId")
+    suspend fun getStocksByWarehouse(warehouseId: Int): List<ProductStockEntity>
 
     @Query("SELECT * FROM product_stock WHERE id = :id")
     suspend fun getProductStockById(id: Int): ProductStockEntity?
@@ -153,6 +183,9 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProductUnit(item: ProductUnitEntity): Long
+
+    @Update
+    suspend fun updateProductUnit(item: ProductUnitEntity)
 
     @Query("DELETE FROM product_units WHERE productStockId = :stockId")
     suspend fun deleteProductUnitsByStock(stockId: Int)
@@ -302,6 +335,15 @@ interface AccountingDao {
     @Query("SELECT * FROM stock_movements ORDER BY id DESC")
     suspend fun getStockMovements(): List<StockMovementEntity>
 
+    @Query("SELECT * FROM stock_movements WHERE referenceType = :refType AND referenceId = :refId ORDER BY id ASC")
+    suspend fun getStockMovementsByReference(refType: String, refId: Int): List<StockMovementEntity>
+
+    @Query("SELECT * FROM stock_movements WHERE warehouseId = :warehouseId AND id > :afterId ORDER BY id ASC")
+    suspend fun getStockMovementsAfterIdForWarehouse(warehouseId: Int, afterId: Int): List<StockMovementEntity>
+
+    @Query("SELECT COALESCE(MAX(id), 0) FROM stock_movements")
+    suspend fun getMaxStockMovementId(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertStockMovement(item: StockMovementEntity): Long
 
@@ -317,11 +359,108 @@ interface AccountingDao {
     @Update
     suspend fun updateInventoryAdjustment(item: InventoryAdjustmentEntity)
 
+    @Query("DELETE FROM inventory_adjustments WHERE id = :id")
+    suspend fun deleteInventoryAdjustment(id: Int)
+
     @Query("SELECT * FROM inventory_adjustment_items WHERE adjustmentId = :adjId")
     suspend fun getInventoryAdjustmentItems(adjId: Int): List<InventoryAdjustmentItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertInventoryAdjustmentItem(item: InventoryAdjustmentItemEntity): Long
+
+    @Update
+    suspend fun updateInventoryAdjustmentItem(item: InventoryAdjustmentItemEntity)
+
+    @Query("DELETE FROM inventory_adjustment_items WHERE adjustmentId = :adjId")
+    suspend fun deleteInventoryAdjustmentItems(adjId: Int)
+
+    // Phase 3 Inventory Policies, Transfers, Batches & Physical Count Sessions
+    @Query("SELECT * FROM inventory_policies WHERE id = 1 LIMIT 1")
+    suspend fun getInventoryPolicy(): InventoryPolicyEntity?
+
+    @Query("SELECT * FROM inventory_policies")
+    suspend fun getAllInventoryPolicies(): List<InventoryPolicyEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveInventoryPolicy(item: InventoryPolicyEntity)
+
+    @Query("SELECT * FROM warehouse_transfers ORDER BY id DESC")
+    suspend fun getWarehouseTransfers(): List<WarehouseTransferEntity>
+
+    @Query("SELECT * FROM warehouse_transfers WHERE id = :id LIMIT 1")
+    suspend fun getWarehouseTransferById(id: Int): WarehouseTransferEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWarehouseTransfer(item: WarehouseTransferEntity): Long
+
+    @Update
+    suspend fun updateWarehouseTransfer(item: WarehouseTransferEntity)
+
+    @Query("DELETE FROM warehouse_transfers WHERE id = :id")
+    suspend fun deleteWarehouseTransfer(id: Int)
+
+    @Query("SELECT * FROM warehouse_transfer_items")
+    suspend fun getAllWarehouseTransferItems(): List<WarehouseTransferItemEntity>
+
+    @Query("SELECT * FROM warehouse_transfer_items WHERE transferId = :transferId")
+    suspend fun getWarehouseTransferItems(transferId: Int): List<WarehouseTransferItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWarehouseTransferItem(item: WarehouseTransferItemEntity): Long
+
+    @Update
+    suspend fun updateWarehouseTransferItem(item: WarehouseTransferItemEntity)
+
+    @Query("DELETE FROM warehouse_transfer_items WHERE transferId = :transferId")
+    suspend fun deleteWarehouseTransferItems(transferId: Int)
+
+    @Query("SELECT * FROM product_batches ORDER BY CASE WHEN expiryDate IS NULL THEN 1 ELSE 0 END ASC, expiryDate ASC, id ASC")
+    suspend fun getProductBatches(): List<ProductBatchEntity>
+
+    @Query("SELECT * FROM product_batches WHERE id = :id LIMIT 1")
+    suspend fun getProductBatchById(id: Int): ProductBatchEntity?
+
+    @Query("SELECT * FROM product_batches WHERE productId = :productId AND warehouseId = :warehouseId ORDER BY CASE WHEN expiryDate IS NULL THEN 1 ELSE 0 END ASC, expiryDate ASC, id ASC")
+    suspend fun getProductBatchesForStock(productId: Int, warehouseId: Int): List<ProductBatchEntity>
+
+    @Query("SELECT * FROM product_batches WHERE productId = :productId AND warehouseId = :warehouseId AND TRIM(LOWER(batchNo)) = TRIM(LOWER(:batchNo)) LIMIT 1")
+    suspend fun getProductBatchByNo(productId: Int, warehouseId: Int, batchNo: String): ProductBatchEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProductBatch(item: ProductBatchEntity): Long
+
+    @Update
+    suspend fun updateProductBatch(item: ProductBatchEntity)
+
+    @Query("SELECT * FROM stock_count_sessions ORDER BY id DESC")
+    suspend fun getStockCountSessions(): List<StockCountSessionEntity>
+
+    @Query("SELECT * FROM stock_count_sessions WHERE id = :id LIMIT 1")
+    suspend fun getStockCountSessionById(id: Int): StockCountSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStockCountSession(item: StockCountSessionEntity): Long
+
+    @Update
+    suspend fun updateStockCountSession(item: StockCountSessionEntity)
+
+    @Query("DELETE FROM stock_count_sessions WHERE id = :id")
+    suspend fun deleteStockCountSession(id: Int)
+
+    @Query("SELECT * FROM stock_count_items")
+    suspend fun getAllStockCountItems(): List<StockCountItemEntity>
+
+    @Query("SELECT * FROM stock_count_items WHERE sessionId = :sessionId ORDER BY id ASC")
+    suspend fun getStockCountItems(sessionId: Int): List<StockCountItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStockCountItem(item: StockCountItemEntity): Long
+
+    @Update
+    suspend fun updateStockCountItem(item: StockCountItemEntity)
+
+    @Query("DELETE FROM stock_count_items WHERE sessionId = :sessionId")
+    suspend fun deleteStockCountItems(sessionId: Int)
 
     @Query("SELECT COUNT(*) FROM sales_returns WHERE customerId = :customerId")
     suspend fun countSalesReturnsByCustomer(customerId: Int): Int
@@ -787,4 +926,40 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnoreSequence(item: SequenceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllInventoryPolicies(items: List<InventoryPolicyEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllWarehouseTransfers(items: List<WarehouseTransferEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllWarehouseTransferItems(items: List<WarehouseTransferItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllProductBatches(items: List<ProductBatchEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllStockCountSessions(items: List<StockCountSessionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllStockCountItems(items: List<StockCountItemEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreInventoryPolicy(item: InventoryPolicyEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreWarehouseTransfer(item: WarehouseTransferEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreWarehouseTransferItem(item: WarehouseTransferItemEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreProductBatch(item: ProductBatchEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreStockCountSession(item: StockCountSessionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreStockCountItem(item: StockCountItemEntity): Long
 }

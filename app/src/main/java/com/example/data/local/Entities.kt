@@ -18,9 +18,12 @@ data class BranchEntity(
 data class WarehouseEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val no: Int,
+    val code: String = "",
     val name: String,
     val address: String? = null,
     val phone: String? = null,
+    val description: String? = null,
+    val isActive: Boolean = true,
     val branchId: Int? = null
 )
 
@@ -77,7 +80,12 @@ data class ProductEntity(
     val categoryId: Int,
     val isStopped: Boolean = false,
     val expiryDate: String? = null,
-    val notes: String? = null
+    val notes: String? = null,
+    val unitPrecision: Int = 2,
+    val trackBatch: Boolean = false,
+    val trackExpiry: Boolean = false,
+    val allowNegativeStock: Boolean? = null,
+    val minStockLevel: Double = 5.0
 )
 
 @Entity(
@@ -88,7 +96,9 @@ data class ProductStockEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val productId: Int,
     val warehouseId: Int,
-    val quantity: Double = 0.0
+    val quantity: Double = 0.0,
+    val avgCostBase: Double = 0.0,
+    val updatedAt: String? = null
 )
 
 @Entity(
@@ -172,7 +182,10 @@ data class InvoiceSalesItemEntity(
     val factor: Double = 1.0,
     val quantity: Double = 0.0,
     val price: Double = 0.0,
-    val discount: Double = 0.0
+    val discount: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val expiryDate: String? = null
 )
 
 @Entity(tableName = "sales_returns")
@@ -206,7 +219,10 @@ data class SalesReturnItemEntity(
     val factor: Double = 1.0,
     val quantity: Double = 0.0,
     val price: Double = 0.0,
-    val total: Double = 0.0
+    val total: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val expiryDate: String? = null
 )
 
 @Entity(tableName = "invoice_purchases")
@@ -243,7 +259,10 @@ data class InvoicePurchaseItemEntity(
     val quantity: Double = 0.0,
     val price: Double = 0.0,
     val discount: Double = 0.0,
-    val total: Double = 0.0
+    val total: Double = 0.0,
+    val batchNo: String? = null,
+    val manufacturingDate: String? = null,
+    val expiryDate: String? = null
 )
 
 @Entity(tableName = "purchase_returns")
@@ -277,7 +296,10 @@ data class PurchaseReturnItemEntity(
     val factor: Double = 1.0,
     val quantity: Double = 0.0,
     val price: Double = 0.0,
-    val total: Double = 0.0
+    val total: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val expiryDate: String? = null
 )
 
 @Entity(tableName = "stock_movements")
@@ -295,6 +317,14 @@ data class StockMovementEntity(
     val afterQtyBase: Double = 0.0,
     val unitCostBase: Double = 0.0,
     val totalCost: Double = 0.0,
+    val unitName: String? = null,
+    val factor: Double = 1.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val createdBy: String? = null,
+    val createdAt: String? = null,
+    val isReversal: Boolean = false,
+    val reversalOfId: Int? = null,
     val note: String? = null
 )
 
@@ -304,7 +334,14 @@ data class InventoryAdjustmentEntity(
     val no: Int,
     val date: String,
     val warehouseId: Int,
-    val status: String = "draft",
+    val status: String = "draft", // draft | posted | reversed
+    val adjustmentType: String = "MANUAL", // MANUAL | PHYSICAL_COUNT
+    val countSessionId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalOfId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val reversedAt: String? = null,
     val note: String? = null
 )
 
@@ -314,11 +351,121 @@ data class InventoryAdjustmentItemEntity(
     val adjustmentId: Int,
     val productId: Int,
     val productName: String,
+    val unitName: String = "حبة",
+    val factor: Double = 1.0,
     val systemQty: Double,
     val actualQty: Double,
     val quantityDifference: Double,
     val unitCost: Double,
+    val totalCost: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val expiryDate: String? = null,
     val reason: String? = null
+)
+
+@Entity(tableName = "inventory_policies")
+data class InventoryPolicyEntity(
+    @PrimaryKey val id: Int = 1,
+    val allowNegativeStock: Boolean = false,
+    val costingMethod: String = "WAC",
+    val expiryWarningDays: Int = 30,
+    val blockExpiredIssue: Boolean = true,
+    val allocationPolicy: String = "FEFO",
+    val enforceBatchOnTracked: Boolean = true,
+    val updatedBy: String? = null,
+    val updatedAt: String? = null
+)
+
+@Entity(tableName = "warehouse_transfers")
+data class WarehouseTransferEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val date: String,
+    val fromWarehouseId: Int,
+    val toWarehouseId: Int,
+    val branchId: Int? = 1,
+    val status: String = "draft", // draft | posted | reversed
+    val note: String? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val reversedAt: String? = null,
+    val reversalOfId: Int? = null
+)
+
+@Entity(tableName = "warehouse_transfer_items")
+data class WarehouseTransferItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val transferId: Int,
+    val productId: Int,
+    val productName: String,
+    val unitName: String = "حبة",
+    val factor: Double = 1.0,
+    val quantity: Double = 0.0,
+    val baseQuantity: Double = 0.0,
+    val unitCostBase: Double = 0.0,
+    val totalCost: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val expiryDate: String? = null,
+    val note: String? = null
+)
+
+@Entity(
+    tableName = "product_batches",
+    indices = [
+        Index(value = ["productId", "warehouseId", "batchNo"], unique = true),
+        Index(value = ["expiryDate"])
+    ]
+)
+data class ProductBatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val productId: Int,
+    val warehouseId: Int,
+    val batchNo: String,
+    val manufacturingDate: String? = null,
+    val expiryDate: String? = null,
+    val receivedQtyBase: Double = 0.0,
+    val remainingQtyBase: Double = 0.0,
+    val unitCostBase: Double = 0.0,
+    val sourceType: String = "MANUAL",
+    val sourceId: Int? = null,
+    val status: String = "ACTIVE", // ACTIVE | DEPLETED | EXPIRED | BLOCKED
+    val createdAt: String = ""
+)
+
+@Entity(tableName = "stock_count_sessions")
+data class StockCountSessionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val no: Int,
+    val date: String,
+    val warehouseId: Int,
+    val branchId: Int? = 1,
+    val status: String = "draft", // draft | in_progress | posted | cancelled
+    val snapshotAt: String = "",
+    val lastMovementIdAtSnapshot: Int = 0,
+    val adjustmentId: Int? = null,
+    val note: String? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null
+)
+
+@Entity(tableName = "stock_count_items")
+data class StockCountItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val sessionId: Int,
+    val productId: Int,
+    val productName: String,
+    val barcode: String? = null,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val snapshotQtyBase: Double = 0.0,
+    val countedQtyBase: Double? = null,
+    val varianceQtyBase: Double = 0.0,
+    val unitCostBase: Double = 0.0,
+    val varianceValue: Double = 0.0,
+    val reason: String? = null,
+    val hasMovementConflict: Boolean = false
 )
 
 @Entity(tableName = "accounts")

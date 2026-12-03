@@ -78,11 +78,17 @@ data class BranchDto(
 data class WarehouseDto(
     val id: Int = 0,
     val no: Int = 0,
+    val code: String = "",
     val name: String,
     val address: String? = null,
     val phone: String? = null,
+    val description: String? = null,
+    val isActive: Boolean = true,
     val branchId: Int? = null,
-    val branchName: String? = null
+    val branchName: String? = null,
+    val totalProducts: Int = 0,
+    val totalQuantity: Double = 0.0,
+    val totalValuation: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -128,6 +134,19 @@ data class ProductUnitDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class ProductWarehouseStockDto(
+    val productStockId: Int = 0,
+    val warehouseId: Int,
+    val warehouseCode: String = "",
+    val warehouseName: String,
+    val isWarehouseActive: Boolean = true,
+    val quantity: Double = 0.0,
+    val avgCostBase: Double = 0.0,
+    val valuation: Double = 0.0,
+    val activeBatchesCount: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
 data class ProductDto(
     val id: Int = 0,
     val no: Int = 0,
@@ -139,10 +158,20 @@ data class ProductDto(
     val warehouseName: String = "",
     val productStockId: Int = 0,
     val currentQuantity: Double = 0.0,
+    val totalQuantityAllWarehouses: Double = 0.0,
+    val avgCostBase: Double = 0.0,
+    val unitPrecision: Int = 2,
+    val trackBatch: Boolean = false,
+    val trackExpiry: Boolean = false,
+    val allowNegativeStock: Boolean? = null,
+    val minStockLevel: Double = 5.0,
     val isStopped: Boolean = false,
     val expiryDate: String? = null,
     val notes: String? = null,
-    val units: List<ProductUnitDto> = emptyList()
+    val units: List<ProductUnitDto> = emptyList(),
+    val warehouseStocks: List<ProductWarehouseStockDto> = emptyList(),
+    val activeBatchesCount: Int = 0,
+    val earliestExpiryDate: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -189,7 +218,11 @@ data class InvoiceItemDto(
     val factor: Double = 1.0,
     val quantity: Double = 1.0,
     val price: Double = 0.0,
-    val discount: Double = 0.0
+    val discount: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val manufacturingDate: String? = null,
+    val expiryDate: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -297,10 +330,16 @@ data class InventoryAdjustmentItemDto(
     val id: Int = 0,
     val productId: Int,
     val productName: String = "",
+    val unitName: String = "حبة",
+    val factor: Double = 1.0,
     val systemQty: Double = 0.0,
     val actualQty: Double = 0.0,
     val quantityDifference: Double = 0.0,
     val unitCost: Double = 0.0,
+    val totalCost: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val expiryDate: String? = null,
     val reason: String? = null
 )
 
@@ -311,7 +350,14 @@ data class InventoryAdjustmentDto(
     val date: String,
     val warehouseId: Int,
     val warehouseName: String = "",
-    val status: String = "draft",
+    val status: String = "draft", // draft | posted | reversed
+    val adjustmentType: String = "MANUAL", // MANUAL | PHYSICAL_COUNT
+    val countSessionId: Int? = null,
+    val journalEntryId: Int? = null,
+    val reversalOfId: Int? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val reversedAt: String? = null,
     val note: String? = null,
     val items: List<InventoryAdjustmentItemDto> = emptyList()
 )
@@ -321,6 +367,7 @@ data class StockMovementDto(
     val id: Int,
     val productId: Int,
     val productName: String,
+    val warehouseId: Int = 1,
     val warehouseName: String,
     val date: String,
     val movementType: String,
@@ -330,7 +377,210 @@ data class StockMovementDto(
     val quantityBaseOut: Double,
     val beforeQtyBase: Double,
     val afterQtyBase: Double,
+    val unitCostBase: Double = 0.0,
+    val totalCost: Double = 0.0,
+    val unitName: String? = null,
+    val factor: Double = 1.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val createdBy: String? = null,
+    val createdAt: String? = null,
+    val isReversal: Boolean = false,
+    val reversalOfId: Int? = null,
     val note: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class InventoryPolicyDto(
+    val id: Int = 1,
+    val allowNegativeStock: Boolean = false,
+    val costingMethod: String = "WAC",
+    val expiryWarningDays: Int = 30,
+    val blockExpiredIssue: Boolean = true,
+    val allocationPolicy: String = "FEFO",
+    val enforceBatchOnTracked: Boolean = true,
+    val updatedBy: String? = null,
+    val updatedAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class WarehouseStockItemDto(
+    val productId: Int,
+    val productNo: Int = 0,
+    val productName: String,
+    val barcode: String? = null,
+    val quantity: Double = 0.0,
+    val avgCostBase: Double = 0.0,
+    val totalValue: Double = 0.0,
+    val minStockLevel: Double = 5.0,
+    val trackBatch: Boolean = false,
+    val trackExpiry: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class WarehouseDetailsDto(
+    val warehouse: WarehouseDto,
+    val stockItems: List<WarehouseStockItemDto> = emptyList(),
+    val recentMovements: List<StockMovementDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class WarehouseTransferItemDto(
+    val id: Int = 0,
+    val productId: Int,
+    val productName: String = "",
+    val unitName: String = "حبة",
+    val factor: Double = 1.0,
+    val quantity: Double = 1.0,
+    val baseQuantity: Double = 1.0,
+    val unitCostBase: Double = 0.0,
+    val totalCost: Double = 0.0,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val expiryDate: String? = null,
+    val note: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class WarehouseTransferDto(
+    val id: Int = 0,
+    val no: Int = 0,
+    val date: String,
+    val fromWarehouseId: Int,
+    val fromWarehouseName: String = "",
+    val toWarehouseId: Int,
+    val toWarehouseName: String = "",
+    val branchId: Int? = 1,
+    val status: String = "draft", // draft | posted | reversed
+    val note: String? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val reversedAt: String? = null,
+    val reversalOfId: Int? = null,
+    val totalCost: Double = 0.0,
+    val items: List<WarehouseTransferItemDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ProductBatchDto(
+    val id: Int = 0,
+    val productId: Int,
+    val productName: String = "",
+    val warehouseId: Int,
+    val warehouseName: String = "",
+    val batchNo: String,
+    val manufacturingDate: String? = null,
+    val expiryDate: String? = null,
+    val receivedQtyBase: Double = 0.0,
+    val remainingQtyBase: Double = 0.0,
+    val unitCostBase: Double = 0.0,
+    val sourceType: String = "MANUAL",
+    val sourceId: Int? = null,
+    val status: String = "ACTIVE", // ACTIVE | DEPLETED | EXPIRED | BLOCKED
+    val expiryAlertLevel: String = "VALID", // VALID | EXPIRING_SOON | EXPIRED | NONE
+    val daysToExpiry: Int? = null,
+    val createdAt: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ExpiryAlertsSummaryDto(
+    val warningDays: Int = 30,
+    val expiredCount: Int = 0,
+    val expiringSoonCount: Int = 0,
+    val expiredBatches: List<ProductBatchDto> = emptyList(),
+    val expiringSoonBatches: List<ProductBatchDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StockCountItemDto(
+    val id: Int = 0,
+    val productId: Int,
+    val productName: String = "",
+    val barcode: String? = null,
+    val batchId: Int? = null,
+    val batchNo: String? = null,
+    val snapshotQtyBase: Double = 0.0,
+    val countedQtyBase: Double? = null,
+    val varianceQtyBase: Double = 0.0,
+    val unitCostBase: Double = 0.0,
+    val varianceValue: Double = 0.0,
+    val reason: String? = null,
+    val hasMovementConflict: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class StockCountSessionDto(
+    val id: Int = 0,
+    val no: Int = 0,
+    val date: String,
+    val warehouseId: Int,
+    val warehouseName: String = "",
+    val branchId: Int? = 1,
+    val status: String = "draft", // draft | in_progress | posted | cancelled
+    val snapshotAt: String = "",
+    val lastMovementIdAtSnapshot: Int = 0,
+    val adjustmentId: Int? = null,
+    val note: String? = null,
+    val createdBy: String? = null,
+    val postedAt: String? = null,
+    val hasPostSnapshotMovements: Boolean = false,
+    val postSnapshotMovementCount: Int = 0,
+    val items: List<StockCountItemDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StockCountScanRequest(
+    val barcode: String,
+    val incrementBy: Double = 1.0,
+    val setExactQty: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class InventoryValuationRowDto(
+    val productId: Int,
+    val productNo: Int = 0,
+    val productName: String,
+    val warehouseId: Int,
+    val warehouseName: String,
+    val quantityBase: Double = 0.0,
+    val avgCostBase: Double = 0.0,
+    val totalValue: Double = 0.0,
+    val movementNetQty: Double = 0.0,
+    val qtyDiscrepancy: Double = 0.0,
+    val isNegative: Boolean = false,
+    val isZeroCostWithQty: Boolean = false
+)
+
+@JsonClass(generateAdapter = true)
+data class InventoryReconciliationReportDto(
+    val costingMethod: String = "WAC",
+    val totalPhysicalQuantity: Double = 0.0,
+    val totalPhysicalValuation: Double = 0.0,
+    val inventoryGlAccountCode: String = "1104",
+    val inventoryGlBalance: Double = 0.0,
+    val glValuationVariance: Double = 0.0,
+    val isGlReconciled: Boolean = true,
+    val negativeStockCount: Int = 0,
+    val movementDiscrepancyCount: Int = 0,
+    val zeroCostIssueCount: Int = 0,
+    val expiredActiveBatchCount: Int = 0,
+    val rows: List<InventoryValuationRowDto> = emptyList(),
+    val alerts: List<String> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ProductStockDetailsDto(
+    val product: ProductDto,
+    val warehouseStocks: List<ProductWarehouseStockDto> = emptyList(),
+    val batches: List<ProductBatchDto> = emptyList(),
+    val movements: List<StockMovementDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BarcodeLookupResponseDto(
+    val found: Boolean,
+    val barcode: String,
+    val product: ProductDto? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -760,5 +1010,7 @@ data class NextNumbersDto(
     val receiptVoucher: Int = 1,
     val paymentVoucher: Int = 1,
     val expense: Int = 1,
-    val openingBatch: Int = 1
+    val openingBatch: Int = 1,
+    val warehouseTransfer: Int = 1,
+    val stockCount: Int = 1
 )

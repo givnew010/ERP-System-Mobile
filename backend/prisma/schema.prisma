@@ -22,14 +22,19 @@ model Branch {
   salesReturns         SalesReturn[]
   purchaseReturns      PurchaseReturn[]
   inventoryAdjustments InventoryAdjustment[]
+  warehouseTransfers   WarehouseTransfer[]
+  stockCountSessions   StockCountSession[]
 }
 
 model Warehouse {
   id                   Int                   @id @default(autoincrement())
   no                   Int                   @unique
+  code                 String?               @unique
   name                 String
   address              String?
   phone                String?
+  description          String?
+  isActive             Boolean               @default(true)
   branch               Branch?               @relation(fields: [branchId], references: [id])
   branchId             Int?
   createdAt            DateTime              @default(now())
@@ -39,6 +44,10 @@ model Warehouse {
   salesReturns         SalesReturn[]
   purchaseReturns      PurchaseReturn[]
   inventoryAdjustments InventoryAdjustment[]
+  transfersFrom        WarehouseTransfer[]   @relation("TransferFromWarehouse")
+  transfersTo          WarehouseTransfer[]   @relation("TransferToWarehouse")
+  batches              ProductBatch[]
+  stockCountSessions   StockCountSession[]
 }
 
 model Category {
@@ -155,12 +164,20 @@ model Product {
   isStopped                Boolean                   @default(false)
   expiryDate               DateTime?                 @db.Date
   notes                    String?
+  unitPrecision            Int                       @default(2)
+  trackBatch               Boolean                   @default(false)
+  trackExpiry              Boolean                   @default(false)
+  allowNegativeStock       Boolean?
+  minStockLevel            Float                     @default(5)
   productStock             ProductStock[]
   stockMovements           StockMovement[]
   invoicePurchaseItems     InvoicePurchaseItem[]
   salesReturnItems         SalesReturnItem[]
   purchaseReturnItems      PurchaseReturnItem[]
   inventoryAdjustmentItems InventoryAdjustmentItem[]
+  transferItems            WarehouseTransferItem[]
+  batches                  ProductBatch[]
+  stockCountItems          StockCountItem[]
 }
 
 model ProductUnit {
@@ -246,6 +263,8 @@ model ProductStock {
   warehouse    Warehouse          @relation(fields: [warehouseId], references: [id])
   warehouseId  Int
   quantity     Float              @default(0)
+  avgCostBase  Float              @default(0)
+  updatedAt    DateTime           @default(now()) @updatedAt
   productUnits ProductUnit[]
   salesItems   InvoiceSalesItem[]
 
@@ -270,6 +289,14 @@ model StockMovement {
   afterQtyBase    Decimal?     @db.Decimal(18, 6)
   unitCostBase    Decimal?     @db.Decimal(18, 6)
   totalCost       Decimal?     @db.Decimal(18, 6)
+  unitName        String?
+  factor          Float        @default(1)
+  batchId         Int?
+  batchNo         String?
+  createdBy       String?
+  createdAt       DateTime     @default(now())
+  isReversal      Boolean      @default(false)
+  reversalOfId    Int?
   note            String?
   product         Product      @relation(fields: [productId], references: [id])
   warehouse       Warehouse    @relation(fields: [warehouseId], references: [id])
@@ -281,18 +308,25 @@ model StockMovement {
 }
 
 model InventoryAdjustment {
-  id          Int                       @id @default(autoincrement())
-  no          Int?                      @unique
-  date        DateTime                  @default(now())
-  userId      Int?
-  warehouseId Int
-  branchId    Int?
-  status      String                    @default("draft")
-  note        String?
-  user        User?                     @relation(fields: [userId], references: [id])
-  warehouse   Warehouse                 @relation(fields: [warehouseId], references: [id])
-  branch      Branch?                   @relation(fields: [branchId], references: [id])
-  items       InventoryAdjustmentItem[]
+  id             Int                       @id @default(autoincrement())
+  no             Int?                      @unique
+  date           DateTime                  @default(now())
+  userId         Int?
+  warehouseId    Int
+  branchId       Int?
+  status         String                    @default("draft")
+  adjustmentType String                    @default("MANUAL")
+  countSessionId Int?
+  journalEntryId Int?
+  reversalOfId   Int?
+  createdBy      String?
+  postedAt       DateTime?
+  reversedAt     DateTime?
+  note           String?
+  user           User?                     @relation(fields: [userId], references: [id])
+  warehouse      Warehouse                 @relation(fields: [warehouseId], references: [id])
+  branch         Branch?                   @relation(fields: [branchId], references: [id])
+  items          InventoryAdjustmentItem[]
 }
 
 model InventoryAdjustmentItem {
@@ -300,13 +334,138 @@ model InventoryAdjustmentItem {
   adjustmentId       Int
   productId          Int
   productUnitId      Int?
+  unitName           String              @default("حبة")
+  factor             Float               @default(1)
   systemQty          Decimal             @default(0) @db.Decimal(18, 6)
   actualQty          Decimal             @default(0) @db.Decimal(18, 6)
   quantityDifference Decimal             @db.Decimal(18, 6)
+  unitCost           Float               @default(0)
+  totalCost          Float               @default(0)
+  batchId            Int?
+  batchNo            String?
+  expiryDate         DateTime?           @db.Date
   reason             String?
   adjustment         InventoryAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
   product            Product             @relation(fields: [productId], references: [id])
   productUnit        ProductUnit?        @relation(fields: [productUnitId], references: [id])
+}
+
+model InventoryPolicy {
+  id                    Int      @id @default(1)
+  allowNegativeStock    Boolean  @default(false)
+  costingMethod         String   @default("WAC")
+  expiryWarningDays     Int      @default(30)
+  blockExpiredIssue     Boolean  @default(true)
+  allocationPolicy      String   @default("FEFO")
+  enforceBatchOnTracked Boolean  @default(true)
+  updatedBy             String?
+  updatedAt             DateTime @default(now()) @updatedAt
+}
+
+model WarehouseTransfer {
+  id              Int                     @id @default(autoincrement())
+  no              Int                     @unique
+  date            DateTime                @db.Date
+  fromWarehouseId Int
+  toWarehouseId   Int
+  branchId        Int?                    @default(1)
+  status          String                  @default("draft")
+  note            String?
+  createdBy       String?
+  postedAt        DateTime?
+  reversedAt      DateTime?
+  reversalOfId    Int?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @default(now()) @updatedAt
+  fromWarehouse   Warehouse               @relation("TransferFromWarehouse", fields: [fromWarehouseId], references: [id])
+  toWarehouse     Warehouse               @relation("TransferToWarehouse", fields: [toWarehouseId], references: [id])
+  branch          Branch?                 @relation(fields: [branchId], references: [id])
+  items           WarehouseTransferItem[]
+
+  @@index([fromWarehouseId, toWarehouseId])
+  @@index([status])
+}
+
+model WarehouseTransferItem {
+  id           Int               @id @default(autoincrement())
+  transferId   Int
+  productId    Int
+  unitName     String            @default("حبة")
+  factor       Float             @default(1)
+  quantity     Decimal           @db.Decimal(18, 6)
+  baseQuantity Decimal           @db.Decimal(18, 6)
+  unitCostBase Decimal           @default(0) @db.Decimal(18, 6)
+  totalCost    Decimal           @default(0) @db.Decimal(18, 6)
+  batchId      Int?
+  batchNo      String?
+  expiryDate   DateTime?         @db.Date
+  note         String?
+  transfer     WarehouseTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product      Product           @relation(fields: [productId], references: [id])
+
+  @@index([transferId])
+}
+
+model ProductBatch {
+  id                Int       @id @default(autoincrement())
+  productId         Int
+  warehouseId       Int
+  batchNo           String
+  manufacturingDate DateTime? @db.Date
+  expiryDate        DateTime? @db.Date
+  receivedQtyBase   Decimal   @default(0) @db.Decimal(18, 6)
+  remainingQtyBase  Decimal   @default(0) @db.Decimal(18, 6)
+  unitCostBase      Decimal   @default(0) @db.Decimal(18, 6)
+  sourceType        String    @default("MANUAL")
+  sourceId          Int?
+  status            String    @default("ACTIVE")
+  createdAt         DateTime  @default(now())
+  product           Product   @relation(fields: [productId], references: [id])
+  warehouse         Warehouse @relation(fields: [warehouseId], references: [id])
+
+  @@unique([productId, warehouseId, batchNo])
+  @@index([expiryDate])
+}
+
+model StockCountSession {
+  id                       Int              @id @default(autoincrement())
+  no                       Int              @unique
+  date                     DateTime         @db.Date
+  warehouseId              Int
+  branchId                 Int?             @default(1)
+  status                   String           @default("draft")
+  snapshotAt               DateTime         @default(now())
+  lastMovementIdAtSnapshot Int              @default(0)
+  adjustmentId             Int?
+  note                     String?
+  createdBy                String?
+  postedAt                 DateTime?
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @default(now()) @updatedAt
+  warehouse                Warehouse        @relation(fields: [warehouseId], references: [id])
+  branch                   Branch?          @relation(fields: [branchId], references: [id])
+  items                    StockCountItem[]
+
+  @@index([warehouseId, status])
+}
+
+model StockCountItem {
+  id                  Int               @id @default(autoincrement())
+  sessionId           Int
+  productId           Int
+  batchId             Int?
+  batchNo             String?
+  snapshotQtyBase     Decimal           @default(0) @db.Decimal(18, 6)
+  countedQtyBase      Decimal?          @db.Decimal(18, 6)
+  varianceQtyBase     Decimal           @default(0) @db.Decimal(18, 6)
+  unitCostBase        Decimal           @default(0) @db.Decimal(18, 6)
+  varianceValue       Decimal           @default(0) @db.Decimal(18, 6)
+  reason              String?
+  hasMovementConflict Boolean           @default(false)
+  session             StockCountSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  product             Product           @relation(fields: [productId], references: [id])
+
+  @@index([sessionId])
 }
 
 // #endregion
@@ -352,6 +511,9 @@ model InvoiceSalesItem {
   quantity       Float        @default(0)
   price          Float        @default(0)
   discount       Float        @default(0)
+  batchId        Int?
+  batchNo        String?
+  expiryDate     DateTime?    @db.Date
 }
 
 model InvoicePurchase {
@@ -384,20 +546,23 @@ model InvoicePurchase {
 }
 
 model InvoicePurchaseItem {
-  id              Int             @id @default(autoincrement())
-  invoice         InvoicePurchase @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  invoiceId       Int
-  product         Product         @relation(fields: [productId], references: [id])
-  productId       Int
-  unit            Unit?           @relation(fields: [unitId], references: [id])
-  unitId          Int?
-  productUnitId   Int?
-  productUnit     ProductUnit?    @relation("ProductUnitInvoicePurchaseItems", fields: [productUnitId], references: [id])
-  quantity        Decimal         @db.Decimal(18, 6)
-  price           Decimal         @db.Decimal(18, 2)
-  total           Decimal         @db.Decimal(18, 2)
-  discount        Float           @default(0)
-  totalLineAmount Float
+  id                Int             @id @default(autoincrement())
+  invoice           InvoicePurchase @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  invoiceId         Int
+  product           Product         @relation(fields: [productId], references: [id])
+  productId         Int
+  unit              Unit?           @relation(fields: [unitId], references: [id])
+  unitId            Int?
+  productUnitId     Int?
+  productUnit       ProductUnit?    @relation("ProductUnitInvoicePurchaseItems", fields: [productUnitId], references: [id])
+  quantity          Decimal         @db.Decimal(18, 6)
+  price             Decimal         @db.Decimal(18, 2)
+  total             Decimal         @db.Decimal(18, 2)
+  discount          Float           @default(0)
+  totalLineAmount   Float
+  batchNo           String?
+  manufacturingDate DateTime?       @db.Date
+  expiryDate        DateTime?       @db.Date
 }
 
 model PurchaseReturn {
@@ -437,6 +602,9 @@ model PurchaseReturnItem {
   quantity         Decimal        @db.Decimal(18, 6)
   price            Decimal        @db.Decimal(18, 2)
   total            Decimal        @db.Decimal(18, 2)
+  batchId          Int?
+  batchNo          String?
+  expiryDate       DateTime?      @db.Date
   purchaseReturn   PurchaseReturn @relation(fields: [purchaseReturnId], references: [id], onDelete: Cascade)
   product          Product        @relation(fields: [productId], references: [id])
   productUnit      ProductUnit?   @relation(fields: [productUnitId], references: [id])
@@ -479,6 +647,9 @@ model SalesReturnItem {
   quantity      Decimal      @db.Decimal(18, 6)
   price         Decimal      @db.Decimal(18, 2)
   total         Decimal      @db.Decimal(18, 2)
+  batchId       Int?
+  batchNo       String?
+  expiryDate    DateTime?    @db.Date
   salesReturn   SalesReturn  @relation(fields: [salesReturnId], references: [id], onDelete: Cascade)
   product       Product      @relation(fields: [productId], references: [id])
   productUnit   ProductUnit? @relation(fields: [productUnitId], references: [id])

@@ -58,7 +58,17 @@ data class AccountingUiState(
     val cashBankSummary: CashBankSummaryDto? = null,
     val auditLogs: List<AuditLogDto> = emptyList(),
     val statementLines: List<JournalLineDto> = emptyList(),
-    val statementTitle: String? = null
+    val statementTitle: String? = null,
+    // Phase 3: Inventory Management & Stock Control
+    val inventoryPolicy: InventoryPolicyDto = InventoryPolicyDto(),
+    val warehouseTransfers: List<WarehouseTransferDto> = emptyList(),
+    val batches: List<ProductBatchDto> = emptyList(),
+    val expiryAlerts: ExpiryAlertsSummaryDto? = null,
+    val stockCountSessions: List<StockCountSessionDto> = emptyList(),
+    val inventoryReconciliation: InventoryReconciliationReportDto? = null,
+    val selectedWarehouseDetails: WarehouseDetailsDto? = null,
+    val selectedProductStockDetails: ProductStockDetailsDto? = null,
+    val filteredStockMovements: List<StockMovementDto>? = null
 )
 
 class AccountingViewModel(application: Application) : AndroidViewModel(application) {
@@ -243,6 +253,10 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 AppSection.PURCHASE_INVOICE,
                 AppSection.PRODUCTS,
                 AppSection.INVENTORY_COUNT,
+                AppSection.WAREHOUSE_TRANSFERS,
+                AppSection.STOCK_MOVEMENTS,
+                AppSection.PRODUCT_BATCHES,
+                AppSection.INVENTORY_VALUATION,
                 AppSection.SETTINGS_GENERAL
             ),
             emptyList()
@@ -280,6 +294,10 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 AppSection.PURCHASE_INVOICE,
                 AppSection.PURCHASE_RETURN,
                 AppSection.INVENTORY_COUNT,
+                AppSection.WAREHOUSE_TRANSFERS,
+                AppSection.PRODUCT_BATCHES,
+                AppSection.STOCK_MOVEMENTS,
+                AppSection.INVENTORY_VALUATION,
                 AppSection.REPORTS_PRODUCTS
             ),
             emptyList()
@@ -341,9 +359,47 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             emptyList()
         ) { api.getInventoryAdjustments() }
         val movements = safeFetch(
-            user.canViewAny(AppSection.INVENTORY_COUNT, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS),
+            user.canViewAny(AppSection.STOCK_MOVEMENTS, AppSection.INVENTORY_COUNT, AppSection.PRODUCTS, AppSection.REPORTS_PRODUCTS),
             emptyList()
         ) { api.getStockMovements() }
+        val inventoryPolicy = safeFetch(
+            user.canViewAny(
+                AppSection.SETTINGS_GENERAL,
+                AppSection.INVENTORY_COUNT,
+                AppSection.WAREHOUSE_TRANSFERS,
+                AppSection.PRODUCT_BATCHES,
+                AppSection.SALES_INVOICE,
+                AppSection.PURCHASE_INVOICE
+            ),
+            InventoryPolicyDto()
+        ) { api.getInventoryPolicy() }
+        val warehouseTransfers = safeFetch(
+            user.canViewAny(AppSection.WAREHOUSE_TRANSFERS, AppSection.INVENTORY_COUNT, AppSection.REPORTS_PRODUCTS),
+            emptyList()
+        ) { api.getWarehouseTransfers() }
+        val batches = safeFetch(
+            user.canViewAny(
+                AppSection.PRODUCT_BATCHES,
+                AppSection.PRODUCTS,
+                AppSection.SALES_INVOICE,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.WAREHOUSE_TRANSFERS,
+                AppSection.INVENTORY_COUNT
+            ),
+            emptyList()
+        ) { api.getBatches() }
+        val expiryAlerts = safeFetch(
+            user.canViewAny(AppSection.PRODUCT_BATCHES, AppSection.PRODUCTS, AppSection.DASHBOARD, AppSection.REPORTS_PRODUCTS),
+            null
+        ) { api.getExpiryAlerts() }
+        val stockCountSessions = safeFetch(
+            user.canViewAny(AppSection.INVENTORY_COUNT, AppSection.REPORTS_PRODUCTS),
+            emptyList()
+        ) { api.getStockCountSessions() }
+        val inventoryReconciliation = safeFetch(
+            user.canViewAny(AppSection.INVENTORY_VALUATION, AppSection.REPORTS_PRODUCTS, AppSection.REPORTS_FINANCIAL, AppSection.DASHBOARD),
+            null
+        ) { api.getInventoryReconciliation() }
 
         val canFullReport = user.canViewAny(
             AppSection.REPORTS_FINANCIAL,
@@ -435,6 +491,12 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 purchaseReturns = purchaseRet,
                 adjustments = adjustments,
                 stockMovements = movements,
+                inventoryPolicy = inventoryPolicy,
+                warehouseTransfers = warehouseTransfers,
+                batches = batches,
+                expiryAlerts = expiryAlerts,
+                stockCountSessions = stockCountSessions,
+                inventoryReconciliation = inventoryReconciliation,
                 accounts = chartAccounts,
                 financialReport = financial,
                 journalEntries = journals,
@@ -602,10 +664,201 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         SelectionDirective(AppSection.PURCHASE_RETURN, isDelete = true)
     }
 
-    // Inventory Count
-    fun postInventoryAdjustment(dto: InventoryAdjustmentDto) = execWithSelection("تم اعتماد الجرد المخزني وإصدار قيد التسوية") { api ->
-        val saved = api.createInventoryAdjustment(dto)
+    // Inventory Count, Adjustments & Phase 3 Control Actions
+    fun postInventoryAdjustment(dto: InventoryAdjustmentDto) = execWithSelection("تم اعتماد التسوية المخزنية وإصدار القيد المحاسبي") { api ->
+        val saved = api.createInventoryAdjustment(dto, post = true)
         SelectionDirective(AppSection.INVENTORY_COUNT, targetId = saved.id)
+    }
+
+    fun saveInventoryAdjustmentDraft(dto: InventoryAdjustmentDto) = execWithSelection(
+        if (dto.id > 0) "تم تحديث مسودة التسوية المخزنية" else "تم حفظ التسوية المخزنية كمسودة"
+    ) { api ->
+        val saved = if (dto.id > 0) {
+            api.updateInventoryAdjustment(dto.id, dto)
+        } else {
+            api.createInventoryAdjustment(dto.copy(status = "draft"), post = false)
+        }
+        SelectionDirective(AppSection.INVENTORY_COUNT, targetId = saved.id)
+    }
+
+    fun postInventoryAdjustmentById(id: Int) = execWithSelection("تم ترحيل التسوية المخزنية وتحديث المخزون والقيود") { api ->
+        val posted = api.postInventoryAdjustment(id)
+        SelectionDirective(AppSection.INVENTORY_COUNT, targetId = posted.id)
+    }
+
+    fun reverseInventoryAdjustment(id: Int) = execWithSelection("تم عكس التسوية المخزنية وإصدار تسوية وقيد عكسيين") { api ->
+        val reversed = api.reverseInventoryAdjustment(id)
+        SelectionDirective(AppSection.INVENTORY_COUNT, targetId = reversed.id)
+    }
+
+    fun deleteInventoryAdjustment(id: Int) = execWithSelection("تم حذف مسودة التسوية المخزنية") { api ->
+        api.deleteInventoryAdjustment(id)
+        SelectionDirective(AppSection.INVENTORY_COUNT, isDelete = true)
+    }
+
+    fun createStockCountSession(warehouseId: Int, date: String, note: String?) =
+        execWithSelection("تم إنشاء جلسة الجرد الفعلي والتقاط أرصدة المستودع") { api ->
+            val created = api.createStockCountSession(
+                StockCountSessionDto(date = date, warehouseId = warehouseId, note = note)
+            )
+            SelectionDirective(AppSection.INVENTORY_COUNT, targetId = created.id)
+        }
+
+    fun updateStockCountItems(sessionId: Int, items: List<StockCountItemDto>, note: String? = null) =
+        execWithSelection("تم حفظ نتائج الجرد الفعلي") { api ->
+            val existing = _uiState.value.stockCountSessions.firstOrNull { it.id == sessionId }
+            val updated = api.updateStockCountItems(
+                sessionId,
+                StockCountSessionDto(
+                    id = sessionId,
+                    date = existing?.date ?: "",
+                    warehouseId = existing?.warehouseId ?: 1,
+                    note = note ?: existing?.note,
+                    items = items
+                )
+            )
+            SelectionDirective(AppSection.INVENTORY_COUNT, targetId = updated.id)
+        }
+
+    fun scanBarcodeInCountSession(sessionId: Int, req: StockCountScanRequest) =
+        execWithSelection("تم تسجيل مسح الباركود في جلسة الجرد") { api ->
+            val updated = api.scanBarcodeInCountSession(sessionId, req)
+            SelectionDirective(AppSection.INVENTORY_COUNT, targetId = updated.id)
+        }
+
+    suspend fun scanBarcodeInCountSessionDirect(sessionId: Int, req: StockCountScanRequest): Result<StockCountSessionDto> {
+        return runCatching {
+            val updated = repository.api().scanBarcodeInCountSession(sessionId, req)
+            _uiState.update { cur ->
+                cur.copy(
+                    stockCountSessions = cur.stockCountSessions.map { s -> if (s.id == updated.id) updated else s }
+                )
+            }
+            updated
+        }
+    }
+
+    fun refreshStockCountSnapshot(sessionId: Int) =
+        execWithSelection("تم تحديث لقطة النظام لآخر حركات المستودع") { api ->
+            val updated = api.refreshStockCountSnapshot(sessionId)
+            SelectionDirective(AppSection.INVENTORY_COUNT, targetId = updated.id)
+        }
+
+    fun postStockCountSession(sessionId: Int, allowConflicts: Boolean = false) =
+        execWithSelection("تم اعتماد جلسة الجرد الفعلي وإصدار التسوية والقيد المحاسبي") { api ->
+            val posted = api.postStockCountSession(sessionId, allowConflicts = if (allowConflicts) true else null)
+            SelectionDirective(AppSection.INVENTORY_COUNT, targetId = posted.id)
+        }
+
+    fun cancelStockCountSession(sessionId: Int) =
+        execWithSelection("تم إلغاء جلسة الجرد الفعلي") { api ->
+            val cancelled = api.cancelStockCountSession(sessionId)
+            SelectionDirective(AppSection.INVENTORY_COUNT, targetId = cancelled.id)
+        }
+
+    fun saveWarehouseTransfer(dto: WarehouseTransferDto) = execWithSelection(
+        if (dto.id > 0) "تم تحديث مسودة التحويل المخزني" else "تم حفظ التحويل المخزني كمسودة"
+    ) { api ->
+        val saved = if (dto.id > 0) api.updateWarehouseTransfer(dto.id, dto) else api.createWarehouseTransfer(dto)
+        SelectionDirective(AppSection.WAREHOUSE_TRANSFERS, targetId = saved.id)
+    }
+
+    fun postWarehouseTransfer(id: Int) = execWithSelection("تم ترحيل التحويل المخزني بين المستودعات") { api ->
+        val posted = api.postWarehouseTransfer(id)
+        SelectionDirective(AppSection.WAREHOUSE_TRANSFERS, targetId = posted.id)
+    }
+
+    fun reverseWarehouseTransfer(id: Int) = execWithSelection("تم عكس التحويل المخزني واستعادة الأرصدة") { api ->
+        val reversed = api.reverseWarehouseTransfer(id)
+        SelectionDirective(AppSection.WAREHOUSE_TRANSFERS, targetId = reversed.id)
+    }
+
+    fun deleteWarehouseTransfer(id: Int) = execWithSelection("تم حذف مسودة التحويل المخزني") { api ->
+        api.deleteWarehouseTransfer(id)
+        SelectionDirective(AppSection.WAREHOUSE_TRANSFERS, isDelete = true)
+    }
+
+    fun saveBatchMetadata(dto: ProductBatchDto) = execWithSelection("تم حفظ بيانات التشغيلة/الصلاحية") { api ->
+        val saved = api.saveBatchMetadata(dto)
+        SelectionDirective(AppSection.PRODUCT_BATCHES, targetId = saved.id)
+    }
+
+    fun saveInventoryPolicy(dto: InventoryPolicyDto) = execWithSelection("تم حفظ سياسات الرقابة والتقييم المخزني") { api ->
+        api.updateInventoryPolicy(dto)
+        SelectionDirective(AppSection.SETTINGS_GENERAL)
+    }
+
+    fun loadWarehouseDetails(warehouseId: Int) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getWarehouseDetails(warehouseId)
+            }.onSuccess { details ->
+                _uiState.update { it.copy(isLoading = false, selectedWarehouseDetails = details) }
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
+    }
+
+    fun dismissWarehouseDetails() = _uiState.update { it.copy(selectedWarehouseDetails = null) }
+
+    fun loadProductStockDetails(productId: Int) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getProductStockDetails(productId)
+            }.onSuccess { details ->
+                _uiState.update { it.copy(isLoading = false, selectedProductStockDetails = details) }
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
+    }
+
+    fun dismissProductStockDetails() = _uiState.update { it.copy(selectedProductStockDetails = null) }
+
+    suspend fun lookupBarcodeOnline(code: String): BarcodeLookupResponseDto =
+        repository.api().lookupProductByBarcode(code.trim())
+
+    fun filterStockMovements(
+        productId: Int?,
+        warehouseId: Int?,
+        movementType: String?,
+        fromDate: String?,
+        toDate: String?
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getStockMovements(
+                    productId = productId,
+                    warehouseId = warehouseId,
+                    movementType = movementType?.takeIf { it.isNotBlank() && it != "ALL" },
+                    from = fromDate?.takeIf { it.isNotBlank() },
+                    to = toDate?.takeIf { it.isNotBlank() }
+                )
+            }.onSuccess { list ->
+                _uiState.update { it.copy(isLoading = false, filteredStockMovements = list) }
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
+    }
+
+    fun clearFilteredStockMovements() = _uiState.update { it.copy(filteredStockMovements = null) }
+
+    fun loadInventoryReconciliation() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                repository.api().getInventoryReconciliation()
+            }.onSuccess { report ->
+                _uiState.update { it.copy(isLoading = false, inventoryReconciliation = report) }
+            }.onFailure { t ->
+                handleApiFailure(t)
+            }
+        }
     }
 
     // Settings
