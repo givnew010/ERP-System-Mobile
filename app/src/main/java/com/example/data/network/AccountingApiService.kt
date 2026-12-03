@@ -328,7 +328,26 @@ interface AccountingApiService {
     @POST("financial-periods/{id}/reopen")
     suspend fun reopenFinancialPeriod(@Path("id") id: Int, @Body req: ReopenPeriodRequest): FinancialPeriodDto
 
-    // Reports
+    // Reports & Dashboard (Phase 4)
+    @GET("dashboard/summary")
+    suspend fun getDashboardSummary(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("warehouseId") warehouseId: Int? = null
+    ): DashboardSummaryDto
+
+    @GET("tax-configs")
+    suspend fun getTaxConfigs(@Query("activeOnly") activeOnly: Boolean? = null): List<TaxConfigDto>
+    @POST("tax-configs")
+    suspend fun createTaxConfig(@Body req: TaxConfigSaveRequest): TaxConfigDto
+    @PUT("tax-configs/{id}")
+    suspend fun updateTaxConfig(@Path("id") id: Int, @Body req: TaxConfigSaveRequest): TaxConfigDto
+    @POST("tax-configs/{id}/toggle-active")
+    suspend fun toggleTaxConfigActive(@Path("id") id: Int): TaxConfigDto
+    @DELETE("tax-configs/{id}")
+    suspend fun deleteTaxConfig(@Path("id") id: Int): ApiStatusResponse
+
     @GET("reports/financial")
     suspend fun getFinancialReport(): FinancialReportDto
     @GET("reports/aging")
@@ -341,6 +360,141 @@ interface AccountingApiService {
         @Query("from") fromDate: String? = null,
         @Query("to") toDate: String? = null
     ): CashBankSummaryDto
+
+    @GET("reports/trial-balance")
+    suspend fun getTrialBalanceReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("accountId") accountId: Int? = null,
+        @Query("includeZeroBalances") includeZeroBalances: Boolean? = null
+    ): TrialBalanceReportDto
+
+    @GET("reports/general-ledger")
+    suspend fun getGeneralLedgerReport(
+        @Query("accountId") accountId: Int,
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("search") search: String? = null,
+        @Query("page") page: Int = 1,
+        @Query("pageSize") pageSize: Int = 50
+    ): GeneralLedgerReportDto
+
+    @GET("reports/profit-loss")
+    suspend fun getProfitAndLossReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("compareFromDate") compareFromDate: String? = null,
+        @Query("compareToDate") compareToDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("includeZeroBalances") includeZeroBalances: Boolean? = null
+    ): ProfitAndLossReportDto
+
+    @GET("reports/balance-sheet")
+    suspend fun getBalanceSheetReport(
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("includeZeroBalances") includeZeroBalances: Boolean? = null
+    ): BalanceSheetReportDto
+
+    @GET("reports/cash-flow")
+    suspend fun getCashFlowReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null
+    ): CashFlowReportDto
+
+    @GET("reports/sales")
+    suspend fun getSalesReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("warehouseId") warehouseId: Int? = null,
+        @Query("customerId") customerId: Int? = null,
+        @Query("productId") productId: Int? = null,
+        @Query("paymentMethod") paymentMethod: String? = null,
+        @Query("taxConfigId") taxConfigId: Int? = null,
+        @Query("search") search: String? = null,
+        @Query("page") page: Int = 1,
+        @Query("pageSize") pageSize: Int = 50
+    ): SalesReportDto
+
+    @GET("reports/purchases")
+    suspend fun getPurchaseReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("warehouseId") warehouseId: Int? = null,
+        @Query("supplierId") supplierId: Int? = null,
+        @Query("productId") productId: Int? = null,
+        @Query("paymentMethod") paymentMethod: String? = null,
+        @Query("taxConfigId") taxConfigId: Int? = null,
+        @Query("search") search: String? = null,
+        @Query("page") page: Int = 1,
+        @Query("pageSize") pageSize: Int = 50
+    ): PurchaseReportDto
+
+    @GET("reports/partner-statement")
+    suspend fun getPartnerStatementReport(
+        @Query("partnerType") partnerType: String,
+        @Query("partnerId") partnerId: Int,
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("branchId") branchId: Int? = null
+    ): PartnerStatementReportDto
+
+    @GET("reports/expenses")
+    suspend fun getExpenseReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("compareFromDate") compareFromDate: String? = null,
+        @Query("compareToDate") compareToDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("accountId") accountId: Int? = null,
+        @Query("paymentMethod") paymentMethod: String? = null,
+        @Query("taxConfigId") taxConfigId: Int? = null,
+        @Query("search") search: String? = null,
+        @Query("page") page: Int = 1,
+        @Query("pageSize") pageSize: Int = 50
+    ): ExpenseReportDto
+
+    @GET("reports/inventory")
+    suspend fun getInventoryReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("warehouseId") warehouseId: Int? = null,
+        @Query("productId") productId: Int? = null,
+        @Query("search") search: String? = null
+    ): InventoryReportDto
+
+    @GET("reports/tax")
+    suspend fun getTaxReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null,
+        @Query("taxConfigId") taxConfigId: Int? = null,
+        @Query("page") page: Int = 1,
+        @Query("pageSize") pageSize: Int = 100
+    ): TaxReportDto
+
+    @GET("reports/tax-reconciliation")
+    suspend fun getTaxReconciliationReport(
+        @Query("fromDate") fromDate: String? = null,
+        @Query("toDate") toDate: String? = null,
+        @Query("periodId") periodId: Int? = null,
+        @Query("branchId") branchId: Int? = null
+    ): TaxReconciliationReportDto
 
     @GET("audit-logs")
     suspend fun getAuditLogs(): List<AuditLogDto>

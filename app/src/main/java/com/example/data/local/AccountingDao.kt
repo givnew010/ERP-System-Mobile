@@ -644,6 +644,37 @@ interface AccountingDao {
     @Query("DELETE FROM expenses WHERE id = :id")
     suspend fun deleteExpense(id: Int)
 
+    // Phase 4 Tax Configurations
+    @Query("SELECT * FROM tax_configs ORDER BY isDefault DESC, isActive DESC, id ASC")
+    suspend fun getTaxConfigs(): List<TaxConfigEntity>
+
+    @Query("SELECT * FROM tax_configs WHERE id = :id LIMIT 1")
+    suspend fun getTaxConfigById(id: Int): TaxConfigEntity?
+
+    @Query("SELECT * FROM tax_configs WHERE TRIM(UPPER(code)) = TRIM(UPPER(:code)) LIMIT 1")
+    suspend fun getTaxConfigByCode(code: String): TaxConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTaxConfig(item: TaxConfigEntity): Long
+
+    @Update
+    suspend fun updateTaxConfig(item: TaxConfigEntity)
+
+    @Query("DELETE FROM tax_configs WHERE id = :id")
+    suspend fun deleteTaxConfig(id: Int)
+
+    @Query("SELECT COUNT(*) FROM products WHERE taxConfigId = :taxConfigId")
+    suspend fun countProductsByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM invoice_sales WHERE taxConfigId = :taxConfigId")
+    suspend fun countSalesByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM invoice_purchases WHERE taxConfigId = :taxConfigId")
+    suspend fun countPurchasesByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM expenses WHERE taxConfigId = :taxConfigId")
+    suspend fun countExpensesByTaxConfig(taxConfigId: Int): Int
+
     // Opening Balance Batches
     @Query("SELECT * FROM opening_balance_batches ORDER BY id DESC")
     suspend fun getOpeningBalanceBatches(): List<OpeningBalanceBatchEntity>
@@ -962,4 +993,10 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnoreStockCountItem(item: StockCountItemEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllTaxConfigs(items: List<TaxConfigEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnoreTaxConfig(item: TaxConfigEntity): Long
 }

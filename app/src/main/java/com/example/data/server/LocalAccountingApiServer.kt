@@ -498,10 +498,18 @@ class LocalAccountingApiServer(
                 method == "GET" && path == "/auth/me" -> 200 to toJson(auth.dto)
                 method == "GET" && path == "/dashboard/summary" -> {
                     auth.requireView(AppSection.DASHBOARD)
-                    200 to toJson(engine.getDashboardSummary())
+                    val reqBranch = queryParams["branchId"]?.let { parsePositiveId(it) }
+                    if (reqBranch != null) auth.requireBranchMatch(reqBranch)
+                    val effBranch = if (auth.canAccessAllBranches) reqBranch else auth.entity.branchId
+                    val reqWh = queryParams["warehouseId"]?.let { parsePositiveId(it) }
+                    if (reqWh != null) auth.requireBranchMatch(resolveWarehouseBranchId(reqWh))
+                    val fromDate = queryParams["fromDate"]?.takeIf { it.isNotBlank() }
+                    val toDate = queryParams["toDate"]?.takeIf { it.isNotBlank() }
+                    200 to toJson(engine.getDashboardSummary(fromDate, toDate, effBranch, reqWh))
                 }
                 method == "GET" && path == "/sequences/next" -> 200 to toJson(engine.getNextNumbers())
-                else -> dispatchPhase3InventoryRoutes(auth, method, path, queryParams, body)
+                else -> dispatchPhase4Routes(auth, method, path, queryParams, body)
+                    ?: dispatchPhase3InventoryRoutes(auth, method, path, queryParams, body)
                     ?: dispatchSettingsAndMasterRoutes(auth, method, path, body)
                     ?: dispatchPartnerAndInventoryRoutes(auth, method, path, body)
                     ?: dispatchInvoiceRoutes(auth, method, path, body)
@@ -519,6 +527,8 @@ class LocalAccountingApiServer(
         } catch (e: HttpNotFoundException) {
             404 to toJson(ApiStatusResponse(false, e.message ?: "السجل غير موجود"))
         } catch (e: HttpValidationException) {
+            400 to toJson(ApiStatusResponse(false, e.message ?: "بيانات الطلب غير صالحة"))
+        } catch (e: IllegalArgumentException) {
             400 to toJson(ApiStatusResponse(false, e.message ?: "بيانات الطلب غير صالحة"))
         } catch (e: IllegalStateException) {
             400 to toJson(ApiStatusResponse(false, e.message ?: "تعذر تنفيذ العملية"))
@@ -855,7 +865,13 @@ class LocalAccountingApiServer(
                 AppSection.REPORTS_SALES
             )
             200 to listToJson(dao.getCustomers().map {
-                CustomerDto(it.id, it.no, it.name, it.email, it.phone, it.address, it.taxNumber, it.commercialReg, it.customerType, it.isActive, it.openingBalance, it.balanceType, it.currentBalance)
+                CustomerDto(
+                    id = it.id, no = it.no, name = it.name, email = it.email, phone = it.phone,
+                    address = it.address, taxNumber = it.taxNumber, commercialReg = it.commercialReg,
+                    customerType = it.customerType, isActive = it.isActive, openingBalance = it.openingBalance,
+                    balanceType = it.balanceType, currentBalance = it.currentBalance,
+                    isTaxExempt = it.isTaxExempt, taxExemptionReason = it.taxExemptionReason
+                )
             })
         }
         method == "POST" && path == "/customers" -> {
@@ -876,7 +892,9 @@ class LocalAccountingApiServer(
                     isActive = dto.isActive,
                     openingBalance = dto.openingBalance,
                     balanceType = if (dto.balanceType == "credit") "credit" else "debit",
-                    currentBalance = dto.openingBalance
+                    currentBalance = dto.openingBalance,
+                    isTaxExempt = dto.isTaxExempt,
+                    taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             ).toInt()
             engine.audit("Customer", "CREATE", "إضافة عميل ${dto.name.trim()}", auth.entity.username)
@@ -916,7 +934,9 @@ class LocalAccountingApiServer(
                     isActive = dto.isActive,
                     openingBalance = dto.openingBalance,
                     balanceType = if (dto.balanceType == "credit") "credit" else "debit",
-                    currentBalance = existing.currentBalance
+                    currentBalance = existing.currentBalance,
+                    isTaxExempt = dto.isTaxExempt,
+                    taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             )
             200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))
@@ -960,7 +980,13 @@ class LocalAccountingApiServer(
                 AppSection.REPORTS_SUPPLIERS
             )
             200 to listToJson(dao.getSuppliers().map {
-                SupplierDto(it.id, it.no, it.name, it.email, it.phone, it.address, it.commercialReg, it.supplierType, it.isActive, it.openingBalance, it.balanceType, it.currentBalance)
+                SupplierDto(
+                    id = it.id, no = it.no, name = it.name, email = it.email, phone = it.phone,
+                    address = it.address, commercialReg = it.commercialReg, supplierType = it.supplierType,
+                    isActive = it.isActive, openingBalance = it.openingBalance, balanceType = it.balanceType,
+                    currentBalance = it.currentBalance, isTaxExempt = it.isTaxExempt,
+                    taxExemptionReason = it.taxExemptionReason
+                )
             })
         }
         method == "POST" && path == "/suppliers" -> {
@@ -980,7 +1006,9 @@ class LocalAccountingApiServer(
                     isActive = dto.isActive,
                     openingBalance = dto.openingBalance,
                     balanceType = if (dto.balanceType == "debit") "debit" else "credit",
-                    currentBalance = dto.openingBalance
+                    currentBalance = dto.openingBalance,
+                    isTaxExempt = dto.isTaxExempt,
+                    taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             ).toInt()
             engine.audit("Supplier", "CREATE", "إضافة مورد ${dto.name.trim()}", auth.entity.username)
@@ -1019,7 +1047,9 @@ class LocalAccountingApiServer(
                     isActive = dto.isActive,
                     openingBalance = dto.openingBalance,
                     balanceType = if (dto.balanceType == "debit") "debit" else "credit",
-                    currentBalance = existing.currentBalance
+                    currentBalance = existing.currentBalance,
+                    isTaxExempt = dto.isTaxExempt,
+                    taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             )
             200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))

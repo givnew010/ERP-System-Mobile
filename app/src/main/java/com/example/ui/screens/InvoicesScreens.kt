@@ -25,10 +25,96 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitCrimson
 import com.example.ui.theme.DebitCrimsonBg
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.util.DocumentTaxAggregate
+import com.example.util.LineTaxInput
 import com.example.util.PrintHelper
+import com.example.util.TaxMath
 import java.util.Locale
 
 private fun todayDate(): String = currentDateTimeString(includeTime = true)
+
+private fun formatTaxRatePct(rate: Double): String =
+    String.format(Locale.US, "%.2f", rate * 100.0).trimEnd('0').trimEnd('.')
+
+private fun resolveTaxDisplayLabel(
+    taxName: String?,
+    taxRate: Double?,
+    isTaxExempt: Boolean?,
+    taxConfigs: List<TaxConfigDto>,
+    selectedHeaderTaxId: Int?,
+    items: List<InvoiceItemDto> = emptyList()
+): String {
+    if (isTaxExempt == true) return "الضريبة (معفى 0%)"
+    if (!taxName.isNullOrBlank() && taxRate != null) {
+        return "$taxName (${formatTaxRatePct(taxRate)}%)"
+    }
+    if (taxRate != null) {
+        return "الضريبة (${formatTaxRatePct(taxRate)}%)"
+    }
+    val distinctRates = items.mapNotNull { it.taxRate }.distinct()
+    if (distinctRates.size > 1) return "الضريبة (نسب متعددة)"
+    val headerTc = taxConfigs.firstOrNull { it.id == selectedHeaderTaxId }
+        ?: taxConfigs.firstOrNull { it.isDefault && it.isActive }
+    return if (headerTc != null) {
+        "${headerTc.name} (${formatTaxRatePct(headerTc.rate)}%)"
+    } else "الضريبة"
+}
+
+private fun previewDocumentTax(
+    items: List<InvoiceItemDto>,
+    products: List<ProductDto>,
+    taxConfigs: List<TaxConfigDto>,
+    headerTaxConfigId: Int?,
+    partnerIsExempt: Boolean,
+    decimals: Int = 2,
+    preferItemSnapshot: Boolean = false
+): DocumentTaxAggregate {
+    val defaultCfg = taxConfigs.firstOrNull { it.isActive && it.isDefault }
+        ?: taxConfigs.firstOrNull { it.isActive }
+    val headerCfg = headerTaxConfigId?.let { id -> taxConfigs.firstOrNull { it.id == id } } ?: defaultCfg
+    val lineInputs = items.map { item ->
+        val prod = products.firstOrNull { it.id == item.productId }
+        val lineCfg = item.taxConfigId?.let { id -> taxConfigs.firstOrNull { it.id == id } }
+        val prodCfg = prod?.taxConfigId?.let { id -> taxConfigs.firstOrNull { it.id == id } }
+        val effectiveCfg = lineCfg ?: prodCfg ?: headerCfg
+        val isExempt = partnerIsExempt || (item.isTaxExempt == true) || (prod?.isTaxExempt == true && !preferItemSnapshot) ||
+            (!preferItemSnapshot && effectiveCfg?.taxType?.equals("EXEMPT", ignoreCase = true) == true)
+        val useSnapshot = preferItemSnapshot && item.taxRate != null
+        val rate = when {
+            isExempt -> 0.0
+            useSnapshot -> item.taxRate!!
+            effectiveCfg != null -> effectiveCfg.rate
+            item.taxRate != null -> item.taxRate
+            else -> 0.15
+        }
+        val taxType = when {
+            isExempt -> "EXEMPT"
+            useSnapshot && !item.taxType.isNullOrBlank() -> item.taxType
+            effectiveCfg != null -> effectiveCfg.taxType
+            !item.taxType.isNullOrBlank() -> item.taxType
+            else -> "VAT"
+        }
+        val isInclusive = when {
+            useSnapshot && item.isTaxInclusive != null -> item.isTaxInclusive
+            effectiveCfg != null -> effectiveCfg.calculationMode == "INCLUSIVE"
+            item.isTaxInclusive != null -> item.isTaxInclusive
+            else -> false
+        }
+        LineTaxInput(
+            quantity = item.quantity,
+            price = item.price,
+            discount = item.discount,
+            taxRate = rate,
+            isInclusive = isInclusive,
+            isExempt = isExempt,
+            taxType = taxType,
+            taxConfigId = effectiveCfg?.id ?: item.taxConfigId,
+            taxCode = effectiveCfg?.code ?: item.taxCode.orEmpty(),
+            taxName = effectiveCfg?.name ?: "ضريبة"
+        )
+    }
+    return TaxMath.aggregateDocumentLines(lineInputs, decimals)
+}
 
 @Composable
 fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
@@ -61,6 +147,9 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var currencyId by remember { mutableIntStateOf(defaultCurr?.id ?: 1) }
     var exchangeRateStr by remember { mutableStateOf(if (defaultCurr?.isDefault != false) "1.0" else defaultCurr.exchangeRate.toString()) }
     var paymentType by remember { mutableStateOf("cash") }
+    val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
+    val defaultTaxConfig = remember(activeTaxConfigs) { activeTaxConfigs.firstOrNull { it.isDefault } ?: activeTaxConfigs.firstOrNull() }
+    var taxConfigId by remember { mutableStateOf<Int?>(defaultTaxConfig?.id) }
     var note by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<InvoiceItemDto>>(emptyList()) }
 
@@ -71,7 +160,10 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
         exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
-        paymentType = "cash"; note = ""
+        paymentType = "cash"
+        val defTc = state.taxConfigs.filter { it.isActive }.let { list -> list.firstOrNull { it.isDefault } ?: list.firstOrNull() }
+        taxConfigId = defTc?.id
+        note = ""
         val firstProd = state.products.firstOrNull()
         val firstUnit = firstProd?.units?.firstOrNull()
         items = if (firstProd != null) listOf(
@@ -88,6 +180,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         warehouseId = inv.warehouseId; currencyId = inv.currencyId
         exchangeRateStr = inv.exchangeRate.toString()
         paymentType = inv.paymentType
+        taxConfigId = inv.taxConfigId ?: defaultTaxConfig?.id
         note = inv.note ?: ""; items = inv.items
     }
 
@@ -107,14 +200,25 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         onConsume = { vm.consumeSelectionDirective() }
     )
 
+    val selectedCustomer = state.customers.firstOrNull { it.id == customerId }
+    val selectedCurrency = state.currencies.firstOrNull { it.id == currencyId }
+    val selectedHeaderTax = state.taxConfigs.firstOrNull { it.id == taxConfigId }
     val activeItems = if (mode == ScreenMode.VIEW) (selected?.items ?: emptyList()) else items
-    val computedTotals = com.example.util.MoneyMath.computeInvoiceTotals(
-        activeItems.map { Triple(it.quantity, it.price, it.discount) }
-    )
-    val totalAmount = computedTotals.totalAmount.toDouble()
-    val discountTotal = computedTotals.discountTotal.toDouble()
-    val taxAmount = computedTotals.taxAmount.toDouble()
-    val netAmount = computedTotals.netAmount.toDouble()
+    val computedTotals = remember(activeItems, state.products, state.taxConfigs, taxConfigId, selectedCustomer, selectedCurrency) {
+        previewDocumentTax(
+            items = activeItems,
+            products = state.products,
+            taxConfigs = state.taxConfigs,
+            headerTaxConfigId = taxConfigId,
+            partnerIsExempt = selectedCustomer?.isTaxExempt == true,
+            decimals = selectedCurrency?.decimalPlaces ?: 2
+        )
+    }
+    val totalAmount = computedTotals.totalAmount
+    val discountTotal = computedTotals.discountTotal
+    val taxableAmount = computedTotals.taxableAmount
+    val taxAmount = computedTotals.taxAmount
+    val netAmount = computedTotals.netAmount
 
     MasterDetailScreen(
         title = "فاتورة المبيعات",
@@ -139,6 +243,8 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         id = editingId, no = if (editingId > 0) invoiceNo else 0, date = date, paymentType = paymentType,
                         customerId = customerId, warehouseId = warehouseId, currencyId = currencyId,
                         exchangeRate = exchangeRateStr.toDoubleOrNull() ?: 1.0,
+                        taxConfigId = taxConfigId,
+                        isTaxExempt = selectedCustomer?.isTaxExempt,
                         note = note.ifBlank { null }, items = items
                     )
                 )
@@ -150,7 +256,8 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 val html = PrintHelper.buildInvoiceHtml(
                     "فاتورة مبيعات ضريبية", selected.no, selected.date, "العميل", selected.customerName,
                     selected.paymentType, selected.status, selected.items,
-                    selected.totalAmount, selected.discountTotal, selected.taxAmount, selected.netAmount, selected.note
+                    selected.totalAmount, selected.discountTotal, selected.taxAmount, selected.netAmount, selected.note,
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
                 )
                 PrintHelper.printHtml(context, "فاتورة_مبيعات_${selected.no}", html)
             }) else null
@@ -174,6 +281,10 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         if (mode == ScreenMode.VIEW) {
             if (selected == null) EmptySelectionHint("اختر فاتورة من القائمة لعرض تفاصيلها أو اضغط جديد.")
             else {
+                val viewTaxLabel = resolveTaxDisplayLabel(
+                    selected.taxName, selected.taxRate, selected.isTaxExempt,
+                    state.taxConfigs, selected.taxConfigId, selected.items
+                )
                 SectionHeader("تفاصيل فاتورة المبيعات #${selected.no}")
                 DetailInfoCard(
                     listOf(
@@ -181,6 +292,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         "التاريخ" to selected.date,
                         "العميل" to selected.customerName,
                         "طريقة الدفع" to paymentLabel(selected.paymentType),
+                        "النظام الضريبي" to "$viewTaxLabel${if (selected.isTaxInclusive == true) " • شامل" else ""}",
                         "العملة وسعر الصرف" to "${selected.currencyCode} (×${fmtMoney(selected.exchangeRate)})",
                         "المقابل بالأساسية" to "${fmtMoney(selected.baseNetAmount)} ر.س",
                         "المدفوع / المتبقي" to "${fmtMoney(selected.paidAmount)} / ${fmtMoney(selected.remainingAmount)}",
@@ -189,7 +301,15 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     )
                 )
                 ReadOnlyInvoiceItemsTable(selected.items)
-                InvoiceTotalsCard(selected.totalAmount, selected.discountTotal, selected.taxAmount, selected.netAmount, selected.currencyCode)
+                InvoiceTotalsCard(
+                    total = selected.totalAmount,
+                    discount = selected.discountTotal,
+                    tax = selected.taxAmount,
+                    net = selected.netAmount,
+                    currencyCode = selected.currencyCode,
+                    taxLabel = viewTaxLabel,
+                    taxableAmount = selected.taxableAmount.takeIf { it > 0.0 }
+                )
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إنشاء فاتورة مبيعات" else "تعديل فاتورة المبيعات #$invoiceNo")
@@ -263,6 +383,23 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(0.75f)
                 )
             }
+            AppDropdown(
+                label = "النظام الضريبي للفاتورة",
+                selectedText = selectedHeaderTax?.let { "${it.name} (${formatTaxRatePct(it.rate)}%)" } ?: "الضريبة الافتراضية",
+                options = activeTaxConfigs,
+                optionLabel = { "${it.code} - ${it.name} (${formatTaxRatePct(it.rate)}% • ${if (it.calculationMode == "INCLUSIVE") "شامل" else "غير شامل"})" },
+                onSelect = { taxConfigId = it.id },
+                modifier = Modifier.fillMaxWidth().testTag("sales_invoice_tax_dropdown")
+            )
+            if (selectedCustomer?.isTaxExempt == true) {
+                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "تنبيه ضريبي: العميل المحدد «${selectedCustomer.name}» معفى من الضريبة (${selectedCustomer.taxExemptionReason ?: "إعفاء عميل"}) — سيتم تطبيق 0%.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
             val selectedWh = state.warehouses.firstOrNull { it.id == warehouseId }
             if (selectedWh != null && !selectedWh.isActive) {
                 Surface(shape = RoundedCornerShape(8.dp), color = DebitCrimsonBg, modifier = Modifier.fillMaxWidth()) {
@@ -280,11 +417,25 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 warehouseId = warehouseId,
                 batches = state.batches,
                 isPurchase = false,
+                taxConfigs = activeTaxConfigs,
+                headerTaxConfig = selectedHeaderTax,
+                partnerTaxExempt = selectedCustomer?.isTaxExempt == true,
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
             )
             CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات الفاتورة", minLines = 2)
-            InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount, selectedCurrency?.code ?: "SAR")
+            InvoiceTotalsCard(
+                total = totalAmount,
+                discount = discountTotal,
+                tax = taxAmount,
+                net = netAmount,
+                currencyCode = selectedCurrency?.code ?: "SAR",
+                taxLabel = resolveTaxDisplayLabel(
+                    selectedHeaderTax?.name, selectedHeaderTax?.rate, selectedCustomer?.isTaxExempt == true,
+                    state.taxConfigs, taxConfigId, items
+                ),
+                taxableAmount = taxableAmount.takeIf { it > 0.0 }
+            )
         }
     }
 }
@@ -307,16 +458,18 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var currencyId by remember { mutableIntStateOf(1) }
     var exchangeRate by remember { mutableDoubleStateOf(1.0) }
     var paymentType by remember { mutableStateOf("cash") }
+    val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
+    var taxConfigId by remember { mutableStateOf<Int?>(null) }
     var note by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<InvoiceItemDto>>(emptyList()) }
 
     fun loadFromRef(inv: SalesInvoiceDto) {
         refSaleId = inv.id; customerId = inv.customerId ?: (state.customers.firstOrNull()?.id ?: 1)
         currencyId = inv.currencyId; exchangeRate = inv.exchangeRate
-        paymentType = inv.paymentType; items = inv.items
+        paymentType = inv.paymentType; taxConfigId = inv.taxConfigId; items = inv.items
     }
     fun prepareNew() {
-        editingId = 0; invoiceNo = 0; date = todayDate(); note = ""
+        editingId = 0; invoiceNo = 0; date = todayDate(); note = ""; taxConfigId = null
         state.salesInvoices.firstOrNull()?.let(::loadFromRef)
     }
 
@@ -332,13 +485,23 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
         onConsume = { vm.consumeSelectionDirective() }
     )
 
-    val retTotals = com.example.util.MoneyMath.computeInvoiceTotals(
-        items.map { Triple(it.quantity, it.price, it.discount) }
-    )
-    val totalAmount = retTotals.totalAmount.toDouble()
-    val discountTotal = retTotals.discountTotal.toDouble()
-    val taxAmount = retTotals.taxAmount.toDouble()
-    val netAmount = retTotals.netAmount.toDouble()
+    val refSale = state.salesInvoices.firstOrNull { it.id == refSaleId }
+    val retCustomer = state.customers.firstOrNull { it.id == customerId }
+    val retTotals = remember(items, state.products, state.taxConfigs, taxConfigId, retCustomer, refSale) {
+        previewDocumentTax(
+            items = items,
+            products = state.products,
+            taxConfigs = state.taxConfigs,
+            headerTaxConfigId = taxConfigId ?: refSale?.taxConfigId,
+            partnerIsExempt = (refSale?.isTaxExempt == true) || (retCustomer?.isTaxExempt == true),
+            preferItemSnapshot = true
+        )
+    }
+    val totalAmount = retTotals.totalAmount
+    val discountTotal = retTotals.discountTotal
+    val taxableAmount = retTotals.taxableAmount
+    val taxAmount = retTotals.taxAmount
+    val netAmount = retTotals.netAmount
 
     MasterDetailScreen(
         title = "مردود المبيعات",
@@ -358,18 +521,33 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 refSaleId = selected.saleId; customerId = selected.customerId
                 currencyId = selected.currencyId; exchangeRate = selected.exchangeRate
                 paymentType = selected.paymentType
+                taxConfigId = selected.taxConfigId
                 note = selected.note ?: ""; items = selected.items
                 mode = ScreenMode.EDIT
             }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty() && refSaleId > 0) ({
-                vm.saveSalesReturn(SalesReturnDto(id = editingId, invoiceNo = if (editingId > 0) invoiceNo else 0, date = date, saleId = refSaleId, customerId = customerId, currencyId = currencyId, exchangeRate = exchangeRate, paymentType = paymentType, note = note.ifBlank { null }, items = items))
+                vm.saveSalesReturn(
+                    SalesReturnDto(
+                        id = editingId, invoiceNo = if (editingId > 0) invoiceNo else 0, date = date,
+                        saleId = refSaleId, customerId = customerId, currencyId = currencyId,
+                        exchangeRate = exchangeRate, paymentType = paymentType,
+                        taxConfigId = taxConfigId ?: refSale?.taxConfigId,
+                        isTaxExempt = refSale?.isTaxExempt ?: retCustomer?.isTaxExempt,
+                        note = note.ifBlank { null }, items = items
+                    )
+                )
                 mode = ScreenMode.VIEW
             }) else null,
             onPost = if (selected != null && selected.status != "posted") ({ vm.postSalesReturn(selected.id) }) else null,
             onDelete = if (selected != null && selected.status != "posted") ({ vm.deleteSalesReturn(selected.id) }) else null,
             onPrint = if (selected != null) ({
-                val html = PrintHelper.buildInvoiceHtml("إشعار دائن - مردود مبيعات", selected.invoiceNo, selected.date, "العميل", selected.customerName, selected.paymentType, selected.status, selected.items, selected.totalAmount, 0.0, selected.taxAmount, selected.netAmount, selected.note)
+                val html = PrintHelper.buildInvoiceHtml(
+                    "إشعار دائن - مردود مبيعات", selected.invoiceNo, selected.date, "العميل", selected.customerName,
+                    selected.paymentType, selected.status, selected.items, selected.totalAmount, 0.0,
+                    selected.taxAmount, selected.netAmount, selected.note,
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
+                )
                 PrintHelper.printHtml(context, "مردود_مبيعات_${selected.invoiceNo}", html)
             }) else null
         ),
@@ -380,7 +558,7 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     Text("${sr.date} • ${sr.customerName}", style = MaterialTheme.typography.bodySmall)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("${fmtMoney(sr.netAmount)} ر.س", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    Text("${fmtMoney(sr.netAmount)} ${sr.currencyCode}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
                     StatusBadge(if (sr.status == "posted") "مرحل" else "مسودة", sr.status == "posted")
                 }
             }
@@ -389,6 +567,10 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
         if (mode == ScreenMode.VIEW) {
             if (selected == null) EmptySelectionHint("لا توجد مرتجعات مبيعات، اضغط جديد لإضافة مردود.")
             else {
+                val srTaxLabel = resolveTaxDisplayLabel(
+                    selected.taxName, selected.taxRate, selected.isTaxExempt,
+                    state.taxConfigs, selected.taxConfigId, selected.items
+                )
                 SectionHeader("تفاصيل مردود المبيعات #${selected.invoiceNo}")
                 DetailInfoCard(
                     listOf(
@@ -397,11 +579,20 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         "التاريخ" to selected.date,
                         "العميل" to selected.customerName,
                         "التسوية" to paymentLabel(selected.paymentType),
+                        "النظام الضريبي" to srTaxLabel,
                         "ملاحظات" to (selected.note ?: "-")
                     )
                 )
                 ReadOnlyInvoiceItemsTable(selected.items)
-                InvoiceTotalsCard(selected.totalAmount, 0.0, selected.taxAmount, selected.netAmount)
+                InvoiceTotalsCard(
+                    total = selected.totalAmount,
+                    discount = 0.0,
+                    tax = selected.taxAmount,
+                    net = selected.netAmount,
+                    currencyCode = selected.currencyCode,
+                    taxLabel = srTaxLabel,
+                    taxableAmount = selected.taxableAmount.takeIf { it > 0.0 }
+                )
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "بيانات مردود المبيعات" else "تعديل مردود المبيعات #$invoiceNo")
@@ -455,17 +646,32 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(1f)
                 )
             }
+            val srHeaderCfg = state.taxConfigs.firstOrNull { it.id == (taxConfigId ?: refSale?.taxConfigId) }
             InvoiceItemsEditor(
                 items = items,
                 products = state.products,
-                warehouseId = state.salesInvoices.firstOrNull { it.id == refSaleId }?.warehouseId ?: 1,
+                warehouseId = refSale?.warehouseId ?: 1,
                 batches = state.batches,
                 isPurchase = false,
+                taxConfigs = activeTaxConfigs,
+                headerTaxConfig = srHeaderCfg,
+                partnerTaxExempt = (refSale?.isTaxExempt == true) || (retCustomer?.isTaxExempt == true),
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
             )
             CompactTextField(value = note, onValueChange = { note = it }, label = "سبب الإرجاع / ملاحظات", minLines = 2)
-            InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount)
+            InvoiceTotalsCard(
+                total = totalAmount,
+                discount = discountTotal,
+                tax = taxAmount,
+                net = netAmount,
+                currencyCode = refSale?.currencyCode ?: "SAR",
+                taxLabel = resolveTaxDisplayLabel(
+                    refSale?.taxName, refSale?.taxRate, (refSale?.isTaxExempt == true) || (retCustomer?.isTaxExempt == true),
+                    state.taxConfigs, taxConfigId ?: refSale?.taxConfigId, items
+                ),
+                taxableAmount = taxableAmount.takeIf { it > 0.0 }
+            )
         }
     }
 }
@@ -501,6 +707,9 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var currencyId by remember { mutableIntStateOf(defaultPurchaseCurr?.id ?: 1) }
     var exchangeRateStr by remember { mutableStateOf(if (defaultPurchaseCurr?.isDefault != false) "1.0" else defaultPurchaseCurr.exchangeRate.toString()) }
     var paymentType by remember { mutableStateOf("cash") }
+    val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
+    val defaultTaxConfig = remember(activeTaxConfigs) { activeTaxConfigs.firstOrNull { it.isDefault } ?: activeTaxConfigs.firstOrNull() }
+    var taxConfigId by remember { mutableStateOf<Int?>(defaultTaxConfig?.id) }
     var note by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<InvoiceItemDto>>(emptyList()) }
 
@@ -511,7 +720,10 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
         exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
-        paymentType = "cash"; note = ""
+        paymentType = "cash"
+        val defTc = state.taxConfigs.filter { it.isActive }.let { list -> list.firstOrNull { it.isDefault } ?: list.firstOrNull() }
+        taxConfigId = defTc?.id
+        note = ""
         val firstProd = state.products.firstOrNull()
         val firstUnit = firstProd?.units?.firstOrNull()
         items = if (firstProd != null) listOf(
@@ -528,6 +740,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         warehouseId = inv.warehouseId; currencyId = inv.currencyId
         exchangeRateStr = inv.exchangeRate.toString()
         paymentType = inv.paymentType
+        taxConfigId = inv.taxConfigId ?: defaultTaxConfig?.id
         note = inv.note ?: ""; items = inv.items
     }
 
@@ -543,13 +756,25 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         onConsume = { vm.consumeSelectionDirective() }
     )
 
-    val purchaseTotals = com.example.util.MoneyMath.computeInvoiceTotals(
-        items.map { Triple(it.quantity, it.price, it.discount) }
-    )
-    val totalAmount = purchaseTotals.totalAmount.toDouble()
-    val discountTotal = purchaseTotals.discountTotal.toDouble()
-    val taxAmount = purchaseTotals.taxAmount.toDouble()
-    val netAmount = purchaseTotals.netAmount.toDouble()
+    val selectedSupplier = state.suppliers.firstOrNull { it.id == supplierId }
+    val selectedPurCurrency = state.currencies.firstOrNull { it.id == currencyId }
+    val selectedPurHeaderTax = state.taxConfigs.firstOrNull { it.id == taxConfigId }
+    val activePurItems = if (mode == ScreenMode.VIEW) (selected?.items ?: emptyList()) else items
+    val purchaseTotals = remember(activePurItems, state.products, state.taxConfigs, taxConfigId, selectedSupplier, selectedPurCurrency) {
+        previewDocumentTax(
+            items = activePurItems,
+            products = state.products,
+            taxConfigs = state.taxConfigs,
+            headerTaxConfigId = taxConfigId,
+            partnerIsExempt = selectedSupplier?.isTaxExempt == true,
+            decimals = selectedPurCurrency?.decimalPlaces ?: 2
+        )
+    }
+    val totalAmount = purchaseTotals.totalAmount
+    val discountTotal = purchaseTotals.discountTotal
+    val taxableAmount = purchaseTotals.taxableAmount
+    val taxAmount = purchaseTotals.taxAmount
+    val netAmount = purchaseTotals.netAmount
 
     MasterDetailScreen(
         title = "فاتورة المشتريات",
@@ -579,6 +804,8 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         currencyId = currencyId,
                         exchangeRate = exchangeRateStr.toDoubleOrNull() ?: 1.0,
                         paymentType = paymentType,
+                        taxConfigId = taxConfigId,
+                        isTaxExempt = selectedSupplier?.isTaxExempt,
                         note = note.ifBlank { null },
                         items = items
                     )
@@ -588,7 +815,12 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onPost = if (selected != null && selected.status != "posted") ({ vm.postPurchaseInvoice(selected.id) }) else null,
             onDelete = if (selected != null && selected.status != "posted") ({ vm.deletePurchaseInvoice(selected.id) }) else null,
             onPrint = if (selected != null) ({
-                val html = PrintHelper.buildInvoiceHtml("فاتورة مشتريات", selected.invoiceNo, selected.date, "المورد", selected.supplierName, selected.paymentType, selected.status, selected.items, selected.totalAmount, selected.discountTotal, selected.taxAmount, selected.netAmount, selected.note)
+                val html = PrintHelper.buildInvoiceHtml(
+                    "فاتورة مشتريات", selected.invoiceNo, selected.date, "المورد", selected.supplierName,
+                    selected.paymentType, selected.status, selected.items, selected.totalAmount, selected.discountTotal,
+                    selected.taxAmount, selected.netAmount, selected.note,
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
+                )
                 PrintHelper.printHtml(context, "فاتورة_مشتريات_${selected.invoiceNo}", html)
             }) else null
         ),
@@ -611,6 +843,10 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         if (mode == ScreenMode.VIEW) {
             if (selected == null) EmptySelectionHint("اختر فاتورة مشتريات لعرض تفاصيلها أو اضغط جديد.")
             else {
+                val purViewTaxLabel = resolveTaxDisplayLabel(
+                    selected.taxName, selected.taxRate, selected.isTaxExempt,
+                    state.taxConfigs, selected.taxConfigId, selected.items
+                )
                 SectionHeader("تفاصيل فاتورة المشتريات #${selected.invoiceNo}")
                 DetailInfoCard(
                     listOf(
@@ -618,6 +854,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         "التاريخ" to selected.date,
                         "المورد" to selected.supplierName,
                         "طريقة الدفع" to paymentLabel(selected.paymentType),
+                        "النظام الضريبي" to "$purViewTaxLabel${if (selected.isTaxInclusive == true) " • شامل" else ""}",
                         "العملة وسعر الصرف" to "${selected.currencyCode} (×${fmtMoney(selected.exchangeRate)})",
                         "المقابل بالأساسية" to "${fmtMoney(selected.baseNetAmount)} ر.س",
                         "المدفوع / المتبقي" to "${fmtMoney(selected.paidAmount)} / ${fmtMoney(selected.remainingAmount)}",
@@ -626,7 +863,15 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     )
                 )
                 ReadOnlyInvoiceItemsTable(selected.items)
-                InvoiceTotalsCard(selected.totalAmount, selected.discountTotal, selected.taxAmount, selected.netAmount, selected.currencyCode)
+                InvoiceTotalsCard(
+                    total = selected.totalAmount,
+                    discount = selected.discountTotal,
+                    tax = selected.taxAmount,
+                    net = selected.netAmount,
+                    currencyCode = selected.currencyCode,
+                    taxLabel = purViewTaxLabel,
+                    taxableAmount = selected.taxableAmount.takeIf { it > 0.0 }
+                )
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "إنشاء فاتورة مشتريات" else "تعديل فاتورة المشتريات #$invoiceNo")
@@ -700,6 +945,23 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(0.75f)
                 )
             }
+            AppDropdown(
+                label = "النظام الضريبي للفاتورة",
+                selectedText = selectedPurHeaderTax?.let { "${it.name} (${formatTaxRatePct(it.rate)}%)" } ?: "الضريبة الافتراضية",
+                options = activeTaxConfigs,
+                optionLabel = { "${it.code} - ${it.name} (${formatTaxRatePct(it.rate)}% • ${if (it.calculationMode == "INCLUSIVE") "شامل" else "غير شامل"})" },
+                onSelect = { taxConfigId = it.id },
+                modifier = Modifier.fillMaxWidth().testTag("purchase_invoice_tax_dropdown")
+            )
+            if (selectedSupplier?.isTaxExempt == true) {
+                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "تنبيه ضريبي: المورد المحدد «${selectedSupplier.name}» معفى من الضريبة (${selectedSupplier.taxExemptionReason ?: "إعفاء مورد"}) — سيتم تطبيق 0%.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
             val selectedPurWh = state.warehouses.firstOrNull { it.id == warehouseId }
             if (selectedPurWh != null && !selectedPurWh.isActive) {
                 Surface(shape = RoundedCornerShape(8.dp), color = DebitCrimsonBg, modifier = Modifier.fillMaxWidth()) {
@@ -717,11 +979,25 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 warehouseId = warehouseId,
                 batches = state.batches,
                 isPurchase = true,
+                taxConfigs = activeTaxConfigs,
+                headerTaxConfig = selectedPurHeaderTax,
+                partnerTaxExempt = selectedSupplier?.isTaxExempt == true,
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
             )
             CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات", minLines = 2)
-            InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount, selectedPurCurrency?.code ?: "SAR")
+            InvoiceTotalsCard(
+                total = totalAmount,
+                discount = discountTotal,
+                tax = taxAmount,
+                net = netAmount,
+                currencyCode = selectedPurCurrency?.code ?: "SAR",
+                taxLabel = resolveTaxDisplayLabel(
+                    selectedPurHeaderTax?.name, selectedPurHeaderTax?.rate, selectedSupplier?.isTaxExempt == true,
+                    state.taxConfigs, taxConfigId, items
+                ),
+                taxableAmount = taxableAmount.takeIf { it > 0.0 }
+            )
         }
     }
 }
@@ -744,16 +1020,18 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var currencyId by remember { mutableIntStateOf(1) }
     var exchangeRate by remember { mutableDoubleStateOf(1.0) }
     var paymentType by remember { mutableStateOf("cash") }
+    val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
+    var taxConfigId by remember { mutableStateOf<Int?>(null) }
     var note by remember { mutableStateOf("") }
     var items by remember { mutableStateOf<List<InvoiceItemDto>>(emptyList()) }
 
     fun loadFromRef(inv: PurchaseInvoiceDto) {
         refPurchaseId = inv.id; supplierId = inv.supplierId
         currencyId = inv.currencyId; exchangeRate = inv.exchangeRate
-        paymentType = inv.paymentType; items = inv.items
+        paymentType = inv.paymentType; taxConfigId = inv.taxConfigId; items = inv.items
     }
     fun prepareNew() {
-        editingId = 0; invoiceNo = 0; date = todayDate(); note = ""
+        editingId = 0; invoiceNo = 0; date = todayDate(); note = ""; taxConfigId = null
         state.purchaseInvoices.firstOrNull()?.let(::loadFromRef)
     }
 
@@ -769,13 +1047,23 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
         onConsume = { vm.consumeSelectionDirective() }
     )
 
-    val prTotals = com.example.util.MoneyMath.computeInvoiceTotals(
-        items.map { Triple(it.quantity, it.price, it.discount) }
-    )
-    val totalAmount = prTotals.totalAmount.toDouble()
-    val discountTotal = prTotals.discountTotal.toDouble()
-    val taxAmount = prTotals.taxAmount.toDouble()
-    val netAmount = prTotals.netAmount.toDouble()
+    val refPurchase = state.purchaseInvoices.firstOrNull { it.id == refPurchaseId }
+    val retSupplier = state.suppliers.firstOrNull { it.id == supplierId }
+    val prTotals = remember(items, state.products, state.taxConfigs, taxConfigId, retSupplier, refPurchase) {
+        previewDocumentTax(
+            items = items,
+            products = state.products,
+            taxConfigs = state.taxConfigs,
+            headerTaxConfigId = taxConfigId ?: refPurchase?.taxConfigId,
+            partnerIsExempt = (refPurchase?.isTaxExempt == true) || (retSupplier?.isTaxExempt == true),
+            preferItemSnapshot = true
+        )
+    }
+    val totalAmount = prTotals.totalAmount
+    val discountTotal = prTotals.discountTotal
+    val taxableAmount = prTotals.taxableAmount
+    val taxAmount = prTotals.taxAmount
+    val netAmount = prTotals.netAmount
 
     MasterDetailScreen(
         title = "مردود المشتريات",
@@ -795,18 +1083,33 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 refPurchaseId = selected.purchaseId; supplierId = selected.supplierId
                 currencyId = selected.currencyId; exchangeRate = selected.exchangeRate
                 paymentType = selected.paymentType
+                taxConfigId = selected.taxConfigId
                 note = selected.note ?: ""; items = selected.items
                 mode = ScreenMode.EDIT
             }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty() && refPurchaseId > 0) ({
-                vm.savePurchaseReturn(PurchaseReturnDto(id = editingId, invoiceNo = if (editingId > 0) invoiceNo else 0, date = date, purchaseId = refPurchaseId, supplierId = supplierId, currencyId = currencyId, exchangeRate = exchangeRate, paymentType = paymentType, note = note.ifBlank { null }, items = items))
+                vm.savePurchaseReturn(
+                    PurchaseReturnDto(
+                        id = editingId, invoiceNo = if (editingId > 0) invoiceNo else 0, date = date,
+                        purchaseId = refPurchaseId, supplierId = supplierId, currencyId = currencyId,
+                        exchangeRate = exchangeRate, paymentType = paymentType,
+                        taxConfigId = taxConfigId ?: refPurchase?.taxConfigId,
+                        isTaxExempt = refPurchase?.isTaxExempt ?: retSupplier?.isTaxExempt,
+                        note = note.ifBlank { null }, items = items
+                    )
+                )
                 mode = ScreenMode.VIEW
             }) else null,
             onPost = if (selected != null && selected.status != "posted") ({ vm.postPurchaseReturn(selected.id) }) else null,
             onDelete = if (selected != null && selected.status != "posted") ({ vm.deletePurchaseReturn(selected.id) }) else null,
             onPrint = if (selected != null) ({
-                val html = PrintHelper.buildInvoiceHtml("إشعار مدين - مردود مشتريات", selected.invoiceNo, selected.date, "المورد", selected.supplierName, selected.paymentType, selected.status, selected.items, selected.totalAmount, 0.0, selected.taxAmount, selected.netAmount, selected.note)
+                val html = PrintHelper.buildInvoiceHtml(
+                    "إشعار مدين - مردود مشتريات", selected.invoiceNo, selected.date, "المورد", selected.supplierName,
+                    selected.paymentType, selected.status, selected.items, selected.totalAmount, 0.0,
+                    selected.taxAmount, selected.netAmount, selected.note,
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
+                )
                 PrintHelper.printHtml(context, "مردود_مشتريات_${selected.invoiceNo}", html)
             }) else null
         ),
@@ -817,7 +1120,7 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     Text("${pr.date} • ${pr.supplierName}", style = MaterialTheme.typography.bodySmall)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("${fmtMoney(pr.netAmount)} ر.س", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    Text("${fmtMoney(pr.netAmount)} ${pr.currencyCode}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
                     StatusBadge(if (pr.status == "posted") "مرحل" else "مسودة", pr.status == "posted")
                 }
             }
@@ -826,6 +1129,10 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
         if (mode == ScreenMode.VIEW) {
             if (selected == null) EmptySelectionHint("لا توجد مرتجعات مشتريات، اضغط جديد لإضافة مردود.")
             else {
+                val prTaxLabel = resolveTaxDisplayLabel(
+                    selected.taxName, selected.taxRate, selected.isTaxExempt,
+                    state.taxConfigs, selected.taxConfigId, selected.items
+                )
                 SectionHeader("تفاصيل مردود المشتريات #${selected.invoiceNo}")
                 DetailInfoCard(
                     listOf(
@@ -834,11 +1141,20 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         "التاريخ" to selected.date,
                         "المورد" to selected.supplierName,
                         "التسوية" to paymentLabel(selected.paymentType),
+                        "النظام الضريبي" to prTaxLabel,
                         "ملاحظات" to (selected.note ?: "-")
                     )
                 )
                 ReadOnlyInvoiceItemsTable(selected.items)
-                InvoiceTotalsCard(selected.totalAmount, 0.0, selected.taxAmount, selected.netAmount)
+                InvoiceTotalsCard(
+                    total = selected.totalAmount,
+                    discount = 0.0,
+                    tax = selected.taxAmount,
+                    net = selected.netAmount,
+                    currencyCode = selected.currencyCode,
+                    taxLabel = prTaxLabel,
+                    taxableAmount = selected.taxableAmount.takeIf { it > 0.0 }
+                )
             }
         } else {
             SectionHeader(if (mode == ScreenMode.NEW) "بيانات مردود المشتريات" else "تعديل مردود المشتريات #$invoiceNo")
@@ -892,17 +1208,32 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(1f)
                 )
             }
+            val prHeaderCfg = state.taxConfigs.firstOrNull { it.id == (taxConfigId ?: refPurchase?.taxConfigId) }
             InvoiceItemsEditor(
                 items = items,
                 products = state.products,
-                warehouseId = state.purchaseInvoices.firstOrNull { it.id == refPurchaseId }?.warehouseId ?: 1,
+                warehouseId = refPurchase?.warehouseId ?: 1,
                 batches = state.batches,
                 isPurchase = true,
+                taxConfigs = activeTaxConfigs,
+                headerTaxConfig = prHeaderCfg,
+                partnerTaxExempt = (refPurchase?.isTaxExempt == true) || (retSupplier?.isTaxExempt == true),
                 onChange = { items = it },
                 onNotifyMessage = { vm.notifyMessage(it) }
             )
             CompactTextField(value = note, onValueChange = { note = it }, label = "ملاحظات", minLines = 2)
-            InvoiceTotalsCard(totalAmount, discountTotal, taxAmount, netAmount)
+            InvoiceTotalsCard(
+                total = totalAmount,
+                discount = discountTotal,
+                tax = taxAmount,
+                net = netAmount,
+                currencyCode = refPurchase?.currencyCode ?: "SAR",
+                taxLabel = resolveTaxDisplayLabel(
+                    refPurchase?.taxName, refPurchase?.taxRate, (refPurchase?.isTaxExempt == true) || (retSupplier?.isTaxExempt == true),
+                    state.taxConfigs, taxConfigId ?: refPurchase?.taxConfigId, items
+                ),
+                taxableAmount = taxableAmount.takeIf { it > 0.0 }
+            )
         }
     }
 }
@@ -910,16 +1241,26 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
 @Composable
 private fun ReadOnlyInvoiceItemsTable(items: List<InvoiceItemDto>) {
     SectionHeader("الأصناف (${items.size})")
-    SubTableContainer(headers = listOf("المنتج" to 1.8f, "الوحدة" to 0.8f, "الكمية" to 0.7f, "السعر" to 0.9f, "الإجمالي" to 1f)) {
+    SubTableContainer(headers = listOf("المنتج" to 1.7f, "الوحدة" to 0.7f, "الكمية" to 0.65f, "السعر" to 0.85f, "الضريبة" to 0.75f, "الصافي" to 0.95f)) {
         items.forEach { it ->
-            val lineNet = (it.quantity * it.price) - it.discount
+            val lineNet = (it.taxableAmount + it.taxAmount).takeIf { n -> n > 0.0 } ?: ((it.quantity * it.price) - it.discount)
             Column {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(it.productName, modifier = Modifier.weight(1.8f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                    Text(it.unitName, modifier = Modifier.weight(0.8f), style = MaterialTheme.typography.bodySmall)
-                    Text(fmtMoney(it.quantity), modifier = Modifier.weight(0.7f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                    Text(fmtMoney(it.price), modifier = Modifier.weight(0.9f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                    Text(fmtMoney(lineNet), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    Text(it.productName, modifier = Modifier.weight(1.7f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Text(it.unitName, modifier = Modifier.weight(0.7f), style = MaterialTheme.typography.bodySmall)
+                    Text(fmtMoney(it.quantity), modifier = Modifier.weight(0.65f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                    Text(fmtMoney(it.price), modifier = Modifier.weight(0.85f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        when {
+                            it.isTaxExempt == true -> "معفى"
+                            it.taxRate != null -> "${formatTaxRatePct(it.taxRate)}%"
+                            else -> fmtMoney(it.taxAmount)
+                        },
+                        modifier = Modifier.weight(0.75f),
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    Text(fmtMoney(lineNet), modifier = Modifier.weight(0.95f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                 }
                 if (!it.batchNo.isNullOrBlank() || !it.expiryDate.isNullOrBlank()) {
                     Text(
@@ -940,6 +1281,9 @@ private fun InvoiceItemsEditor(
     warehouseId: Int,
     batches: List<ProductBatchDto>,
     isPurchase: Boolean,
+    taxConfigs: List<TaxConfigDto> = emptyList(),
+    headerTaxConfig: TaxConfigDto? = null,
+    partnerTaxExempt: Boolean = false,
     onChange: (List<InvoiceItemDto>) -> Unit,
     onNotifyMessage: ((String) -> Unit)? = null
 ) {
@@ -1048,7 +1392,23 @@ private fun InvoiceItemsEditor(
     items.forEachIndexed { idx, row ->
         val selectedProd = products.firstOrNull { it.id == row.productId }
         val whAvail = selectedProd?.let { availableInWarehouse(it) } ?: 0.0
-        val lineNet = (row.quantity * row.price) - row.discount
+        val lineCfg = row.taxConfigId?.let { id -> taxConfigs.firstOrNull { it.id == id } }
+        val prodCfg = selectedProd?.taxConfigId?.let { id -> taxConfigs.firstOrNull { it.id == id } }
+        val effectiveCfg = lineCfg ?: prodCfg ?: headerTaxConfig
+        val effectiveExempt = partnerTaxExempt || (row.isTaxExempt == true) || (selectedProd?.isTaxExempt == true) ||
+            (effectiveCfg?.taxType?.equals("EXEMPT", ignoreCase = true) == true)
+        val lineCalc = TaxMath.computeLineTax(
+            LineTaxInput(
+                quantity = row.quantity,
+                price = row.price,
+                discount = row.discount,
+                taxRate = if (effectiveExempt) 0.0 else (effectiveCfg?.rate ?: row.taxRate ?: 0.15),
+                isInclusive = effectiveCfg?.let { it.calculationMode == "INCLUSIVE" } ?: (row.isTaxInclusive == true),
+                isExempt = effectiveExempt,
+                taxType = if (effectiveExempt) "EXEMPT" else (effectiveCfg?.taxType ?: row.taxType ?: "VAT")
+            )
+        )
+        val lineNet = lineCalc.netAmount
         val isTracked = selectedProd != null && (selectedProd.trackBatch || selectedProd.trackExpiry)
         val prodBatches = if (isTracked && !isPurchase) {
             batches.filter { it.productId == row.productId && it.warehouseId == warehouseId && it.remainingQtyBase > 0 }
@@ -1151,8 +1511,51 @@ private fun InvoiceItemsEditor(
                         modifier = Modifier.weight(1f)
                     )
                     Column(modifier = Modifier.weight(1f).padding(bottom = 8.dp), horizontalAlignment = Alignment.End) {
-                        Text("الإجمالي", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("الصافي (${fmtMoney(lineCalc.taxAmount)} ض)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(fmtMoney(lineNet), fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                if (taxConfigs.isNotEmpty() && !partnerTaxExempt) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AppDropdown(
+                            label = "ضريبة الصنف",
+                            selectedText = when {
+                                row.isTaxExempt == true -> "معفى من الضريبة"
+                                lineCfg != null -> "${lineCfg.name} (${formatTaxRatePct(lineCfg.rate)}%)"
+                                prodCfg != null -> "حسب المنتج (${formatTaxRatePct(prodCfg.rate)}%)"
+                                else -> "حسب الفاتورة"
+                            },
+                            options = listOf<TaxConfigDto?>(null) + taxConfigs,
+                            optionLabel = { tc ->
+                                if (tc == null) "حسب المنتج / الفاتورة"
+                                else "${tc.code} - ${tc.name} (${formatTaxRatePct(tc.rate)}%)"
+                            },
+                            onSelect = { tc ->
+                                onChange(items.toMutableList().also {
+                                    it[idx] = row.copy(
+                                        taxConfigId = tc?.id,
+                                        isTaxExempt = if (tc?.taxType?.equals("EXEMPT", true) == true) true else null
+                                    )
+                                })
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = row.isTaxExempt == true,
+                            onClick = {
+                                val nextExempt = !(row.isTaxExempt == true)
+                                onChange(items.toMutableList().also {
+                                    it[idx] = row.copy(isTaxExempt = if (nextExempt) true else null)
+                                })
+                            },
+                            label = { Text("معفى", style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.padding(top = 14.dp)
+                        )
                     }
                 }
 
@@ -1200,7 +1603,15 @@ private fun InvoiceItemsEditor(
 }
 
 @Composable
-private fun InvoiceTotalsCard(total: Double, discount: Double, tax: Double, net: Double, currencyCode: String = "SAR") {
+private fun InvoiceTotalsCard(
+    total: Double,
+    discount: Double,
+    tax: Double,
+    net: Double,
+    currencyCode: String = "SAR",
+    taxLabel: String = "الضريبة",
+    taxableAmount: Double? = null
+) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -1215,8 +1626,14 @@ private fun InvoiceTotalsCard(total: Double, discount: Double, tax: Double, net:
                 Text("الخصم:", style = MaterialTheme.typography.bodySmall)
                 Text("${fmtMoney(discount)} $currencyCode", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
             }
+            if (taxableAmount != null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("الوعاء الخاضع للضريبة:", style = MaterialTheme.typography.bodySmall)
+                    Text("${fmtMoney(taxableAmount)} $currencyCode", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("ضريبة القيمة المضافة (15%):", style = MaterialTheme.typography.bodySmall)
+                Text("$taxLabel:", style = MaterialTheme.typography.bodySmall)
                 Text("${fmtMoney(tax)} $currencyCode", fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))

@@ -112,6 +112,7 @@ data class JsonBackupTables(
     @Json(name = "product_batches") val product_batches: List<ProductBatchEntity> = emptyList(),
     @Json(name = "stock_count_sessions") val stock_count_sessions: List<StockCountSessionEntity> = emptyList(),
     @Json(name = "stock_count_items") val stock_count_items: List<StockCountItemEntity> = emptyList(),
+    @Json(name = "tax_configs") val tax_configs: List<TaxConfigEntity> = emptyList(),
     @Json(name = "audit_logs") val audit_logs: List<AuditLogEntity> = emptyList(),
     @Json(name = "sequences") val sequences: List<SequenceEntity> = emptyList()
 ) {
@@ -156,6 +157,7 @@ data class JsonBackupTables(
         "product_batches" to product_batches.size,
         "stock_count_sessions" to stock_count_sessions.size,
         "stock_count_items" to stock_count_items.size,
+        "tax_configs" to tax_configs.size,
         "audit_logs" to audit_logs.size,
         "sequences" to sequences.size
     )

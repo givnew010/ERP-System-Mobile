@@ -61,7 +61,29 @@ data class DashboardSummaryDto(
     val productsCount: Int,
     val customersCount: Int,
     val suppliersCount: Int,
-    val lowStockCount: Int
+    val lowStockCount: Int,
+    // Phase 4 Analytics extensions (all defaulted for backward compatibility)
+    val netSales: Double = 0.0,
+    val netPurchases: Double = 0.0,
+    val grossProfit: Double = 0.0,
+    val netProfit: Double = 0.0,
+    val totalExpenses: Double = 0.0,
+    val customerReceivables: Double = 0.0,
+    val supplierPayables: Double = 0.0,
+    val bankBalance: Double = 0.0,
+    val cashAndBankBalance: Double = 0.0,
+    val outputTaxTotal: Double = 0.0,
+    val inputTaxTotal: Double = 0.0,
+    val netTaxPayable: Double = 0.0,
+    val expiredBatchesCount: Int = 0,
+    val expiringSoonBatchesCount: Int = 0,
+    val dailySalesChart: List<DashboardChartPointDto> = emptyList(),
+    val monthlySeries: List<DashboardMonthlyPointDto> = emptyList(),
+    val topProducts: List<TopProductAnalyticsDto> = emptyList(),
+    val topCustomers: List<TopPartnerAnalyticsDto> = emptyList(),
+    val alerts: List<String> = emptyList(),
+    val fromDate: String? = null,
+    val toDate: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -171,7 +193,9 @@ data class ProductDto(
     val units: List<ProductUnitDto> = emptyList(),
     val warehouseStocks: List<ProductWarehouseStockDto> = emptyList(),
     val activeBatchesCount: Int = 0,
-    val earliestExpiryDate: String? = null
+    val earliestExpiryDate: String? = null,
+    val taxConfigId: Int? = null,
+    val isTaxExempt: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)
@@ -188,7 +212,9 @@ data class CustomerDto(
     val isActive: Boolean = true,
     val openingBalance: Double = 0.0,
     val balanceType: String = "debit",
-    val currentBalance: Double = 0.0
+    val currentBalance: Double = 0.0,
+    val isTaxExempt: Boolean = false,
+    val taxExemptionReason: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -204,7 +230,9 @@ data class SupplierDto(
     val isActive: Boolean = true,
     val openingBalance: Double = 0.0,
     val balanceType: String = "credit",
-    val currentBalance: Double = 0.0
+    val currentBalance: Double = 0.0,
+    val isTaxExempt: Boolean = false,
+    val taxExemptionReason: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -222,7 +250,15 @@ data class InvoiceItemDto(
     val batchId: Int? = null,
     val batchNo: String? = null,
     val manufacturingDate: String? = null,
-    val expiryDate: String? = null
+    val expiryDate: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String? = null,
+    val taxRate: Double? = null,
+    val taxType: String? = null,
+    val isTaxInclusive: Boolean? = null,
+    val isTaxExempt: Boolean? = null,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -248,7 +284,16 @@ data class SalesInvoiceDto(
     val financialPeriodId: Int? = null,
     val note: String? = null,
     val items: List<InvoiceItemDto> = emptyList(),
-    val branchId: Int? = null
+    val branchId: Int? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String? = null,
+    val taxName: String? = null,
+    val taxRate: Double? = null,
+    val taxType: String? = null,
+    val taxCalculationMode: String? = null,
+    val isTaxInclusive: Boolean? = null,
+    val isTaxExempt: Boolean? = null,
+    val taxableAmount: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -272,7 +317,16 @@ data class SalesReturnDto(
     val baseNetAmount: Double = 0.0,
     val financialPeriodId: Int? = null,
     val note: String? = null,
-    val items: List<InvoiceItemDto> = emptyList()
+    val items: List<InvoiceItemDto> = emptyList(),
+    val taxConfigId: Int? = null,
+    val taxCode: String? = null,
+    val taxName: String? = null,
+    val taxRate: Double? = null,
+    val taxType: String? = null,
+    val taxCalculationMode: String? = null,
+    val isTaxInclusive: Boolean? = null,
+    val isTaxExempt: Boolean? = null,
+    val taxableAmount: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -298,7 +352,16 @@ data class PurchaseInvoiceDto(
     val financialPeriodId: Int? = null,
     val note: String? = null,
     val items: List<InvoiceItemDto> = emptyList(),
-    val branchId: Int? = null
+    val branchId: Int? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String? = null,
+    val taxName: String? = null,
+    val taxRate: Double? = null,
+    val taxType: String? = null,
+    val taxCalculationMode: String? = null,
+    val isTaxInclusive: Boolean? = null,
+    val isTaxExempt: Boolean? = null,
+    val taxableAmount: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -322,7 +385,16 @@ data class PurchaseReturnDto(
     val baseNetAmount: Double = 0.0,
     val financialPeriodId: Int? = null,
     val note: String? = null,
-    val items: List<InvoiceItemDto> = emptyList()
+    val items: List<InvoiceItemDto> = emptyList(),
+    val taxConfigId: Int? = null,
+    val taxCode: String? = null,
+    val taxName: String? = null,
+    val taxRate: Double? = null,
+    val taxType: String? = null,
+    val taxCalculationMode: String? = null,
+    val isTaxInclusive: Boolean? = null,
+    val isTaxExempt: Boolean? = null,
+    val taxableAmount: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -802,7 +874,16 @@ data class ExpenseDto(
     val journalEntryId: Int? = null,
     val reversalJournalEntryId: Int? = null,
     val createdBy: String? = null,
-    val postedAt: String? = null
+    val postedAt: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String? = null,
+    val taxName: String? = null,
+    val taxRate: Double? = null,
+    val taxType: String? = null,
+    val taxCalculationMode: String? = null,
+    val isTaxInclusive: Boolean? = null,
+    val isTaxExempt: Boolean? = null,
+    val taxableAmount: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -1013,4 +1094,610 @@ data class NextNumbersDto(
     val openingBatch: Int = 1,
     val warehouseTransfer: Int = 1,
     val stockCount: Int = 1
+)
+
+// ==================== PHASE 4: TAX MANAGEMENT & ADVANCED REPORTING DTOs ====================
+
+@JsonClass(generateAdapter = true)
+data class TaxConfigDto(
+    val id: Int = 0,
+    val code: String,
+    val name: String,
+    val rate: Double = 0.15,
+    val taxType: String = "VAT", // VAT | SALES | WITHHOLDING | ZERO_RATED | EXEMPT
+    val calculationMode: String = "EXCLUSIVE", // EXCLUSIVE | INCLUSIVE
+    val isDefault: Boolean = false,
+    val isActive: Boolean = true,
+    val effectiveFrom: String? = null,
+    val effectiveTo: String? = null,
+    val salesAccountId: Int? = null,
+    val salesAccountCode: String? = null,
+    val salesAccountName: String? = null,
+    val purchaseAccountId: Int? = null,
+    val purchaseAccountCode: String? = null,
+    val purchaseAccountName: String? = null,
+    val description: String? = null,
+    val usageCount: Int = 0,
+    val createdAt: String = "",
+    val updatedAt: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxConfigSaveRequest(
+    val id: Int = 0,
+    val code: String,
+    val name: String,
+    val rate: Double = 0.15,
+    val taxType: String = "VAT",
+    val calculationMode: String = "EXCLUSIVE",
+    val isDefault: Boolean = false,
+    val isActive: Boolean = true,
+    val effectiveFrom: String? = null,
+    val effectiveTo: String? = null,
+    val salesAccountId: Int? = null,
+    val purchaseAccountId: Int? = null,
+    val description: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class DashboardChartPointDto(
+    val label: String,
+    val date: String,
+    val value: Double = 0.0,
+    val secondaryValue: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class DashboardMonthlyPointDto(
+    val month: String,
+    val sales: Double = 0.0,
+    val purchases: Double = 0.0,
+    val expenses: Double = 0.0,
+    val netProfit: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class TopProductAnalyticsDto(
+    val productId: Int,
+    val productNo: Int = 0,
+    val productName: String,
+    val quantitySold: Double = 0.0,
+    val salesTotal: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class TopPartnerAnalyticsDto(
+    val partnerId: Int,
+    val partnerNo: Int = 0,
+    val partnerName: String,
+    val invoiceCount: Int = 0,
+    val netTotal: Double = 0.0,
+    val outstandingBalance: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class ReportFilterRequest(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val compareFromDate: String? = null,
+    val compareToDate: String? = null,
+    val periodId: Int? = null,
+    val branchId: Int? = null,
+    val warehouseId: Int? = null,
+    val customerId: Int? = null,
+    val supplierId: Int? = null,
+    val accountId: Int? = null,
+    val productId: Int? = null,
+    val paymentMethod: String? = null,
+    val status: String? = null,
+    val taxConfigId: Int? = null,
+    val includeZeroBalances: Boolean = false,
+    val search: String? = null,
+    val sortBy: String? = null,
+    val sortDir: String = "DESC",
+    val page: Int = 1,
+    val pageSize: Int = 50
+)
+
+@JsonClass(generateAdapter = true)
+data class PeriodComparisonMetricDto(
+    val key: String,
+    val label: String,
+    val currentAmount: Double = 0.0,
+    val previousAmount: Double = 0.0,
+    val difference: Double = 0.0,
+    val percentChange: Double? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TrialBalanceRowDto(
+    val accountId: Int,
+    val code: String,
+    val name: String,
+    val type: String,
+    val normalBalance: String,
+    val openingDebit: Double = 0.0,
+    val openingCredit: Double = 0.0,
+    val periodDebit: Double = 0.0,
+    val periodCredit: Double = 0.0,
+    val closingDebit: Double = 0.0,
+    val closingCredit: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class TrialBalanceReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val branchId: Int? = null,
+    val accountId: Int? = null,
+    val rows: List<TrialBalanceRowDto> = emptyList(),
+    val totalOpeningDebit: Double = 0.0,
+    val totalOpeningCredit: Double = 0.0,
+    val totalPeriodDebit: Double = 0.0,
+    val totalPeriodCredit: Double = 0.0,
+    val totalClosingDebit: Double = 0.0,
+    val totalClosingCredit: Double = 0.0,
+    val difference: Double = 0.0,
+    val isBalanced: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class GeneralLedgerRowDto(
+    val lineId: Int,
+    val journalEntryId: Int,
+    val entryNo: Int,
+    val date: String,
+    val description: String,
+    val referenceNo: String? = null,
+    val sourceType: String,
+    val sourceId: Int = 0,
+    val invoiceNo: Int? = null,
+    val branchId: Int? = null,
+    val debit: Double = 0.0,
+    val credit: Double = 0.0,
+    val runningBalance: Double = 0.0,
+    val createdBy: String? = null,
+    val note: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeneralLedgerReportDto(
+    val account: AccountDto,
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val openingBalance: Double = 0.0,
+    val totalDebit: Double = 0.0,
+    val totalCredit: Double = 0.0,
+    val closingBalance: Double = 0.0,
+    val totalRows: Int = 0,
+    val page: Int = 1,
+    val pageSize: Int = 50,
+    val rows: List<GeneralLedgerRowDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class StatementLineItemDto(
+    val code: String = "",
+    val label: String,
+    val amount: Double = 0.0,
+    val comparisonAmount: Double? = null,
+    val difference: Double? = null,
+    val percentChange: Double? = null,
+    val section: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ProfitAndLossReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val compareFromDate: String? = null,
+    val compareToDate: String? = null,
+    val branchId: Int? = null,
+    val grossRevenue: Double = 0.0,
+    val salesReturns: Double = 0.0,
+    val salesDiscounts: Double = 0.0,
+    val netSales: Double = 0.0,
+    val cogs: Double = 0.0,
+    val grossProfit: Double = 0.0,
+    val operatingExpenses: Double = 0.0,
+    val otherIncome: Double = 0.0,
+    val otherExpenses: Double = 0.0,
+    val netProfit: Double = 0.0,
+    val revenueLines: List<StatementLineItemDto> = emptyList(),
+    val cogsLines: List<StatementLineItemDto> = emptyList(),
+    val operatingExpenseLines: List<StatementLineItemDto> = emptyList(),
+    val otherIncomeLines: List<StatementLineItemDto> = emptyList(),
+    val otherExpenseLines: List<StatementLineItemDto> = emptyList(),
+    val comparison: List<PeriodComparisonMetricDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class BalanceSheetReportDto(
+    val asOfDate: String,
+    val branchId: Int? = null,
+    val currentAssets: List<StatementLineItemDto> = emptyList(),
+    val nonCurrentAssets: List<StatementLineItemDto> = emptyList(),
+    val totalCurrentAssets: Double = 0.0,
+    val totalNonCurrentAssets: Double = 0.0,
+    val totalAssets: Double = 0.0,
+    val currentLiabilities: List<StatementLineItemDto> = emptyList(),
+    val nonCurrentLiabilities: List<StatementLineItemDto> = emptyList(),
+    val totalCurrentLiabilities: Double = 0.0,
+    val totalNonCurrentLiabilities: Double = 0.0,
+    val totalLiabilities: Double = 0.0,
+    val equityLines: List<StatementLineItemDto> = emptyList(),
+    val retainedEarnings: Double = 0.0,
+    val unclosedNetProfit: Double = 0.0,
+    val totalEquity: Double = 0.0,
+    val totalLiabilitiesAndEquity: Double = 0.0,
+    val equationDifference: Double = 0.0,
+    val isBalanced: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class CashFlowActivityRowDto(
+    val activityType: String, // OPERATING | INVESTING | FINANCING
+    val label: String,
+    val inflow: Double = 0.0,
+    val outflow: Double = 0.0,
+    val netCash: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class CashFlowReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val branchId: Int? = null,
+    val openingCashBalance: Double = 0.0,
+    val totalInflows: Double = 0.0,
+    val totalOutflows: Double = 0.0,
+    val operatingNet: Double = 0.0,
+    val investingNet: Double = 0.0,
+    val financingNet: Double = 0.0,
+    val netCashChange: Double = 0.0,
+    val closingCashBalance: Double = 0.0,
+    val isReconciled: Boolean = true,
+    val accountingNote: String? = null,
+    val rows: List<CashFlowActivityRowDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class GroupSummaryRowDto(
+    val key: String,
+    val label: String,
+    val count: Int = 0,
+    val quantity: Double = 0.0,
+    val grossAmount: Double = 0.0,
+    val discountAmount: Double = 0.0,
+    val returnsAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val outstandingAmount: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class SalesReportRowDto(
+    val id: Int,
+    val invoiceNo: Int,
+    val date: String,
+    val customerId: Int? = null,
+    val customerName: String = "",
+    val branchId: Int? = null,
+    val branchName: String = "",
+    val paymentType: String = "cash",
+    val status: String = "posted",
+    val grossAmount: Double = 0.0,
+    val discountTotal: Double = 0.0,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val returnsAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val outstandingAmount: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class SalesReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val totalInvoices: Int = 0,
+    val grossSales: Double = 0.0,
+    val totalDiscounts: Double = 0.0,
+    val totalReturns: Double = 0.0,
+    val totalTax: Double = 0.0,
+    val netSales: Double = 0.0,
+    val totalPaid: Double = 0.0,
+    val outstandingReceivables: Double = 0.0,
+    val byDate: List<GroupSummaryRowDto> = emptyList(),
+    val byCustomer: List<GroupSummaryRowDto> = emptyList(),
+    val byProduct: List<GroupSummaryRowDto> = emptyList(),
+    val byBranch: List<GroupSummaryRowDto> = emptyList(),
+    val byPaymentMethod: List<GroupSummaryRowDto> = emptyList(),
+    val totalRows: Int = 0,
+    val page: Int = 1,
+    val pageSize: Int = 50,
+    val rows: List<SalesReportRowDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class PurchaseReportRowDto(
+    val id: Int,
+    val invoiceNo: Int,
+    val date: String,
+    val supplierId: Int,
+    val supplierName: String = "",
+    val branchId: Int? = null,
+    val branchName: String = "",
+    val paymentType: String = "cash",
+    val status: String = "posted",
+    val grossAmount: Double = 0.0,
+    val discountTotal: Double = 0.0,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val returnsAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val paidAmount: Double = 0.0,
+    val outstandingAmount: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class PurchaseReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val totalInvoices: Int = 0,
+    val grossPurchases: Double = 0.0,
+    val totalDiscounts: Double = 0.0,
+    val totalReturns: Double = 0.0,
+    val totalTax: Double = 0.0,
+    val netPurchases: Double = 0.0,
+    val totalPaid: Double = 0.0,
+    val outstandingPayables: Double = 0.0,
+    val byDate: List<GroupSummaryRowDto> = emptyList(),
+    val bySupplier: List<GroupSummaryRowDto> = emptyList(),
+    val byProduct: List<GroupSummaryRowDto> = emptyList(),
+    val byPaymentMethod: List<GroupSummaryRowDto> = emptyList(),
+    val totalRows: Int = 0,
+    val page: Int = 1,
+    val pageSize: Int = 50,
+    val rows: List<PurchaseReportRowDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class PartnerStatementLineDto(
+    val date: String,
+    val sourceType: String,
+    val sourceId: Int = 0,
+    val documentNo: Int? = null,
+    val referenceNo: String? = null,
+    val description: String,
+    val debit: Double = 0.0,
+    val credit: Double = 0.0,
+    val runningBalance: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class PartnerStatementReportDto(
+    val partnerType: String, // customer | supplier
+    val partnerId: Int,
+    val partnerNo: Int = 0,
+    val partnerName: String,
+    val isTaxExempt: Boolean = false,
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val openingBalance: Double = 0.0,
+    val totalInvoices: Double = 0.0,
+    val totalReceiptsOrPayments: Double = 0.0,
+    val totalReturns: Double = 0.0,
+    val totalAdjustments: Double = 0.0,
+    val totalDebit: Double = 0.0,
+    val totalCredit: Double = 0.0,
+    val closingBalance: Double = 0.0,
+    val lines: List<PartnerStatementLineDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ExpenseReportRowDto(
+    val id: Int,
+    val no: Int,
+    val date: String,
+    val expenseAccountId: Int,
+    val expenseAccountName: String = "",
+    val categoryName: String = "",
+    val payeeName: String? = null,
+    val paymentMode: String = "PAID",
+    val branchId: Int? = null,
+    val status: String = "posted",
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val note: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ExpenseReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val compareFromDate: String? = null,
+    val compareToDate: String? = null,
+    val totalCount: Int = 0,
+    val totalAmountBeforeTax: Double = 0.0,
+    val totalTax: Double = 0.0,
+    val totalExpenses: Double = 0.0,
+    val comparisonTotalExpenses: Double? = null,
+    val comparisonDifference: Double? = null,
+    val comparisonPercentChange: Double? = null,
+    val byCategory: List<GroupSummaryRowDto> = emptyList(),
+    val byAccount: List<GroupSummaryRowDto> = emptyList(),
+    val byDate: List<GroupSummaryRowDto> = emptyList(),
+    val byPaymentMode: List<GroupSummaryRowDto> = emptyList(),
+    val totalRows: Int = 0,
+    val page: Int = 1,
+    val pageSize: Int = 50,
+    val rows: List<ExpenseReportRowDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class LowStockItemDto(
+    val productId: Int,
+    val productNo: Int = 0,
+    val productName: String,
+    val warehouseId: Int,
+    val warehouseName: String,
+    val currentQty: Double = 0.0,
+    val minStockLevel: Double = 5.0,
+    val deficitQty: Double = 0.0,
+    val avgCostBase: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class InventoryReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val warehouseId: Int? = null,
+    val totalValuation: Double = 0.0,
+    val totalQuantityBase: Double = 0.0,
+    val inventoryGlBalance: Double = 0.0,
+    val isGlReconciled: Boolean = true,
+    val glVariance: Double = 0.0,
+    val lowStockCount: Int = 0,
+    val expiredBatchesCount: Int = 0,
+    val expiringSoonBatchesCount: Int = 0,
+    val adjustmentsCount: Int = 0,
+    val stockCountsCount: Int = 0,
+    val transfersCount: Int = 0,
+    val stockBalances: List<InventoryValuationRowDto> = emptyList(),
+    val lowStockItems: List<LowStockItemDto> = emptyList(),
+    val expiredBatches: List<ProductBatchDto> = emptyList(),
+    val expiringSoonBatches: List<ProductBatchDto> = emptyList(),
+    val recentMovements: List<StockMovementDto> = emptyList(),
+    val adjustments: List<InventoryAdjustmentDto> = emptyList(),
+    val countSessions: List<StockCountSessionDto> = emptyList(),
+    val transfers: List<WarehouseTransferDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxRateBreakdownDto(
+    val taxCode: String,
+    val taxName: String,
+    val taxType: String,
+    val taxRate: Double = 0.0,
+    val documentCount: Int = 0,
+    val salesTaxableAmount: Double = 0.0,
+    val outputTaxAmount: Double = 0.0,
+    val purchaseTaxableAmount: Double = 0.0,
+    val inputTaxAmount: Double = 0.0,
+    val netTaxAmount: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxPeriodBreakdownDto(
+    val periodLabel: String,
+    val salesTaxable: Double = 0.0,
+    val outputTax: Double = 0.0,
+    val purchaseTaxable: Double = 0.0,
+    val inputTax: Double = 0.0,
+    val netTaxPayable: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxDocumentLineDto(
+    val sourceType: String, // SALES_INVOICE | SALES_RETURN | PURCHASE_INVOICE | PURCHASE_RETURN | EXPENSE
+    val sourceId: Int,
+    val documentNo: Int,
+    val date: String,
+    val partnerOrPayee: String = "",
+    val taxCode: String = "",
+    val taxType: String = "",
+    val taxRate: Double = 0.0,
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0,
+    val netAmount: Double = 0.0,
+    val taxDirection: String = "OUTPUT" // OUTPUT | INPUT | EXEMPT | ZERO
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val branchId: Int? = null,
+    val salesTaxableAmount: Double = 0.0,
+    val salesReturnsTaxableAmount: Double = 0.0,
+    val netSalesTaxableAmount: Double = 0.0,
+    val taxCollectedGross: Double = 0.0,
+    val salesReturnTaxReduction: Double = 0.0,
+    val netOutputTax: Double = 0.0,
+    val purchaseTaxableAmount: Double = 0.0,
+    val purchaseReturnsTaxableAmount: Double = 0.0,
+    val expenseTaxableAmount: Double = 0.0,
+    val netInputTaxableAmount: Double = 0.0,
+    val purchaseInputTaxGross: Double = 0.0,
+    val purchaseReturnTaxReduction: Double = 0.0,
+    val expenseInputTax: Double = 0.0,
+    val netRecoverableInputTax: Double = 0.0,
+    val netTaxPayable: Double = 0.0,
+    val exemptSalesTotal: Double = 0.0,
+    val zeroRatedSalesTotal: Double = 0.0,
+    val exemptPurchasesTotal: Double = 0.0,
+    val zeroRatedPurchasesTotal: Double = 0.0,
+    val manualTaxAdjustments: Double = 0.0,
+    val byRate: List<TaxRateBreakdownDto> = emptyList(),
+    val byPeriod: List<TaxPeriodBreakdownDto> = emptyList(),
+    val totalRows: Int = 0,
+    val page: Int = 1,
+    val pageSize: Int = 50,
+    val documents: List<TaxDocumentLineDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxReconciliationAccountCheckDto(
+    val accountId: Int,
+    val accountCode: String,
+    val accountName: String,
+    val normalBalance: String,
+    val invoiceSnapshotTotal: Double = 0.0,
+    val journalTaxLinesTotal: Double = 0.0,
+    val glLedgerBalance: Double = 0.0,
+    val reportTaxTotal: Double = 0.0,
+    val invoiceVsJournalDiff: Double = 0.0,
+    val journalVsGlDiff: Double = 0.0,
+    val glVsReportDiff: Double = 0.0,
+    val isReconciled: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxReconciliationDiscrepancyDto(
+    val severity: String, // ERROR | WARNING
+    val sourceType: String,
+    val sourceId: Int = 0,
+    val documentNo: Int? = null,
+    val date: String = "",
+    val description: String,
+    val expectedAmount: Double = 0.0,
+    val recordedAmount: Double = 0.0,
+    val difference: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxReconciliationReportDto(
+    val fromDate: String? = null,
+    val toDate: String? = null,
+    val branchId: Int? = null,
+    val outputTaxSnapshotTotal: Double = 0.0,
+    val outputTaxJournalTotal: Double = 0.0,
+    val outputTaxGlBalance: Double = 0.0,
+    val outputTaxReportTotal: Double = 0.0,
+    val inputTaxSnapshotTotal: Double = 0.0,
+    val inputTaxJournalTotal: Double = 0.0,
+    val inputTaxGlBalance: Double = 0.0,
+    val inputTaxReportTotal: Double = 0.0,
+    val netSnapshotPayable: Double = 0.0,
+    val netJournalPayable: Double = 0.0,
+    val netGlPayable: Double = 0.0,
+    val netReportPayable: Double = 0.0,
+    val isFullyReconciled: Boolean = true,
+    val accountChecks: List<TaxReconciliationAccountCheckDto> = emptyList(),
+    val discrepancies: List<TaxReconciliationDiscrepancyDto> = emptyList()
 )

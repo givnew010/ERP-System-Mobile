@@ -64,7 +64,10 @@ object PrintHelper {
         discountTotal: Double,
         taxAmount: Double,
         netAmount: Double,
-        note: String?
+        note: String?,
+        taxName: String? = null,
+        taxRate: Double? = null,
+        isTaxExempt: Boolean = false
     ): String {
         val payAr = when (paymentType) {
             "cash" -> "نقداً"
@@ -85,9 +88,21 @@ object PrintHelper {
         val safePartyLabel = escapeHtml(partyLabel)
         val safePartyName = escapeHtml(partyName)
         val safeNote = note?.takeIf { it.isNotBlank() }?.let { escapeHtml(it) }
+        val resolvedTaxLabel = when {
+            isTaxExempt -> "ضريبة (معفى 0%)"
+            !taxName.isNullOrBlank() && taxRate != null -> {
+                val pct = String.format(Locale.US, "%.2f", taxRate * 100.0).trimEnd('0').trimEnd('.')
+                "${escapeHtml(taxName)} ($pct%)"
+            }
+            taxRate != null -> {
+                val pct = String.format(Locale.US, "%.2f", taxRate * 100.0).trimEnd('0').trimEnd('.')
+                "الضريبة ($pct%)"
+            }
+            else -> "الضريبة"
+        }
 
         val rowsHtml = items.mapIndexed { idx, it ->
-            val lineNet = (it.quantity * it.price) - it.discount
+            val lineNet = (it.taxableAmount + it.taxAmount).takeIf { n -> n > 0.0 } ?: ((it.quantity * it.price) - it.discount)
             """
             <tr>
               <td>${idx + 1}</td>
@@ -147,7 +162,7 @@ object PrintHelper {
           <div class="totals">
             <div><span>الإجمالي قبل الخصم:</span><span>${fmt(totalAmount)}</span></div>
             <div><span>إجمالي الخصم:</span><span>${fmt(discountTotal)}</span></div>
-            <div><span>ضريبة القيمة المضافة (15%):</span><span>${fmt(taxAmount)}</span></div>
+            <div><span>$resolvedTaxLabel:</span><span>${fmt(taxAmount)}</span></div>
             <div class="net"><span>الصافي المستحق:</span><span>${fmt(netAmount)} ر.س</span></div>
           </div>
         </body>
@@ -275,6 +290,15 @@ object PrintHelper {
         val safePayee = escapeHtml(exp.payeeName ?: "-")
         val safeCurr = escapeHtml(exp.currencyCode)
         val safeNote = exp.note?.takeIf { it.isNotBlank() }?.let { escapeHtml(it) }
+        val taxLabel = when {
+            exp.isTaxExempt == true -> "الضريبة (معفى)"
+            !exp.taxName.isNullOrBlank() && exp.taxRate != null -> {
+                val pct = String.format(Locale.US, "%.2f", exp.taxRate * 100.0).trimEnd('0').trimEnd('.')
+                "${escapeHtml(exp.taxName)} ($pct%)"
+            }
+            else -> "الضريبة"
+        }
+        val basePreTax = if (exp.taxableAmount > 0.0) exp.taxableAmount else exp.amount
         return """
         <!DOCTYPE html>
         <html dir="rtl" lang="ar">
@@ -310,8 +334,8 @@ object PrintHelper {
             ${if (safeNote != null) "<div>البيان: $safeNote</div>" else ""}
           </div>
           <div class="totals">
-            <div><span>المبلغ قبل الضريبة:</span><span>${fmt(exp.amount)} $safeCurr</span></div>
-            <div><span>الضريبة:</span><span>${fmt(exp.taxAmount)} $safeCurr</span></div>
+            <div><span>المبلغ قبل الضريبة:</span><span>${fmt(basePreTax)} $safeCurr</span></div>
+            <div><span>$taxLabel:</span><span>${fmt(exp.taxAmount)} $safeCurr</span></div>
             <div class="net"><span>الإجمالي:</span><span>${fmt(exp.netAmount)} $safeCurr</span></div>
             <div><span>المقابل بالأساسية (صرف ${fmt(exp.exchangeRate)}):</span><span>${fmt(exp.baseNetAmount)} ر.س</span></div>
           </div>

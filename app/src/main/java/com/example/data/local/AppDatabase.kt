@@ -51,9 +51,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WarehouseTransferItemEntity::class,
         ProductBatchEntity::class,
         StockCountSessionEntity::class,
-        StockCountItemEntity::class
+        StockCountItemEntity::class,
+        TaxConfigEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -62,7 +63,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_NAME = "almizan_erp.db"
         const val DATABASE_LOGICAL_NAME = "almizan_erp"
-        const val DATABASE_VERSION = 5
+        const val DATABASE_VERSION = 6
 
         val CORE_V1_TABLE_NAMES = listOf(
             "branches",
@@ -115,7 +116,11 @@ abstract class AppDatabase : RoomDatabase() {
             "stock_count_items"
         )
 
-        val ALL_TABLE_NAMES = CORE_V1_TABLE_NAMES + PHASE2_TABLE_NAMES + PHASE3_TABLE_NAMES
+        val PHASE4_TABLE_NAMES = listOf(
+            "tax_configs"
+        )
+
+        val ALL_TABLE_NAMES = CORE_V1_TABLE_NAMES + PHASE2_TABLE_NAMES + PHASE3_TABLE_NAMES + PHASE4_TABLE_NAMES
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -602,6 +607,225 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            private fun addColumnIfMissing(
+                db: SupportSQLiteDatabase,
+                table: String,
+                column: String,
+                definition: String
+            ) {
+                val cols = hashSetOf<String>()
+                db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0) cols.add(cursor.getString(nameIdx))
+                    }
+                }
+                if (column !in cols) {
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+                }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tax_configs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `code` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `rate` REAL NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `calculationMode` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `effectiveFrom` TEXT,
+                        `effectiveTo` TEXT,
+                        `salesAccountId` INTEGER,
+                        `purchaseAccountId` INTEGER,
+                        `description` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_tax_configs_code` ON `tax_configs` (`code`)")
+
+                // Seed default VAT15, ZERO, and EXEMPT preserving existing account mappings 6101/6102
+                var hasAccountsTable = false
+                db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='accounts' LIMIT 1").use { c ->
+                    hasAccountsTable = c.moveToFirst()
+                }
+                val salesAccExpr = if (hasAccountsTable) {
+                    "(SELECT id FROM accounts WHERE systemKey = 'TAX_OUTPUT' OR code = '6101' LIMIT 1)"
+                } else "NULL"
+                val purchAccExpr = if (hasAccountsTable) {
+                    "(SELECT id FROM accounts WHERE systemKey = 'TAX_INPUT' OR code = '6102' LIMIT 1)"
+                } else "NULL"
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `tax_configs`
+                    (`code`, `name`, `rate`, `taxType`, `calculationMode`, `isDefault`, `isActive`, `effectiveFrom`, `effectiveTo`, `salesAccountId`, `purchaseAccountId`, `description`, `createdAt`, `updatedAt`)
+                    VALUES
+                    ('VAT15', 'ضريبة القيمة المضافة', 0.15, 'VAT', 'EXCLUSIVE', 1, 1, NULL, NULL,
+                     $salesAccExpr,
+                     $purchAccExpr,
+                     'الضريبة القياسية الافتراضية 15% (غير شاملة للضريبة)', '2026-01-01 00:00:00', NULL),
+                    ('ZERO', 'خاضع بنسبة صفرية (0%)', 0.0, 'ZERO_RATED', 'EXCLUSIVE', 0, 1, NULL, NULL,
+                     $salesAccExpr,
+                     $purchAccExpr,
+                     'معاملات خاضعة للضريبة بنسبة 0%', '2026-01-01 00:00:00', NULL),
+                    ('EXEMPT', 'معفى من الضريبة', 0.0, 'EXEMPT', 'EXCLUSIVE', 0, 1, NULL, NULL,
+                     $salesAccExpr,
+                     $purchAccExpr,
+                     'معاملات وأصناف معفاة من الضريبة', '2026-01-01 00:00:00', NULL)
+                    """.trimIndent()
+                )
+
+                // Master entity tax settings
+                addColumnIfMissing(db, "products", "taxConfigId", "INTEGER")
+                addColumnIfMissing(db, "products", "isTaxExempt", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "customers", "isTaxExempt", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "customers", "taxExemptionReason", "TEXT")
+                addColumnIfMissing(db, "suppliers", "isTaxExempt", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "suppliers", "taxExemptionReason", "TEXT")
+
+                // Header tax snapshots
+                listOf("invoice_sales", "sales_returns", "invoice_purchases", "purchase_returns").forEach { tbl ->
+                    addColumnIfMissing(db, tbl, "taxConfigId", "INTEGER")
+                    addColumnIfMissing(db, tbl, "taxCode", "TEXT NOT NULL DEFAULT 'VAT15'")
+                    addColumnIfMissing(db, tbl, "taxName", "TEXT NOT NULL DEFAULT 'ضريبة القيمة المضافة'")
+                    addColumnIfMissing(db, tbl, "taxRate", "REAL NOT NULL DEFAULT 0.15")
+                    addColumnIfMissing(db, tbl, "taxType", "TEXT NOT NULL DEFAULT 'VAT'")
+                    addColumnIfMissing(db, tbl, "taxCalculationMode", "TEXT NOT NULL DEFAULT 'EXCLUSIVE'")
+                    addColumnIfMissing(db, tbl, "isTaxInclusive", "INTEGER NOT NULL DEFAULT 0")
+                    addColumnIfMissing(db, tbl, "isTaxExempt", "INTEGER NOT NULL DEFAULT 0")
+                    addColumnIfMissing(db, tbl, "taxableAmount", "REAL NOT NULL DEFAULT 0.0")
+                }
+
+                // Backfill historical taxableAmount safely without altering netAmount or taxAmount
+                db.execSQL(
+                    """
+                    UPDATE invoice_sales SET
+                        taxableAmount = ROUND(MAX(0.0, totalAmount - discountTotal), 2),
+                        taxConfigId = COALESCE(taxConfigId, (SELECT id FROM tax_configs WHERE code = 'VAT15' LIMIT 1)),
+                        taxRate = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 0.0 ELSE taxRate END,
+                        taxCode = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 'EXEMPT' ELSE taxCode END,
+                        taxType = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 'EXEMPT' ELSE taxType END,
+                        isTaxExempt = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 1 ELSE 0 END
+                    WHERE taxableAmount = 0.0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE invoice_purchases SET
+                        taxableAmount = ROUND(MAX(0.0, totalAmount - discountTotal), 2),
+                        taxConfigId = COALESCE(taxConfigId, (SELECT id FROM tax_configs WHERE code = 'VAT15' LIMIT 1)),
+                        taxRate = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 0.0 ELSE taxRate END,
+                        taxCode = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 'EXEMPT' ELSE taxCode END,
+                        taxType = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 'EXEMPT' ELSE taxType END,
+                        isTaxExempt = CASE WHEN taxAmount = 0.0 AND (totalAmount - discountTotal) > 0.0 THEN 1 ELSE 0 END
+                    WHERE taxableAmount = 0.0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE sales_returns SET
+                        taxableAmount = ROUND(MAX(0.0, totalAmount), 2),
+                        taxConfigId = COALESCE(taxConfigId, (SELECT id FROM tax_configs WHERE code = 'VAT15' LIMIT 1)),
+                        taxRate = CASE WHEN taxAmount = 0.0 AND totalAmount > 0.0 THEN 0.0 ELSE taxRate END
+                    WHERE taxableAmount = 0.0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE purchase_returns SET
+                        taxableAmount = ROUND(MAX(0.0, totalAmount), 2),
+                        taxConfigId = COALESCE(taxConfigId, (SELECT id FROM tax_configs WHERE code = 'VAT15' LIMIT 1)),
+                        taxRate = CASE WHEN taxAmount = 0.0 AND totalAmount > 0.0 THEN 0.0 ELSE taxRate END
+                    WHERE taxableAmount = 0.0
+                    """.trimIndent()
+                )
+
+                // Line tax snapshots
+                listOf(
+                    "invoice_sales_items",
+                    "sales_return_items",
+                    "invoice_purchase_items",
+                    "purchase_return_items"
+                ).forEach { tbl ->
+                    addColumnIfMissing(db, tbl, "taxConfigId", "INTEGER")
+                    addColumnIfMissing(db, tbl, "taxCode", "TEXT NOT NULL DEFAULT 'VAT15'")
+                    addColumnIfMissing(db, tbl, "taxRate", "REAL NOT NULL DEFAULT 0.15")
+                    addColumnIfMissing(db, tbl, "taxType", "TEXT NOT NULL DEFAULT 'VAT'")
+                    addColumnIfMissing(db, tbl, "isTaxInclusive", "INTEGER NOT NULL DEFAULT 0")
+                    addColumnIfMissing(db, tbl, "isTaxExempt", "INTEGER NOT NULL DEFAULT 0")
+                    addColumnIfMissing(db, tbl, "taxableAmount", "REAL NOT NULL DEFAULT 0.0")
+                    addColumnIfMissing(db, tbl, "taxAmount", "REAL NOT NULL DEFAULT 0.0")
+                }
+                db.execSQL(
+                    """
+                    UPDATE invoice_sales_items SET
+                        taxableAmount = ROUND(MAX(0.0, (quantity * price) - discount), 2),
+                        taxAmount = ROUND(MAX(0.0, (quantity * price) - discount) * taxRate, 2)
+                    WHERE taxableAmount = 0.0 AND quantity > 0.0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE invoice_purchase_items SET
+                        taxableAmount = ROUND(MAX(0.0, (quantity * price) - discount), 2),
+                        taxAmount = ROUND(MAX(0.0, (quantity * price) - discount) * taxRate, 2)
+                    WHERE taxableAmount = 0.0 AND quantity > 0.0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE sales_return_items SET
+                        taxableAmount = ROUND(MAX(0.0, total), 2),
+                        taxAmount = ROUND(MAX(0.0, total) * taxRate, 2)
+                    WHERE taxableAmount = 0.0 AND quantity > 0.0
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE purchase_return_items SET
+                        taxableAmount = ROUND(MAX(0.0, total), 2),
+                        taxAmount = ROUND(MAX(0.0, total) * taxRate, 2)
+                    WHERE taxableAmount = 0.0 AND quantity > 0.0
+                    """.trimIndent()
+                )
+
+                // Expense tax snapshot columns
+                addColumnIfMissing(db, "expenses", "taxConfigId", "INTEGER")
+                addColumnIfMissing(db, "expenses", "taxCode", "TEXT NOT NULL DEFAULT 'ZERO'")
+                addColumnIfMissing(db, "expenses", "taxName", "TEXT NOT NULL DEFAULT 'بدون ضريبة'")
+                addColumnIfMissing(db, "expenses", "taxRate", "REAL NOT NULL DEFAULT 0.0")
+                addColumnIfMissing(db, "expenses", "taxType", "TEXT NOT NULL DEFAULT 'ZERO_RATED'")
+                addColumnIfMissing(db, "expenses", "taxCalculationMode", "TEXT NOT NULL DEFAULT 'EXCLUSIVE'")
+                addColumnIfMissing(db, "expenses", "isTaxInclusive", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "expenses", "isTaxExempt", "INTEGER NOT NULL DEFAULT 0")
+                addColumnIfMissing(db, "expenses", "taxableAmount", "REAL NOT NULL DEFAULT 0.0")
+                db.execSQL(
+                    """
+                    UPDATE expenses SET
+                        taxableAmount = ROUND(amount, 2),
+                        taxRate = CASE WHEN amount > 0.0 AND taxAmount > 0.0 THEN ROUND(taxAmount / amount, 4) ELSE 0.0 END,
+                        taxCode = CASE WHEN taxAmount > 0.0 THEN 'VAT15' ELSE 'ZERO' END,
+                        taxType = CASE WHEN taxAmount > 0.0 THEN 'VAT' ELSE 'ZERO_RATED' END,
+                        taxName = CASE WHEN taxAmount > 0.0 THEN 'ضريبة القيمة المضافة' ELSE 'بدون ضريبة' END
+                    WHERE taxableAmount = 0.0 AND amount > 0.0
+                    """.trimIndent()
+                )
+
+                // Query performance indexes for Phase 4 reporting
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_je_status_date_branch` ON `journal_entries` (`status`, `date`, `branchId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_jl_entry_account` ON `journal_lines` (`journalEntryId`, `accountId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_sales_status_date_branch` ON `invoice_sales` (`status`, `date`, `branchId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_purch_status_date_branch` ON `invoice_purchases` (`status`, `date`, `branchId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_exp_status_date_branch` ON `expenses` (`status`, `date`, `branchId`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -620,7 +844,7 @@ abstract class AppDatabase : RoomDatabase() {
                         context.applicationContext,
                         AppDatabase::class.java,
                         DATABASE_NAME
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                         .build()
                         .also { INSTANCE = it }
                 }

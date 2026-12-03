@@ -2171,7 +2171,13 @@ export async function postSalesReturn(
     const creditAccountId = sr.paymentType === 'cash' ? cashId : sr.paymentType === 'transfer' ? bankId : arId;
     const baseNet = toBaseAmount(sr.netAmount, fxRate);
     const baseTax = toBaseAmount(sr.taxAmount, fxRate);
-    const baseSub = roundMoney(Math.max(0, baseNet - baseTax));
+    const taxableForeign =
+      Number(sr.taxableAmount ?? 0) > 0 || sr.isTaxInclusive
+        ? Math.max(0, roundMoney(Number(sr.taxableAmount ?? 0)))
+        : Math.max(0, roundMoney(Number(sr.total)));
+    let baseSub = toBaseAmount(taxableForeign, fxRate);
+    const diff = roundMoney(baseNet - (baseSub + baseTax));
+    if (diff !== 0) baseSub = roundMoney(baseSub + diff);
 
     if (sr.paymentType === 'credit') {
       await tx.customer.update({
@@ -2202,15 +2208,47 @@ export async function postSalesReturn(
       },
     ];
     if (baseTax > 0) {
-      lines.push({
-        accountId: taxOutputId,
-        debit: baseTax,
-        credit: 0,
-        currencyId: currency.id,
-        exchangeRate: fxRate,
-        invoiceNo: sr.invoiceNo,
-        note: 'عكس ضريبة مبيعات',
-      });
+      const groupedTax = new Map<number, number>();
+      const resolveOutAcc = async (tcId: number | null | undefined) => {
+        if (tcId) {
+          const tc = await tx.taxConfig.findUnique({ where: { id: tcId } });
+          if (tc?.salesAccountId) {
+            const acc = await tx.account.findUnique({ where: { id: tc.salesAccountId } });
+            if (acc && acc.isActive && acc.isLeaf) return acc.id;
+          }
+        }
+        return taxOutputId;
+      };
+      if (sr.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+        for (const it of sr.items) {
+          const tAmt = Number(it.taxAmount ?? 0);
+          if (tAmt <= 0) continue;
+          const accId = await resolveOutAcc(it.taxConfigId ?? sr.taxConfigId);
+          groupedTax.set(accId, roundMoney((groupedTax.get(accId) ?? 0) + toBaseAmount(tAmt, fxRate)));
+        }
+      }
+      if (groupedTax.size === 0) {
+        groupedTax.set(await resolveOutAcc(sr.taxConfigId), baseTax);
+      } else {
+        const sumG = roundMoney([...groupedTax.values()].reduce((s, v) => s + v, 0));
+        const tDiff = roundMoney(baseTax - sumG);
+        if (tDiff !== 0) {
+          const k = groupedTax.keys().next().value as number;
+          groupedTax.set(k, roundMoney((groupedTax.get(k) ?? 0) + tDiff));
+        }
+      }
+      for (const [accId, amt] of groupedTax.entries()) {
+        if (amt <= 0) continue;
+        lines.push({
+          accountId: accId,
+          debit: amt,
+          credit: 0,
+          currencyId: currency.id,
+          exchangeRate: fxRate,
+          invoiceNo: sr.invoiceNo,
+          note: `عكس ضريبة مبيعات (${sr.taxName || ''})`.trim(),
+        });
+      }
     }
     if (totalCostNum > 0) {
       lines.push(
@@ -2372,7 +2410,13 @@ export async function postPurchaseReturn(
     const debitAccountId = pr.paymentType === 'cash' ? cashId : pr.paymentType === 'transfer' ? bankId : apId;
     const baseNet = toBaseAmount(pr.netAmount, fxRate);
     const baseTax = toBaseAmount(pr.taxAmount, fxRate);
-    const baseSub = roundMoney(Math.max(0, baseNet - baseTax));
+    const taxableForeign =
+      Number(pr.taxableAmount ?? 0) > 0 || pr.isTaxInclusive
+        ? Math.max(0, roundMoney(Number(pr.taxableAmount ?? 0)))
+        : Math.max(0, roundMoney(Number(pr.total)));
+    let baseSub = toBaseAmount(taxableForeign, fxRate);
+    const diff = roundMoney(baseNet - (baseSub + baseTax));
+    if (diff !== 0) baseSub = roundMoney(baseSub + diff);
 
     if (pr.paymentType === 'credit') {
       await tx.supplier.update({
@@ -2421,15 +2465,47 @@ export async function postPurchaseReturn(
       });
     }
     if (baseTax > 0) {
-      lines.push({
-        accountId: taxInputId,
-        debit: 0,
-        credit: baseTax,
-        currencyId: currency.id,
-        exchangeRate: fxRate,
-        invoiceNo: pr.invoiceNo,
-        note: 'عكس ضريبة مدخلات',
-      });
+      const groupedTax = new Map<number, number>();
+      const resolveInAcc = async (tcId: number | null | undefined) => {
+        if (tcId) {
+          const tc = await tx.taxConfig.findUnique({ where: { id: tcId } });
+          if (tc?.purchaseAccountId) {
+            const acc = await tx.account.findUnique({ where: { id: tc.purchaseAccountId } });
+            if (acc && acc.isActive && acc.isLeaf) return acc.id;
+          }
+        }
+        return taxInputId;
+      };
+      if (pr.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+        for (const it of pr.items) {
+          const tAmt = Number(it.taxAmount ?? 0);
+          if (tAmt <= 0) continue;
+          const accId = await resolveInAcc(it.taxConfigId ?? pr.taxConfigId);
+          groupedTax.set(accId, roundMoney((groupedTax.get(accId) ?? 0) + toBaseAmount(tAmt, fxRate)));
+        }
+      }
+      if (groupedTax.size === 0) {
+        groupedTax.set(await resolveInAcc(pr.taxConfigId), baseTax);
+      } else {
+        const sumG = roundMoney([...groupedTax.values()].reduce((s, v) => s + v, 0));
+        const tDiff = roundMoney(baseTax - sumG);
+        if (tDiff !== 0) {
+          const k = groupedTax.keys().next().value as number;
+          groupedTax.set(k, roundMoney((groupedTax.get(k) ?? 0) + tDiff));
+        }
+      }
+      for (const [accId, amt] of groupedTax.entries()) {
+        if (amt <= 0) continue;
+        lines.push({
+          accountId: accId,
+          debit: 0,
+          credit: amt,
+          currencyId: currency.id,
+          exchangeRate: fxRate,
+          invoiceNo: pr.invoiceNo,
+          note: `عكس ضريبة مدخلات (${pr.taxName || ''})`.trim(),
+        });
+      }
     }
 
     await createBalancedJournalEntry(

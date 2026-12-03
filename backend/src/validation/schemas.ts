@@ -109,6 +109,8 @@ export const customerSchema = z.object({
   isActive: z.boolean().optional().default(true),
   openingBalance: z.number().finite().min(-100_000_000).max(100_000_000).optional().default(0),
   balanceType: z.enum(['debit', 'credit']).optional().default('debit'),
+  isTaxExempt: z.boolean().optional().default(false),
+  taxExemptionReason: optText(255),
 });
 
 export const importCustomersSchema = z.object({
@@ -125,6 +127,8 @@ export const supplierSchema = z.object({
   isActive: z.boolean().optional().default(true),
   openingBalance: z.number().finite().min(-100_000_000).max(100_000_000).optional().default(0),
   balanceType: z.enum(['debit', 'credit']).optional().default('credit'),
+  isTaxExempt: z.boolean().optional().default(false),
+  taxExemptionReason: optText(255),
 });
 
 export const productUnitInputSchema = z.object({
@@ -150,6 +154,8 @@ export const productSchema = z.object({
   minStockLevel: z.number().nonnegative().max(100_000_000).optional().default(5),
   initialQuantity: z.number().nonnegative().max(100_000_000).optional().default(0),
   currentQuantity: z.number().nonnegative().max(100_000_000).optional(),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  isTaxExempt: z.boolean().optional().default(false),
   units: z.array(productUnitInputSchema).max(20).optional().default([]),
 });
 
@@ -161,6 +167,10 @@ export const salesInvoiceItemSchema = z.object({
   quantity: z.number().positive().max(1_000_000),
   price: z.number().nonnegative().max(100_000_000),
   discount: z.number().nonnegative().max(100_000_000).optional().default(0),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   batchId: z.number().int().positive().optional().nullable(),
   batchNo: optText(80),
   expiryDate: z.string().trim().max(40).optional().nullable(),
@@ -173,6 +183,11 @@ export const salesInvoiceSchema = z.object({
   warehouseId: z.number().int().positive().default(1),
   currencyId: z.number().int().positive().default(1),
   exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxCode: optText(30),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   note: optText(500),
   items: z.array(salesInvoiceItemSchema).min(1).max(200),
 });
@@ -186,6 +201,10 @@ export const purchaseInvoiceItemSchema = z.object({
   quantity: z.number().positive().max(1_000_000),
   price: z.number().nonnegative().max(100_000_000),
   discount: z.number().nonnegative().max(100_000_000).optional().default(0),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   batchNo: optText(80),
   manufacturingDate: z.string().trim().max(40).optional().nullable(),
   expiryDate: z.string().trim().max(40).optional().nullable(),
@@ -198,6 +217,11 @@ export const purchaseInvoiceSchema = z.object({
   warehouseId: z.number().int().positive().default(1),
   currencyId: z.number().int().positive().default(1),
   exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxCode: optText(30),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   note: optText(500),
   items: z.array(purchaseInvoiceItemSchema).min(1).max(200),
 });
@@ -293,7 +317,11 @@ export const expenseSchema = z.object({
   currencyId: z.number().int().positive().default(1),
   exchangeRate: z.number().positive().max(1_000_000).default(1),
   amount: z.number().positive().max(1_000_000_000),
-  taxAmount: z.number().nonnegative().max(1_000_000_000).default(0),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().default(false),
+  isTaxExempt: z.boolean().optional().default(false),
+  taxAmount: z.number().nonnegative().max(1_000_000_000).optional().default(0),
   referenceNo: optText(80),
   note: optText(500),
   branchId: z.number().int().positive().optional().nullable(),
@@ -429,6 +457,10 @@ export const salesReturnItemSchema = z.object({
   factor: z.number().positive().max(100_000).optional().default(1),
   quantity: z.number().positive().max(1_000_000),
   price: z.number().nonnegative().max(100_000_000),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   batchId: z.number().int().positive().optional().nullable(),
   batchNo: optText(80),
   expiryDate: z.string().trim().max(40).optional().nullable(),
@@ -442,6 +474,11 @@ export const salesReturnSchema = z.object({
   paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
   currencyId: z.number().int().positive().default(1),
   exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxCode: optText(30),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   note: optText(500),
   items: z.array(salesReturnItemSchema).min(1).max(200),
 });
@@ -452,6 +489,10 @@ export const purchaseReturnItemSchema = z.object({
   factor: z.number().positive().max(100_000).optional().default(1),
   quantity: z.number().positive().max(1_000_000),
   price: z.number().nonnegative().max(100_000_000),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   batchId: z.number().int().positive().optional().nullable(),
   batchNo: optText(80),
   expiryDate: z.string().trim().max(40).optional().nullable(),
@@ -465,6 +506,28 @@ export const purchaseReturnSchema = z.object({
   paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
   currencyId: z.number().int().positive().default(1),
   exchangeRate: z.number().positive().max(1_000_000).optional().nullable(),
+  taxConfigId: z.number().int().positive().optional().nullable(),
+  taxCode: optText(30),
+  taxRate: z.number().min(0).max(1).optional().nullable(),
+  isTaxInclusive: z.boolean().optional().nullable(),
+  isTaxExempt: z.boolean().optional().nullable(),
   note: optText(500),
   items: z.array(purchaseReturnItemSchema).min(1).max(200),
+});
+
+// ==================== Phase 4 Tax & Reporting Schemas ====================
+
+export const taxConfigSaveSchema = z.object({
+  code: z.string().trim().regex(/^[A-Za-z0-9_-]{2,24}$/),
+  name: z.string().trim().min(1).max(150),
+  rate: z.number().finite().min(0).max(1),
+  taxType: z.enum(['VAT', 'SALES', 'WITHHOLDING', 'ZERO_RATED', 'EXEMPT']).default('VAT'),
+  calculationMode: z.enum(['EXCLUSIVE', 'INCLUSIVE']).default('EXCLUSIVE'),
+  isDefault: z.boolean().optional().default(false),
+  isActive: z.boolean().optional().default(true),
+  effectiveFrom: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  effectiveTo: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  salesAccountId: z.number().int().positive().optional().nullable(),
+  purchaseAccountId: z.number().int().positive().optional().nullable(),
+  description: optText(500),
 });

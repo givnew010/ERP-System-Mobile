@@ -56,6 +56,8 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var balanceType by remember { mutableStateOf("debit") }
     var isActive by remember { mutableStateOf(true) }
     var currentBalance by remember { mutableDoubleStateOf(0.0) }
+    var isTaxExempt by remember { mutableStateOf(false) }
+    var taxExemptionReason by remember { mutableStateOf("") }
 
     fun populateForm(c: CustomerDto?) {
         editingId = c?.id ?: 0
@@ -69,6 +71,8 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         balanceType = c?.balanceType ?: "debit"
         isActive = c?.isActive ?: true
         currentBalance = c?.currentBalance ?: 0.0
+        isTaxExempt = c?.isTaxExempt ?: false
+        taxExemptionReason = c?.taxExemptionReason ?: ""
     }
 
     LaunchedEffect(filtered.size, selectedIdx) {
@@ -136,7 +140,9 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             isActive = isActive,
                             openingBalance = openingBalance.toDoubleOrNull() ?: 0.0,
                             balanceType = balanceType,
-                            currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance
+                            currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance,
+                            isTaxExempt = isTaxExempt,
+                            taxExemptionReason = if (isTaxExempt) taxExemptionReason.trim().ifBlank { null } else null
                         )
                     )
                     mode = ScreenMode.VIEW
@@ -195,6 +201,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         "الرصيد الافتتاحي" to "${fmtMoney(selectedCustomer.openingBalance)} ر.س",
                         "نوع الرصيد" to if (selectedCustomer.balanceType == "debit") "مدين (عليه)" else "دائن (له)",
                         "الرصيد الحالي" to "${fmtMoney(selectedCustomer.currentBalance)} ر.س",
+                        "الإعفاء الضريبي" to if (selectedCustomer.isTaxExempt) "معفى من الضريبة (${selectedCustomer.taxExemptionReason ?: "بدون سبب مسجل"})" else "خاضع للضريبة",
                         "الحالة" to if (selectedCustomer.isActive) "نشط" else "موقوف"
                     )
                 )
@@ -235,6 +242,17 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 Switch(checked = isActive, onCheckedChange = { isActive = it })
                 Text(if (isActive) "الحالة: نشط" else "الحالة: موقوف", style = MaterialTheme.typography.bodyMedium)
             }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = isTaxExempt, onCheckedChange = { isTaxExempt = it })
+                Text("العميل معفى من الضريبة (0%)", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (isTaxExempt) {
+                CompactTextField(
+                    value = taxExemptionReason,
+                    onValueChange = { taxExemptionReason = it },
+                    label = "سبب / مرجع الإعفاء الضريبي"
+                )
+            }
         }
     }
 }
@@ -270,6 +288,8 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var balanceType by remember { mutableStateOf("credit") }
     var isActive by remember { mutableStateOf(true) }
     var currentBalance by remember { mutableDoubleStateOf(0.0) }
+    var isTaxExempt by remember { mutableStateOf(false) }
+    var taxExemptionReason by remember { mutableStateOf("") }
 
     fun populateForm(s: SupplierDto?) {
         editingId = s?.id ?: 0
@@ -281,6 +301,8 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         balanceType = s?.balanceType ?: "credit"
         isActive = s?.isActive ?: true
         currentBalance = s?.currentBalance ?: 0.0
+        isTaxExempt = s?.isTaxExempt ?: false
+        taxExemptionReason = s?.taxExemptionReason ?: ""
     }
 
     LaunchedEffect(filtered.size, selectedIdx) {
@@ -339,7 +361,9 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             isActive = isActive,
                             openingBalance = openingBalance.toDoubleOrNull() ?: 0.0,
                             balanceType = balanceType,
-                            currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance
+                            currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance,
+                            isTaxExempt = isTaxExempt,
+                            taxExemptionReason = if (isTaxExempt) taxExemptionReason.trim().ifBlank { null } else null
                         )
                     )
                     mode = ScreenMode.VIEW
@@ -393,6 +417,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         "الرصيد الافتتاحي" to "${fmtMoney(selectedSupplier.openingBalance)} ر.س",
                         "نوع الرصيد" to if (selectedSupplier.balanceType == "credit") "دائن (له)" else "مدين (عليه)",
                         "الرصيد الحالي" to "${fmtMoney(selectedSupplier.currentBalance)} ر.س",
+                        "الإعفاء الضريبي" to if (selectedSupplier.isTaxExempt) "معفى من الضريبة (${selectedSupplier.taxExemptionReason ?: "بدون سبب مسجل"})" else "خاضع للضريبة",
                         "الحالة" to if (selectedSupplier.isActive) "نشط" else "موقوف"
                     )
                 )
@@ -428,6 +453,17 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Switch(checked = isActive, onCheckedChange = { isActive = it })
                 Text(if (isActive) "الحالة: نشط" else "الحالة: موقوف", style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = isTaxExempt, onCheckedChange = { isTaxExempt = it })
+                Text("المورد معفى من الضريبة (0%)", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (isTaxExempt) {
+                CompactTextField(
+                    value = taxExemptionReason,
+                    onValueChange = { taxExemptionReason = it },
+                    label = "سبب / مرجع الإعفاء الضريبي"
+                )
             }
         }
     }

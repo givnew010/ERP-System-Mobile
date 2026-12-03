@@ -73,6 +73,8 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var isStopped by remember { mutableStateOf(false) }
     var expiryDate by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var productTaxConfigId by remember { mutableStateOf<Int?>(null) }
+    var productIsTaxExempt by remember { mutableStateOf(false) }
     var productUnits by remember { mutableStateOf<List<ProductUnitDto>>(emptyList()) }
     var showProductBarcodeScanner by remember { mutableStateOf(false) }
 
@@ -180,6 +182,8 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         isStopped = p?.isStopped ?: false
         expiryDate = p?.expiryDate ?: ""
         notes = p?.notes ?: ""
+        productTaxConfigId = p?.taxConfigId
+        productIsTaxExempt = p?.isTaxExempt ?: false
         productUnits = if (p != null && p.units.isNotEmpty()) p.units else listOf(
             ProductUnitDto(unitId = state.units.firstOrNull()?.id ?: 1, unitName = state.units.firstOrNull()?.name ?: "حبة", isBaseUnit = true, factor = 1.0, salePrice = 100.0, purchasePrice = 70.0, costPrice = 70.0)
         )
@@ -245,7 +249,9 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             isStopped = isStopped,
                             expiryDate = expiryDate.ifBlank { null },
                             notes = notes.ifBlank { null },
-                            units = productUnits
+                            units = productUnits,
+                            taxConfigId = productTaxConfigId,
+                            isTaxExempt = productIsTaxExempt
                         )
                     )
                     mode = ScreenMode.VIEW
@@ -310,6 +316,11 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             null -> "تتبع السياسة العامة"
                         },
                         "تاريخ الانتهاء" to (selectedProduct.expiryDate ?: selectedProduct.earliestExpiryDate ?: "-"),
+                        "النظام الضريبي للصنف" to when {
+                            selectedProduct.isTaxExempt -> "معفى من الضريبة (0%)"
+                            selectedProduct.taxConfigId != null -> state.taxConfigs.firstOrNull { it.id == selectedProduct.taxConfigId }?.let { "${it.name} (${(it.rate * 100).toInt()}%)" } ?: "فئة مخصصة #${selectedProduct.taxConfigId}"
+                            else -> "يتبع ضريبة الفاتورة الافتراضية"
+                        },
                         "الحالة" to if (!selectedProduct.isStopped) "نشط" else "موقوف",
                         "ملاحظات" to (selectedProduct.notes ?: "-")
                     )
@@ -450,6 +461,25 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     Switch(checked = !isStopped, onCheckedChange = { isStopped = !it })
                     Spacer(Modifier.width(6.dp))
                     Text(if (!isStopped) "نشط" else "موقوف", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val activeTaxes = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
+                AppDropdown(
+                    label = "ضريبة الصنف (اختياري)",
+                    selectedText = activeTaxes.firstOrNull { it.id == productTaxConfigId }?.let { "${it.code} - ${it.name}" } ?: "تتبع ضريبة الفاتورة",
+                    options = listOf<Int?>(null) + activeTaxes.map { it.id },
+                    optionLabel = { tid ->
+                        if (tid == null) "تتبع ضريبة الفاتورة"
+                        else activeTaxes.firstOrNull { it.id == tid }?.let { "${it.code} - ${it.name} (${(it.rate * 100).toInt()}%)" } ?: ""
+                    },
+                    onSelect = { productTaxConfigId = it },
+                    modifier = Modifier.weight(1.3f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(0.9f).padding(top = 14.dp)) {
+                    Switch(checked = productIsTaxExempt, onCheckedChange = { productIsTaxExempt = it })
+                    Spacer(Modifier.width(6.dp))
+                    Text("صنف معفى", style = MaterialTheme.typography.bodySmall)
                 }
             }
             CompactTextField(value = notes, onValueChange = { notes = it }, label = "ملاحظات", minLines = 2)

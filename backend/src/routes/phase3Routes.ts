@@ -2,9 +2,8 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Prisma } from '@prisma/client';
 import {
   DomainError,
-  computeTaxAndNet,
-  dec,
   findFinancialPeriodForDate,
+  formatDateIso,
   nextSequence,
   prisma,
   resolveCurrencyAndRate,
@@ -12,6 +11,11 @@ import {
   toBaseAmount,
   toUtcDateOnly,
 } from '../services/accountingService';
+import {
+  computeInvoiceLinesTax,
+  computeProportionalReturnLine,
+  resolveHeaderTaxProfile,
+} from '../services/taxPhase4Service';
 import {
   canAccessAllBranches,
   enforceBranchAccess,
@@ -246,6 +250,8 @@ phase3Routes.put(
         trackExpiry: body.trackExpiry,
         allowNegativeStock: body.allowNegativeStock ?? null,
         minStockLevel: body.minStockLevel,
+        taxConfigId: body.taxConfigId ?? null,
+        isTaxExempt: body.isTaxExempt,
       },
     });
 
@@ -636,15 +642,144 @@ phase3Routes.post(
     const whBranchId = await resolveWarehouseBranchId(body.warehouseId);
     if (!(await enforceBranchAccess(req, res, whBranchId))) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
+    const dateStr = formatDateIso(invDate);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(body.currencyId, body.exchangeRate ?? null);
     const period = await findFinancialPeriodForDate(invDate);
     const invoiceNo = await nextSequence('sales_return');
-    const total = roundMoney(
-      body.items.reduce((s, i) => s.add(dec(i.quantity).mul(dec(i.price))), new Prisma.Decimal(0)).toNumber(),
-      currency.decimal
-    );
-    const { taxAmount, netAmount } = computeTaxAndNet(total, 0.15, currency.decimal);
-    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+    const cust = await prisma.customer.findUnique({ where: { id: body.customerId } });
+    const partnerIsTaxExempt = Boolean(cust?.isTaxExempt);
+    const refSale = await prisma.invoiceSales.findUnique({
+      where: { id: body.saleId },
+      include: { items: { include: { productStock: true } } },
+    });
+
+    const hasExplicitTax =
+      Boolean(body.taxConfigId) || Boolean(body.taxCode) || body.taxRate !== undefined ||
+      body.isTaxInclusive !== undefined || body.isTaxExempt !== undefined;
+
+    const headerProfile =
+      hasExplicitTax || !refSale || partnerIsTaxExempt
+        ? await resolveHeaderTaxProfile({
+            documentDate: dateStr,
+            taxConfigId: body.taxConfigId ?? refSale?.taxConfigId ?? null,
+            taxCode: body.taxCode ?? refSale?.taxCode ?? null,
+            taxRate: body.taxRate ?? (refSale ? Number(refSale.taxRate) : null),
+            isTaxInclusive: body.isTaxInclusive ?? refSale?.isTaxInclusive ?? null,
+            isTaxExempt: body.isTaxExempt ?? refSale?.isTaxExempt ?? null,
+            partnerIsTaxExempt,
+          })
+        : {
+            taxConfigId: refSale.taxConfigId ?? null,
+            code: refSale.taxCode,
+            name: refSale.taxName,
+            rate: Number(refSale.taxRate),
+            taxType: refSale.taxType,
+            calculationMode: refSale.taxCalculationMode,
+            isInclusive: refSale.isTaxInclusive,
+            isExempt: refSale.isTaxExempt,
+            salesAccountId: null,
+            purchaseAccountId: null,
+          };
+
+    let sumTaxable = 0;
+    let sumTax = 0;
+    let sumNet = 0;
+    const itemsCreate: any[] = [];
+    for (const i of body.items) {
+      const prod = await prisma.product.findUnique({ where: { id: i.productId } });
+      const origItem = refSale?.items.find((o) => o.productStock.productId === i.productId);
+      const useProp =
+        !partnerIsTaxExempt && !headerProfile.isExempt && !prod?.isTaxExempt &&
+        i.isTaxExempt !== true && !i.taxConfigId && i.taxRate === undefined &&
+        i.isTaxInclusive === undefined && Boolean(origItem);
+
+      let lineTaxable = 0;
+      let lineTax = 0;
+      let lineNet = 0;
+      let effRate = headerProfile.rate;
+      let taxType = headerProfile.taxType;
+      let taxCode = headerProfile.code;
+      let taxConfigId = headerProfile.taxConfigId;
+      let isIncl = headerProfile.isInclusive;
+      let isEx = headerProfile.isExempt;
+
+      if (useProp && origItem) {
+        const origTaxable =
+          Number(origItem.taxableAmount ?? 0) > 0 || origItem.isTaxInclusive
+            ? Number(origItem.taxableAmount ?? 0)
+            : roundMoney(origItem.quantity * origItem.price - origItem.discount, currency.decimal);
+        const res = computeProportionalReturnLine({
+          returnQuantity: i.quantity,
+          returnUnitPrice: i.price,
+          originalQuantity: origItem.quantity,
+          originalTaxableAmount: origTaxable,
+          originalTaxAmount: Number(origItem.taxAmount ?? 0),
+          originalTaxRate: Number(origItem.taxRate ?? 0.15),
+          isInclusive: origItem.isTaxInclusive,
+          isExempt: origItem.isTaxExempt,
+          taxType: origItem.taxType,
+          decimals: currency.decimal,
+        });
+        lineTaxable = res.taxableAmount;
+        lineTax = res.taxAmount;
+        lineNet = res.netAmount;
+        effRate = res.effectiveRate;
+        taxType = res.taxType;
+        taxCode = origItem.taxCode;
+        taxConfigId = origItem.taxConfigId;
+        isIncl = res.isInclusive;
+        isEx = res.isExempt;
+      } else {
+        const { aggregate, lineProfiles } = await computeInvoiceLinesTax({
+          documentDate: dateStr,
+          headerProfile,
+          partnerIsTaxExempt,
+          decimals: currency.decimal,
+          items: [{
+            productId: i.productId,
+            quantity: i.quantity,
+            price: i.price,
+            taxConfigId: i.taxConfigId ?? null,
+            taxRate: i.taxRate ?? null,
+            isTaxInclusive: i.isTaxInclusive ?? null,
+            isTaxExempt: i.isTaxExempt ?? null,
+          }],
+        });
+        const lr = aggregate.lines[0];
+        const lp = lineProfiles[0];
+        lineTaxable = lr.taxableAmount;
+        lineTax = lr.taxAmount;
+        lineNet = lr.netAmount;
+        effRate = lr.effectiveRate;
+        taxType = lr.taxType;
+        taxCode = lp.code;
+        taxConfigId = lp.taxConfigId;
+        isIncl = lr.isInclusive;
+        isEx = lr.isExempt;
+      }
+
+      sumTaxable = roundMoney(sumTaxable + lineTaxable, currency.decimal);
+      sumTax = roundMoney(sumTax + lineTax, currency.decimal);
+      sumNet = roundMoney(sumNet + lineNet, currency.decimal);
+      itemsCreate.push({
+        productId: i.productId,
+        quantity: i.quantity,
+        price: i.price,
+        total: lineTaxable,
+        taxConfigId,
+        taxCode,
+        taxRate: effRate,
+        taxType,
+        isTaxInclusive: isIncl,
+        isTaxExempt: isEx,
+        taxableAmount: lineTaxable,
+        taxAmount: lineTax,
+        batchId: i.batchId ?? null,
+        batchNo: i.batchNo ?? null,
+        expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
+      });
+    }
+    const baseNetAmount = toBaseAmount(sumNet, fxRate);
 
     const created = await prisma.salesReturn.create({
       data: {
@@ -658,24 +793,23 @@ phase3Routes.post(
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
         status: 'draft',
-        total,
-        taxAmount,
-        netAmount,
+        total: sumTaxable,
+        taxConfigId: headerProfile.taxConfigId,
+        taxCode: headerProfile.code,
+        taxName: headerProfile.name,
+        taxRate: headerProfile.rate,
+        taxType: headerProfile.taxType,
+        taxCalculationMode: headerProfile.calculationMode,
+        isTaxInclusive: headerProfile.isInclusive,
+        isTaxExempt: headerProfile.isExempt,
+        taxableAmount: sumTaxable,
+        taxAmount: sumTax,
+        netAmount: sumNet,
         baseNetAmount,
         currencyId: currency.id,
         exchangeRate: fxRate,
         note: body.note ?? null,
-        items: {
-          create: body.items.map((i) => ({
-            productId: i.productId,
-            quantity: i.quantity,
-            price: i.price,
-            total: roundMoney(dec(i.quantity).mul(dec(i.price)).toNumber(), currency.decimal),
-            batchId: i.batchId ?? null,
-            batchNo: i.batchNo ?? null,
-            expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
-          })),
-        },
+        items: { create: itemsCreate },
       },
       include: { items: true, customer: true, currency: true },
     });
@@ -735,15 +869,144 @@ phase3Routes.post(
     const whBranchId = await resolveWarehouseBranchId(body.warehouseId);
     if (!(await enforceBranchAccess(req, res, whBranchId))) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
+    const dateStr = formatDateIso(invDate);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(body.currencyId, body.exchangeRate ?? null);
     const period = await findFinancialPeriodForDate(invDate);
     const invoiceNo = await nextSequence('purchase_return');
-    const total = roundMoney(
-      body.items.reduce((s, i) => s.add(dec(i.quantity).mul(dec(i.price))), new Prisma.Decimal(0)).toNumber(),
-      currency.decimal
-    );
-    const { taxAmount, netAmount } = computeTaxAndNet(total, 0.15, currency.decimal);
-    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+    const sup = await prisma.supplier.findUnique({ where: { id: body.supplierId } });
+    const partnerIsTaxExempt = Boolean(sup?.isTaxExempt);
+    const refPurchase = await prisma.invoicePurchase.findUnique({
+      where: { id: body.purchaseId },
+      include: { items: true },
+    });
+
+    const hasExplicitTax =
+      Boolean(body.taxConfigId) || Boolean(body.taxCode) || body.taxRate !== undefined ||
+      body.isTaxInclusive !== undefined || body.isTaxExempt !== undefined;
+
+    const headerProfile =
+      hasExplicitTax || !refPurchase || partnerIsTaxExempt
+        ? await resolveHeaderTaxProfile({
+            documentDate: dateStr,
+            taxConfigId: body.taxConfigId ?? refPurchase?.taxConfigId ?? null,
+            taxCode: body.taxCode ?? refPurchase?.taxCode ?? null,
+            taxRate: body.taxRate ?? (refPurchase ? Number(refPurchase.taxRate) : null),
+            isTaxInclusive: body.isTaxInclusive ?? refPurchase?.isTaxInclusive ?? null,
+            isTaxExempt: body.isTaxExempt ?? refPurchase?.isTaxExempt ?? null,
+            partnerIsTaxExempt,
+          })
+        : {
+            taxConfigId: refPurchase.taxConfigId ?? null,
+            code: refPurchase.taxCode,
+            name: refPurchase.taxName,
+            rate: Number(refPurchase.taxRate),
+            taxType: refPurchase.taxType,
+            calculationMode: refPurchase.taxCalculationMode,
+            isInclusive: refPurchase.isTaxInclusive,
+            isExempt: refPurchase.isTaxExempt,
+            salesAccountId: null,
+            purchaseAccountId: null,
+          };
+
+    let sumTaxable = 0;
+    let sumTax = 0;
+    let sumNet = 0;
+    const itemsCreate: any[] = [];
+    for (const i of body.items) {
+      const prod = await prisma.product.findUnique({ where: { id: i.productId } });
+      const origItem = refPurchase?.items.find((o) => o.productId === i.productId);
+      const useProp =
+        !partnerIsTaxExempt && !headerProfile.isExempt && !prod?.isTaxExempt &&
+        i.isTaxExempt !== true && !i.taxConfigId && i.taxRate === undefined &&
+        i.isTaxInclusive === undefined && Boolean(origItem);
+
+      let lineTaxable = 0;
+      let lineTax = 0;
+      let lineNet = 0;
+      let effRate = headerProfile.rate;
+      let taxType = headerProfile.taxType;
+      let taxCode = headerProfile.code;
+      let taxConfigId = headerProfile.taxConfigId;
+      let isIncl = headerProfile.isInclusive;
+      let isEx = headerProfile.isExempt;
+
+      if (useProp && origItem) {
+        const origTaxable =
+          Number(origItem.taxableAmount ?? 0) > 0 || origItem.isTaxInclusive
+            ? Number(origItem.taxableAmount ?? 0)
+            : roundMoney(Number(origItem.quantity) * Number(origItem.price) - origItem.discount, currency.decimal);
+        const res = computeProportionalReturnLine({
+          returnQuantity: i.quantity,
+          returnUnitPrice: i.price,
+          originalQuantity: Number(origItem.quantity),
+          originalTaxableAmount: origTaxable,
+          originalTaxAmount: Number(origItem.taxAmount ?? 0),
+          originalTaxRate: Number(origItem.taxRate ?? 0.15),
+          isInclusive: origItem.isTaxInclusive,
+          isExempt: origItem.isTaxExempt,
+          taxType: origItem.taxType,
+          decimals: currency.decimal,
+        });
+        lineTaxable = res.taxableAmount;
+        lineTax = res.taxAmount;
+        lineNet = res.netAmount;
+        effRate = res.effectiveRate;
+        taxType = res.taxType;
+        taxCode = origItem.taxCode;
+        taxConfigId = origItem.taxConfigId;
+        isIncl = res.isInclusive;
+        isEx = res.isExempt;
+      } else {
+        const { aggregate, lineProfiles } = await computeInvoiceLinesTax({
+          documentDate: dateStr,
+          headerProfile,
+          partnerIsTaxExempt,
+          decimals: currency.decimal,
+          items: [{
+            productId: i.productId,
+            quantity: i.quantity,
+            price: i.price,
+            taxConfigId: i.taxConfigId ?? null,
+            taxRate: i.taxRate ?? null,
+            isTaxInclusive: i.isTaxInclusive ?? null,
+            isTaxExempt: i.isTaxExempt ?? null,
+          }],
+        });
+        const lr = aggregate.lines[0];
+        const lp = lineProfiles[0];
+        lineTaxable = lr.taxableAmount;
+        lineTax = lr.taxAmount;
+        lineNet = lr.netAmount;
+        effRate = lr.effectiveRate;
+        taxType = lr.taxType;
+        taxCode = lp.code;
+        taxConfigId = lp.taxConfigId;
+        isIncl = lr.isInclusive;
+        isEx = lr.isExempt;
+      }
+
+      sumTaxable = roundMoney(sumTaxable + lineTaxable, currency.decimal);
+      sumTax = roundMoney(sumTax + lineTax, currency.decimal);
+      sumNet = roundMoney(sumNet + lineNet, currency.decimal);
+      itemsCreate.push({
+        productId: i.productId,
+        quantity: i.quantity,
+        price: i.price,
+        total: lineTaxable,
+        taxConfigId,
+        taxCode,
+        taxRate: effRate,
+        taxType,
+        isTaxInclusive: isIncl,
+        isTaxExempt: isEx,
+        taxableAmount: lineTaxable,
+        taxAmount: lineTax,
+        batchId: i.batchId ?? null,
+        batchNo: i.batchNo ?? null,
+        expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
+      });
+    }
+    const baseNetAmount = toBaseAmount(sumNet, fxRate);
 
     const created = await prisma.purchaseReturn.create({
       data: {
@@ -757,24 +1020,23 @@ phase3Routes.post(
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
         status: 'draft',
-        total,
-        taxAmount,
-        netAmount,
+        total: sumTaxable,
+        taxConfigId: headerProfile.taxConfigId,
+        taxCode: headerProfile.code,
+        taxName: headerProfile.name,
+        taxRate: headerProfile.rate,
+        taxType: headerProfile.taxType,
+        taxCalculationMode: headerProfile.calculationMode,
+        isTaxInclusive: headerProfile.isInclusive,
+        isTaxExempt: headerProfile.isExempt,
+        taxableAmount: sumTaxable,
+        taxAmount: sumTax,
+        netAmount: sumNet,
         baseNetAmount,
         currencyId: currency.id,
         exchangeRate: fxRate,
         note: body.note ?? null,
-        items: {
-          create: body.items.map((i) => ({
-            productId: i.productId,
-            quantity: i.quantity,
-            price: i.price,
-            total: roundMoney(dec(i.quantity).mul(dec(i.price)).toNumber(), currency.decimal),
-            batchId: i.batchId ?? null,
-            batchNo: i.batchNo ?? null,
-            expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
-          })),
-        },
+        items: { create: itemsCreate },
       },
       include: { items: true, supplier: true, currency: true },
     });

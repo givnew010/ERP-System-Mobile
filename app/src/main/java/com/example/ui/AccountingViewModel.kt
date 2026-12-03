@@ -1,14 +1,19 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppGeneralSettings
 import com.example.data.network.*
+import com.example.util.ExportManager
 import com.example.util.PrintHelper
+import com.example.util.ReportExportTable
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SelectionDirective(
     val section: AppSection,
@@ -68,7 +73,27 @@ data class AccountingUiState(
     val inventoryReconciliation: InventoryReconciliationReportDto? = null,
     val selectedWarehouseDetails: WarehouseDetailsDto? = null,
     val selectedProductStockDetails: ProductStockDetailsDto? = null,
-    val filteredStockMovements: List<StockMovementDto>? = null
+    val filteredStockMovements: List<StockMovementDto>? = null,
+    // Phase 4: Tax Management & Advanced Reporting
+    val taxConfigs: List<TaxConfigDto> = emptyList(),
+    val dashboardFromDate: String? = null,
+    val dashboardToDate: String? = null,
+    val dashboardBranchId: Int? = null,
+    val reportFilter: ReportFilterRequest = ReportFilterRequest(),
+    val isReportLoading: Boolean = false,
+    val reportError: String? = null,
+    val trialBalanceReport: TrialBalanceReportDto? = null,
+    val generalLedgerReport: GeneralLedgerReportDto? = null,
+    val profitAndLossReport: ProfitAndLossReportDto? = null,
+    val balanceSheetReport: BalanceSheetReportDto? = null,
+    val cashFlowReport: CashFlowReportDto? = null,
+    val salesReport: SalesReportDto? = null,
+    val purchaseReport: PurchaseReportDto? = null,
+    val partnerStatementReport: PartnerStatementReportDto? = null,
+    val expenseReport: ExpenseReportDto? = null,
+    val inventoryReport: InventoryReportDto? = null,
+    val taxReport: TaxReportDto? = null,
+    val taxReconciliationReport: TaxReconciliationReportDto? = null
 )
 
 class AccountingViewModel(application: Application) : AndroidViewModel(application) {
@@ -236,7 +261,12 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         val api = repository.api()
         val user = _uiState.value.currentUser
         val nextNumbers = api.getNextNumbers()
-        val summary = safeFetch(user.canViewAny(AppSection.DASHBOARD), null) { api.getDashboardSummary() }
+        val dashFrom = _uiState.value.dashboardFromDate?.takeIf { it.isNotBlank() }
+        val dashTo = _uiState.value.dashboardToDate?.takeIf { it.isNotBlank() }
+        val dashBranch = _uiState.value.dashboardBranchId
+        val summary = safeFetch(user.canViewAny(AppSection.DASHBOARD), null) {
+            api.getDashboardSummary(fromDate = dashFrom, toDate = dashTo, branchId = dashBranch)
+        }
         val branches = safeFetch(
             user.canViewAny(
                 AppSection.SETTINGS_BRANCHES,
@@ -400,13 +430,32 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             user.canViewAny(AppSection.INVENTORY_VALUATION, AppSection.REPORTS_PRODUCTS, AppSection.REPORTS_FINANCIAL, AppSection.DASHBOARD),
             null
         ) { api.getInventoryReconciliation() }
+        val taxConfigs = safeFetch(
+            user.canViewAny(
+                AppSection.TAX_MANAGEMENT,
+                AppSection.SETTINGS_GENERAL,
+                AppSection.SALES_INVOICE,
+                AppSection.SALES_RETURN,
+                AppSection.PURCHASE_INVOICE,
+                AppSection.PURCHASE_RETURN,
+                AppSection.EXPENSES,
+                AppSection.PRODUCTS,
+                AppSection.REPORTS_TAX,
+                AppSection.REPORTS_SALES,
+                AppSection.REPORTS_PURCHASES
+            ),
+            emptyList()
+        ) { api.getTaxConfigs() }
 
         val canFullReport = user.canViewAny(
             AppSection.REPORTS_FINANCIAL,
             AppSection.REPORTS_SALES,
+            AppSection.REPORTS_PURCHASES,
             AppSection.REPORTS_CUSTOMERS,
             AppSection.REPORTS_SUPPLIERS,
             AppSection.REPORTS_PRODUCTS,
+            AppSection.REPORTS_EXPENSES,
+            AppSection.REPORTS_TAX,
             AppSection.REPORTS_AGING
         )
         val financial = safeFetch(canFullReport, null) { api.getFinancialReport() }
@@ -508,6 +557,7 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 agingCustomerReport = agingCustomers,
                 agingSupplierReport = agingSuppliers,
                 cashBankSummary = cashBankSummary,
+                taxConfigs = taxConfigs,
                 auditLogs = audits
             )
         }
@@ -1192,6 +1242,318 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
             }.onFailure { t ->
                 handleApiFailure(t)
             }
+        }
+    }
+
+    // ==================== PHASE 4: DASHBOARD ANALYTICS, TAX CONFIG & REPORTS ====================
+
+    fun loadDashboardSummary(fromDate: String?, toDate: String?, branchId: Int?) {
+        val cleanFrom = fromDate?.takeIf { it.isNotBlank() }
+        val cleanTo = toDate?.takeIf { it.isNotBlank() }
+        _uiState.update {
+            it.copy(dashboardFromDate = cleanFrom, dashboardToDate = cleanTo, dashboardBranchId = branchId, isRefreshing = true, error = null)
+        }
+        viewModelScope.launch {
+            runCatching {
+                repository.api().getDashboardSummary(fromDate = cleanFrom, toDate = cleanTo, branchId = branchId)
+            }.onSuccess { summary ->
+                _uiState.update { it.copy(isRefreshing = false, summary = summary) }
+            }.onFailure { t ->
+                handleApiFailure(t, refreshing = true)
+            }
+        }
+    }
+
+    fun saveTaxConfig(req: TaxConfigSaveRequest) = execWithSelection(
+        if (req.id > 0) "تم تحديث إعداد الضريبة بنجاح" else "تم إضافة إعداد الضريبة بنجاح"
+    ) { api ->
+        val saved = if (req.id > 0) api.updateTaxConfig(req.id, req) else api.createTaxConfig(req)
+        SelectionDirective(AppSection.TAX_MANAGEMENT, targetId = saved.id)
+    }
+
+    fun toggleTaxConfigActive(id: Int) = execWithSelection("تم تحديث حالة تفعيل الضريبة") { api ->
+        val updated = api.toggleTaxConfigActive(id)
+        SelectionDirective(AppSection.TAX_MANAGEMENT, targetId = updated.id)
+    }
+
+    fun deleteTaxConfig(id: Int) = execWithSelection("تم حذف إعداد الضريبة") { api ->
+        api.deleteTaxConfig(id)
+        SelectionDirective(AppSection.TAX_MANAGEMENT, isDelete = true)
+    }
+
+    fun updateReportFilter(filter: ReportFilterRequest) {
+        _uiState.update { it.copy(reportFilter = filter, reportError = null) }
+    }
+
+    fun clearReportError() {
+        _uiState.update { it.copy(reportError = null) }
+    }
+
+    private fun runReportFetch(block: suspend (AccountingApiService) -> Unit) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isReportLoading = true, reportError = null) }
+            runCatching {
+                block(repository.api())
+            }.onSuccess {
+                _uiState.update { it.copy(isReportLoading = false) }
+            }.onFailure { t ->
+                if (t is retrofit2.HttpException && t.code() == 401) {
+                    handleApiFailure(t)
+                } else {
+                    _uiState.update { it.copy(isReportLoading = false, reportError = repository.parseError(t)) }
+                }
+            }
+        }
+    }
+
+    fun loadTrialBalance(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getTrialBalanceReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId,
+                accountId = filter.accountId,
+                includeZeroBalances = filter.includeZeroBalances
+            )
+            _uiState.update { it.copy(trialBalanceReport = r) }
+        }
+    }
+
+    fun loadGeneralLedger(accountId: Int, filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        val next = filter.copy(accountId = accountId)
+        _uiState.update { it.copy(reportFilter = next) }
+        runReportFetch { api ->
+            val r = api.getGeneralLedgerReport(
+                accountId = accountId,
+                fromDate = next.fromDate?.takeIf { it.isNotBlank() },
+                toDate = next.toDate?.takeIf { it.isNotBlank() },
+                periodId = next.periodId,
+                branchId = next.branchId,
+                search = next.search?.takeIf { it.isNotBlank() },
+                page = next.page,
+                pageSize = next.pageSize
+            )
+            _uiState.update { it.copy(generalLedgerReport = r) }
+        }
+    }
+
+    fun loadProfitAndLoss(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getProfitAndLossReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                compareFromDate = filter.compareFromDate?.takeIf { it.isNotBlank() },
+                compareToDate = filter.compareToDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId,
+                includeZeroBalances = filter.includeZeroBalances
+            )
+            _uiState.update { it.copy(profitAndLossReport = r) }
+        }
+    }
+
+    fun loadBalanceSheet(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getBalanceSheetReport(
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId,
+                includeZeroBalances = filter.includeZeroBalances
+            )
+            _uiState.update { it.copy(balanceSheetReport = r) }
+        }
+    }
+
+    fun loadCashFlow(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getCashFlowReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId
+            )
+            _uiState.update { it.copy(cashFlowReport = r) }
+        }
+    }
+
+    fun loadSalesReport(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getSalesReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId,
+                warehouseId = filter.warehouseId,
+                customerId = filter.customerId,
+                productId = filter.productId,
+                paymentMethod = filter.paymentMethod?.takeIf { it.isNotBlank() },
+                taxConfigId = filter.taxConfigId,
+                search = filter.search?.takeIf { it.isNotBlank() },
+                page = filter.page,
+                pageSize = filter.pageSize
+            )
+            _uiState.update { it.copy(salesReport = r) }
+        }
+    }
+
+    fun loadPurchaseReport(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getPurchaseReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId,
+                warehouseId = filter.warehouseId,
+                supplierId = filter.supplierId,
+                productId = filter.productId,
+                paymentMethod = filter.paymentMethod?.takeIf { it.isNotBlank() },
+                taxConfigId = filter.taxConfigId,
+                search = filter.search?.takeIf { it.isNotBlank() },
+                page = filter.page,
+                pageSize = filter.pageSize
+            )
+            _uiState.update { it.copy(purchaseReport = r) }
+        }
+    }
+
+    fun loadPartnerStatement(partnerType: String, partnerId: Int, filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        val next = if (partnerType == "supplier") filter.copy(supplierId = partnerId) else filter.copy(customerId = partnerId)
+        _uiState.update { it.copy(reportFilter = next) }
+        runReportFetch { api ->
+            val r = api.getPartnerStatementReport(
+                partnerType = partnerType,
+                partnerId = partnerId,
+                fromDate = next.fromDate?.takeIf { it.isNotBlank() },
+                toDate = next.toDate?.takeIf { it.isNotBlank() },
+                branchId = next.branchId
+            )
+            _uiState.update { it.copy(partnerStatementReport = r) }
+        }
+    }
+
+    fun loadExpenseReport(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getExpenseReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                compareFromDate = filter.compareFromDate?.takeIf { it.isNotBlank() },
+                compareToDate = filter.compareToDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId,
+                accountId = filter.accountId,
+                paymentMethod = filter.paymentMethod?.takeIf { it.isNotBlank() },
+                taxConfigId = filter.taxConfigId,
+                search = filter.search?.takeIf { it.isNotBlank() },
+                page = filter.page,
+                pageSize = filter.pageSize
+            )
+            _uiState.update { it.copy(expenseReport = r) }
+        }
+    }
+
+    fun loadInventoryReport(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getInventoryReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                branchId = filter.branchId,
+                warehouseId = filter.warehouseId,
+                productId = filter.productId,
+                search = filter.search?.takeIf { it.isNotBlank() }
+            )
+            _uiState.update { it.copy(inventoryReport = r) }
+        }
+    }
+
+    fun loadTaxReport(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getTaxReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId,
+                taxConfigId = filter.taxConfigId,
+                page = filter.page,
+                pageSize = filter.pageSize
+            )
+            _uiState.update { it.copy(taxReport = r) }
+        }
+    }
+
+    fun loadTaxReconciliation(filter: ReportFilterRequest = _uiState.value.reportFilter) {
+        _uiState.update { it.copy(reportFilter = filter) }
+        runReportFetch { api ->
+            val r = api.getTaxReconciliationReport(
+                fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
+                toDate = filter.toDate?.takeIf { it.isNotBlank() },
+                periodId = filter.periodId,
+                branchId = filter.branchId
+            )
+            _uiState.update { it.copy(taxReconciliationReport = r) }
+        }
+    }
+
+    fun exportReportCsv(uri: Uri, table: ReportExportTable) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    ExportManager.exportCsvToUri(getApplication(), uri, table)
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(isLoading = false, message = "تم تصدير التقرير بصيغة CSV بنجاح") }
+            }.onFailure { t ->
+                _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
+            }
+        }
+    }
+
+    fun exportReportExcel(uri: Uri, table: ReportExportTable) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    ExportManager.exportExcelToUri(getApplication(), uri, table)
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(isLoading = false, message = "تم تصدير التقرير إلى Excel بنجاح") }
+            }.onFailure { t ->
+                _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
+            }
+        }
+    }
+
+    fun exportReportPdf(uri: Uri, table: ReportExportTable) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            runCatching {
+                val company = generalSettings.value
+                withContext(Dispatchers.IO) {
+                    ExportManager.exportPdfToUri(getApplication(), uri, table, company)
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(isLoading = false, message = "تم تصدير التقرير بصيغة PDF بنجاح") }
+            }.onFailure { t ->
+                _uiState.update { it.copy(isLoading = false, error = repository.parseError(t)) }
+            }
+        }
+    }
+
+    fun printReportTable(context: Context, table: ReportExportTable) {
+        runCatching {
+            ExportManager.printReport(context, table, generalSettings.value)
+        }.onFailure { t ->
+            _uiState.update { it.copy(error = repository.parseError(t)) }
         }
     }
 

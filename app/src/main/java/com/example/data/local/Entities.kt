@@ -85,7 +85,9 @@ data class ProductEntity(
     val trackBatch: Boolean = false,
     val trackExpiry: Boolean = false,
     val allowNegativeStock: Boolean? = null,
-    val minStockLevel: Double = 5.0
+    val minStockLevel: Double = 5.0,
+    val taxConfigId: Int? = null,
+    val isTaxExempt: Boolean = false
 )
 
 @Entity(
@@ -130,7 +132,9 @@ data class CustomerEntity(
     val isActive: Boolean = true,
     val openingBalance: Double = 0.0,
     val balanceType: String = "debit",
-    val currentBalance: Double = 0.0
+    val currentBalance: Double = 0.0,
+    val isTaxExempt: Boolean = false,
+    val taxExemptionReason: String? = null
 )
 
 @Entity(tableName = "suppliers")
@@ -146,10 +150,37 @@ data class SupplierEntity(
     val isActive: Boolean = true,
     val openingBalance: Double = 0.0,
     val balanceType: String = "credit",
-    val currentBalance: Double = 0.0
+    val currentBalance: Double = 0.0,
+    val isTaxExempt: Boolean = false,
+    val taxExemptionReason: String? = null
 )
 
-@Entity(tableName = "invoice_sales")
+@Entity(
+    tableName = "tax_configs",
+    indices = [Index(value = ["code"], unique = true)]
+)
+data class TaxConfigEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val code: String,
+    val name: String,
+    val rate: Double = 0.15,
+    val taxType: String = "VAT", // VAT | SALES | WITHHOLDING | ZERO_RATED | EXEMPT
+    val calculationMode: String = "EXCLUSIVE", // EXCLUSIVE | INCLUSIVE
+    val isDefault: Boolean = false,
+    val isActive: Boolean = true,
+    val effectiveFrom: String? = null,
+    val effectiveTo: String? = null,
+    val salesAccountId: Int? = null,
+    val purchaseAccountId: Int? = null,
+    val description: String? = null,
+    val createdAt: String = "",
+    val updatedAt: String? = null
+)
+
+@Entity(
+    tableName = "invoice_sales",
+    indices = [Index(value = ["status", "date", "branchId"], name = "idx_sales_status_date_branch")]
+)
 data class InvoiceSalesEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val no: Int,
@@ -168,7 +199,16 @@ data class InvoiceSalesEntity(
     val baseNetAmount: Double = 0.0,
     val paidAmount: Double = 0.0,
     val financialPeriodId: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxName: String = "ضريبة القيمة المضافة",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val taxCalculationMode: String = "EXCLUSIVE",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0
 )
 
 @Entity(tableName = "invoice_sales_items")
@@ -185,7 +225,15 @@ data class InvoiceSalesItemEntity(
     val discount: Double = 0.0,
     val batchId: Int? = null,
     val batchNo: String? = null,
-    val expiryDate: String? = null
+    val expiryDate: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0
 )
 
 @Entity(tableName = "sales_returns")
@@ -205,7 +253,16 @@ data class SalesReturnEntity(
     val netAmount: Double = 0.0,
     val baseNetAmount: Double = 0.0,
     val financialPeriodId: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxName: String = "ضريبة القيمة المضافة",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val taxCalculationMode: String = "EXCLUSIVE",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0
 )
 
 @Entity(tableName = "sales_return_items")
@@ -222,10 +279,21 @@ data class SalesReturnItemEntity(
     val total: Double = 0.0,
     val batchId: Int? = null,
     val batchNo: String? = null,
-    val expiryDate: String? = null
+    val expiryDate: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0
 )
 
-@Entity(tableName = "invoice_purchases")
+@Entity(
+    tableName = "invoice_purchases",
+    indices = [Index(value = ["status", "date", "branchId"], name = "idx_purch_status_date_branch")]
+)
 data class InvoicePurchaseEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val invoiceNo: Int,
@@ -244,7 +312,16 @@ data class InvoicePurchaseEntity(
     val baseNetAmount: Double = 0.0,
     val paidAmount: Double = 0.0,
     val financialPeriodId: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxName: String = "ضريبة القيمة المضافة",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val taxCalculationMode: String = "EXCLUSIVE",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0
 )
 
 @Entity(tableName = "invoice_purchase_items")
@@ -262,7 +339,15 @@ data class InvoicePurchaseItemEntity(
     val total: Double = 0.0,
     val batchNo: String? = null,
     val manufacturingDate: String? = null,
-    val expiryDate: String? = null
+    val expiryDate: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0
 )
 
 @Entity(tableName = "purchase_returns")
@@ -282,7 +367,16 @@ data class PurchaseReturnEntity(
     val netAmount: Double = 0.0,
     val baseNetAmount: Double = 0.0,
     val financialPeriodId: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxName: String = "ضريبة القيمة المضافة",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val taxCalculationMode: String = "EXCLUSIVE",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0
 )
 
 @Entity(tableName = "purchase_return_items")
@@ -299,7 +393,15 @@ data class PurchaseReturnItemEntity(
     val total: Double = 0.0,
     val batchId: Int? = null,
     val batchNo: String? = null,
-    val expiryDate: String? = null
+    val expiryDate: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "VAT15",
+    val taxRate: Double = 0.15,
+    val taxType: String = "VAT",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0,
+    val taxAmount: Double = 0.0
 )
 
 @Entity(tableName = "stock_movements")
@@ -482,7 +584,10 @@ data class AccountEntity(
     val isActive: Boolean = true
 )
 
-@Entity(tableName = "journal_entries")
+@Entity(
+    tableName = "journal_entries",
+    indices = [Index(value = ["status", "date", "branchId"], name = "idx_je_status_date_branch")]
+)
 data class JournalEntryEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val entryNo: Int = 0,
@@ -502,7 +607,10 @@ data class JournalEntryEntity(
     val postedAt: String? = null
 )
 
-@Entity(tableName = "journal_lines")
+@Entity(
+    tableName = "journal_lines",
+    indices = [Index(value = ["journalEntryId", "accountId"], name = "idx_jl_entry_account")]
+)
 data class JournalLineEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val journalEntryId: Int,
@@ -622,7 +730,10 @@ data class PaymentVoucherAllocationEntity(
     val allocatedBaseAmount: Double = 0.0
 )
 
-@Entity(tableName = "expenses")
+@Entity(
+    tableName = "expenses",
+    indices = [Index(value = ["status", "date", "branchId"], name = "idx_exp_status_date_branch")]
+)
 data class ExpenseEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val no: Int,
@@ -646,7 +757,16 @@ data class ExpenseEntity(
     val journalEntryId: Int? = null,
     val reversalJournalEntryId: Int? = null,
     val createdBy: String? = null,
-    val postedAt: String? = null
+    val postedAt: String? = null,
+    val taxConfigId: Int? = null,
+    val taxCode: String = "ZERO",
+    val taxName: String = "بدون ضريبة",
+    val taxRate: Double = 0.0,
+    val taxType: String = "ZERO_RATED",
+    val taxCalculationMode: String = "EXCLUSIVE",
+    val isTaxInclusive: Boolean = false,
+    val isTaxExempt: Boolean = false,
+    val taxableAmount: Double = 0.0
 )
 
 @Entity(tableName = "opening_balance_batches")

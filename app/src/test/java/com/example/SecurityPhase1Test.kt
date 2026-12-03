@@ -485,7 +485,8 @@ class SecurityPhase1Test {
                 AppDatabase.MIGRATION_1_2,
                 AppDatabase.MIGRATION_2_3,
                 AppDatabase.MIGRATION_3_4,
-                AppDatabase.MIGRATION_4_5
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6
             )
             .allowMainThreadQueries()
             .build()
@@ -499,6 +500,7 @@ class SecurityPhase1Test {
         assertTrue(migratedDb.dao().getFiscalYears().isEmpty())
         assertTrue(migratedDb.dao().getReceiptVouchers().isEmpty())
         assertEquals("WAC", migratedDb.dao().getInventoryPolicy()?.costingMethod)
+        assertTrue(migratedDb.dao().getTaxConfigs().any { it.code == "VAT15" && it.isDefault })
         migratedDb.close()
     }
 }

@@ -82,22 +82,25 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 │       ├── MainActivity.kt                    # نقطة الدخول، Theme، CompositionLocals، التوجيه، الـ Sidebar المتجاوب
 │       ├── data/
 │       │   ├── local/
-│       │   │   ├── Entities.kt                # تعريف 43 جدول Room (@Entity) شاملة المخزون والدفعات والجرد
+│       │   │   ├── Entities.kt                # تعريف 44 جدول Room (@Entity) شاملة الضرائب والمخزون والمحاسبة
 │       │   │   ├── AccountingDao.kt           # استعلامات SQL وإدراج الدفعات للنسخ الاحتياطي
-│       │   │   ├── AppDatabase.kt             # مثيل Room (version = 5) والترقيات 1->2->3->4->5
+│       │   │   ├── AppDatabase.kt             # مثيل Room (version = 6) والترقيات 1->2->3->4->5->6
 │       │   │   └── BackupManager.kt / JsonBackupManager.kt / SqliteBackupManager.kt
 │       │   ├── network/
-│       │   │   ├── ApiModels.kt               # نماذج DTOs للمحاسبة والمخزون والدفعات والجرد والتقييم
+│       │   │   ├── ApiModels.kt               # نماذج DTOs شاملة الضرائب والتقارير الـ12 ولوحة التحكم
 │       │   │   ├── AccountingApiService.kt    # واجهة Retrofit لكافة الـ Endpoints
 │       │   │   └── AccountingRepository.kt    # إدارة DataStore وRetrofit وLocalServer وBackupManager
 │       │   └── server/
 │       │       ├── LocalAccountingApiServer.kt# خادم HTTP/1.1 محلي مدمج على 127.0.0.1:18080
 │       │       ├── LocalInventoryRoutes.kt    # مسارات المخزون والدفعات والتحويلات والجرد والتقييم
-│       │       ├── AccountingEngine.kt        # محرك الأعمال المحاسبي وتكامل الفواتير والمردودات
+│       │       ├── LocalPhase4Routes.kt       # مسارات الضرائب والتقارير الـ12 والمطابقة الرباعية للضريبة
+│       │       ├── AccountingEngine.kt        # محرك الأعمال المحاسبي وتكامل الفواتير والمردودات والضرائب
 │       │       ├── AccountingPhase2Engine.kt  # شجرة الحسابات والقيود والفترات والأرصدة الافتتاحية
-│       │       ├── AccountingVoucherExpenseEngine.kt # سندات القبض والصرف والمصاريف
+│       │       ├── AccountingVoucherExpenseEngine.kt # سندات القبض والصرف والمصاريف الضريبية
 │       │       ├── InventoryEngine.kt         # سياسات المخزون والمستودعات والباركود والدفعات/الصلاحية
-│       │       └── InventoryControlEngine.kt  # التحويلات المخزنية والتسويات وجلسات الجرد والمطابقة
+│       │       ├── InventoryControlEngine.kt  # التحويلات المخزنية والتسويات وجلسات الجرد والمطابقة
+│       │       ├── TaxEngine.kt               # إدارة الضرائب والتدرج الضريبي واللقطات التاريخية
+│       │       └── ReportingEngine.kt         # التقارير المالية والتشغيلية والضريبية الـ12 وتحليلات لوحة التحكم
 │       ├── ui/
 │       │   ├── AppDestinations.kt             # تعريف AppSection وPermissionAction ودوال فحص الصلاحيات
 │       │   ├── AccountingViewModel.kt         # الحالة المركزية AccountingUiState وتنفيذ جميع الأوامر
@@ -117,22 +120,28 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 │       │       ├── WarehouseTransfersScreen.kt# التحويلات بين المستودعات (مسودة/ترحيل/عكس)
 │       │       ├── InventoryControlScreens.kt # إدارة الدفعات والصلاحية، سجل الحركات، والتقييم ومطابقة الأستاذ
 │       │       ├── AccountingScreens.kt       # الشجرة المحاسبية ودفتر اليومية والسندات والمصاريف
-│       │       ├── ReportsScreen.kt           # التقارير والطباعة PDF
+│       │       ├── ReportsScreen.kt           # بوابة التقارير المتقدمة (4 مجموعات: المالية، التشغيلية، الضريبية، المخزنية)
+│       │       ├── FinancialReportsTab.kt     # ميزان المراجعة، الأستاذ العام، قائمة الدخل، الميزانية، التدفقات النقدية
+│       │       ├── OperationalReportsTab.kt   # تقارير المبيعات والمشتريات وكشوفات الحساب وتقارير المصروفات والمخزون
+│       │       ├── TaxReportsTab.kt           # التقرير الضريبي التفصيلي (الإقرار) والمطابقة الضريبية الرباعية
+│       │       ├── TaxManagementScreen.kt     # شاشة إدارة إعدادات الضرائب القابلة للتكوين
 │       │       ├── SettingsScreen.kt          # المستخدمين، العملات، الفروع، المستودعات (تفاصيل ومخزون المستودع)
 │       │       └── GeneralSettingsScreen.kt   # الإعدادات العامة، سياسات المخزون (WAC/FEFO/السالب)، النسخ الاحتياطي
 │       └── util/
 │           ├── CsvHelper.kt                   # قارئ ومحول ملفات CSV
+│           ├── ExportManager.kt               # تصدير PDF عربي RTL متعدد الصفحات وExcel SpreadsheetML وCSV BOM والطباعة
 │           ├── InventoryMath.kt               # حسابات BigDecimal للمتوسط المرجح (WAC) وFEFO/FIFO والدقة والتقييم
 │           ├── MoneyMath.kt                   # حسابات BigDecimal المالية والضريبية
-│           └── PrintHelper.kt                 # مولد HTML للطباعة عبر Android PrintManager
+│           ├── PrintHelper.kt                 # مولد HTML للطباعة عبر Android PrintManager
+│           └── TaxMath.kt                   # حسابات BigDecimal للضريبة الشاملة وغير الشاملة والإعفاءات والمقارنة الدورية
 └── backend/                                   # خادم Node.js + Express + Prisma المرافق
     ├── prisma/schema.prisma
     ├── prisma/migrations/
     ├── prisma/seed.ts
     └── src/
         ├── server.ts
-        ├── routes/ (api.ts, phase2Routes.ts, phase3Routes.ts)
-        └── services/ (accountingService.ts, accountingPhase2Service.ts, voucherExpenseService.ts, inventoryPhase3Service.ts)
+        ├── routes/ (api.ts, phase2Routes.ts, phase3Routes.ts, phase4Routes.ts)
+        └── services/ (accountingService.ts, accountingPhase2Service.ts, voucherExpenseService.ts, inventoryPhase3Service.ts, taxPhase4Service.ts, reportingPhase4Service.ts)
 ```
 
 ---
@@ -171,11 +180,11 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 ## 5. طبقة قاعدة البيانات والتخزين المحلي
 
 ### 5.1 Room Database (`AppDatabase.kt`, `Entities.kt`, `AccountingDao.kt`)
-- اسم القاعدة: `almizan_erp.db`، الإصدار الحالي: `version = 5`.
-- مسار الترقيات الكامل دون حذف البيانات: `MIGRATION_1_2` → `MIGRATION_2_3` → `MIGRATION_3_4` → `MIGRATION_4_5`.
-- تضيف `MIGRATION_4_5` أعمدة الرقابة المخزنية (كود/حالة المستودع، `unitPrecision`, `trackBatch`, `trackExpiry`, `allowNegativeStock`, `minStockLevel`, `avgCostBase` في `product_stock`، وربط الدفعات في سطور الفواتير والمردودات والحركات والتسويات) مع الجداول الستة الجديدة للمرحلة الثالثة: `inventory_policies`, `warehouse_transfers`, `warehouse_transfer_items`, `product_batches`, `stock_count_sessions`, `stock_count_items`.
+- اسم القاعدة: `almizan_erp.db`، الإصدار الحالي: `version = 6`.
+- مسار الترقيات الكامل دون حذف البيانات: `MIGRATION_1_2` → `MIGRATION_2_3` → `MIGRATION_3_4` → `MIGRATION_4_5` → `MIGRATION_5_6`.
+- تضيف `MIGRATION_5_6` جدول `tax_configs` (وبذور `VAT15` / `ZERO` / `EXEMPT` المرتبطة بحسابي `6101` و`6102`)، وإعدادات الإعفاء والربط الضريبي في `products` و`customers` و`suppliers`، وأعمدة اللقطات الضريبية التاريخية في رؤوس وسطور الفواتير والمردودات والمصروفات دون المساس بالأرقام المرحّلة سابقاً، مع 5 فهارس لتحسين أداء التقارير.
 - جميع استعلامات القوائم الرئيسية مرتبة تنازلياً (`ORDER BY id DESC`) لتحقيق ترتيب المكدس `FILO`.
-- تتألف القاعدة من **43 جدولاً** (27 أساسياً + 2 أمان/جلسات + 9 المرحلة الثانية محاسبة + 6 المرحلة الثالثة مخزون).
+- تتألف القاعدة من **44 جدولاً** (27 أساسياً + 2 أمان/جلسات + 9 المرحلة الثانية محاسبة + 6 المرحلة الثالثة مخزون + `tax_configs` للمرحلة الرابعة).
 
 ### 5.2 DataStore Preferences (`AccountingRepository.kt`)
 تُخزَّن تفضيلات التطبيق في ملف DataStore باسم `almizan_settings`:
@@ -269,12 +278,25 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 | `GET`, `POST`, `DELETE` | `/purchase-returns`, `/purchase-returns/{id}` | إنشاء وحذف مسودات مردود المشتريات |
 | `POST` | `/purchase-returns/{id}/post` | ترحيل مردود المشتريات بتكلفة WAC ومعالجة فروقات السعر مع `4102` |
 
-### المحاسبة والتقارير والمراجعة
+### المحاسبة والضرائب والتقارير والمراجعة (المرحلة الرابعة)
 | Method | Endpoint | الوصف |
 | :--- | :--- | :--- |
 | `GET` | `/accounts` | الشجرة المحاسبية مع الأرصدة المحسوبة (`List<AccountDto>`) |
 | `GET` | `/journal-entries` | دفتر اليومية مع تفاصيل السطور (`List<JournalEntryDto>`) |
-| `GET` | `/reports/financial` | التقرير المالي الشامل: ميزان المراجعة، الإيرادات، المصاريف، صافي الربح، الأصول، الخصوم، حقوق الملكية |
+| `GET`, `POST`, `PUT`, `DELETE` | `/tax-configs`, `/tax-configs/{id}` | إدارة إعدادات الضرائب (`VAT` / `SALES` / `WITHHOLDING` / `ZERO_RATED` / `EXEMPT`، شامِل/غير شامل، فترات السريان، حسابات الضريبة) |
+| `GET` | `/reports/financial` | الملخص المالي العام السريع |
+| `GET` | `/reports/trial-balance` | ميزان المراجعة (رصيد افتتاحي، حركة الفترة، رصيد ختامي، تحقق التوازن) |
+| `GET` | `/reports/general-ledger` | دفتر الأستاذ العام لحساب محدد مع الرصيد الجاري والترقيم |
+| `GET` | `/reports/profit-loss` | قائمة الدخل والأرباح والخسائر مع دعم مقارنة فترتين |
+| `GET` | `/reports/balance-sheet` | الميزانية العمومية مع التحقق من معادلة الأصول = الخصوم + حقوق الملكية |
+| `GET` | `/reports/cash-flow` | قائمة التدفقات النقدية التشغيلية والمطابقة مع النقدية والبنك |
+| `GET` | `/reports/sales` | تقرير المبيعات الشامل (بالفترة، العميل، الصنف، طريقة الدفع، المقارنة) |
+| `GET` | `/reports/purchases` | تقرير المشتريات الشامل (بالفترة، المورد، الصنف، طريقة الدفع، المقارنة) |
+| `GET` | `/reports/partner-statement` | كشف حساب العميل أو المورد المفصل بالرصيد الافتتاحي والمتحرك |
+| `GET` | `/reports/expenses` | تقرير المصروفات المصنف حسب التصنيف والحساب ونوع السداد مع الضريبة |
+| `GET` | `/reports/inventory` | تقرير المخزون الموحد (التقييم الفعلي، الأصناف الحرجة، الصلاحية، الجرد) |
+| `GET` | `/reports/tax` | التقرير الضريبي التفصيلي (مخرجات، مدخلات، معفى، صفري، صافي مستحق) |
+| `GET` | `/reports/tax-reconciliation` | المطابقة الضريبية الرباعية (اللقطة ↔ القيود ↔ الأستاذ ↔ التقرير) |
 | `GET` | `/audit-logs` | آخر 100 سجل مراجعة للعمليات |
 
 ---
@@ -289,6 +311,14 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
 - **التحويلات بين المستودعات**: تنقل الكمية والتكلفة والدفعة من مستودع لآخر بدون توليد أي قيود أرباح أو خسائر وهمية.
 - **الجرد الفعلي والتسويات المتحكم بها**: تلتقط جلسة الجرد رصيد النظام ومعرّف آخر حركة (`lastMovementIdAtSnapshot`)؛ وعند ترحيلها تُنشأ تسوية مخزنية معتمدة تسجل حركة مخزون وقيد تسوية بين `INVENTORY (1104)` و`ADJUSTMENT (4105)`.
 
+- **نظام الضرائب القابل للتكوين (`TaxMath` & `TaxEngine`)**:
+  - التدرج الضريبي الحتمي لكل سطر: **إعفاء الشريك ← إعفاء الصنف ← ضريبة السطر ← ضريبة الصنف ← ضريبة رأس المستند ← الضريبة الافتراضية النشطة**.
+  - دعم الحساب غير الشامل للضريبة (`EXCLUSIVE`) والشامل للضريبة (`INCLUSIVE`) بدقة `BigDecimal` بحيث يتحقق دائماً `taxableAmount + taxAmount == netAmount`.
+  - **ثبات اللقطة التاريخية (Snapshot Immutability)**: تعديل أو تعطيل إعداد ضريبة لاحقاً لا يغير أي مستند مرحّل سابقاً، وتلتزم المردودات بنسبة ومصدر ضريبة الفاتورة الأصلية نسبياً.
+- **منظومة التقارير والتصدير (`ReportingEngine` & `ExportManager`)**:
+  - كافة التقارير المالية والتشغيلية والضريبية الـ 12 تعتمد على السجلات المرحّلة فقط بالعملة الأساسية مع عزل الصلاحيات والفروع من الخادم (`401`/`403`/`400`/`404`).
+  - تشمل أدوات التصدير: PDF عربي RTL متعدد الصفحات (`PdfDocument`)، وExcel SpreadsheetML متعدد الأوراق، وCSV مع UTF-8 BOM وحماية من حقن الصيغ، والطباعة المباشرة عبر `PrintManager`.
+
 ---
 
 ## 9. البناء والتشغيل والاختبار
@@ -298,7 +328,7 @@ AccountingRepository (Retrofit + OkHttp + Moshi + DataStore + BackupManager)
   ```bash
   gradle assembleDebug
   ```
-- **تشغيل اختبارات الوحدة وRobolectric** (تغطي المراحل 1 و2 و3 بما فيها `InventoryPhase3UnitTest` و`InventoryPhase3RobolectricTest`):
+- **تشغيل اختبارات الوحدة وRobolectric** (تغطي المراحل 1 و2 و3 و4 بما فيها `Phase4TaxAndReportingUnitTest` و`Phase4ReportingAndTaxRobolectricTest`):
   ```bash
   gradle :app:testDebugUnitTest
   ```

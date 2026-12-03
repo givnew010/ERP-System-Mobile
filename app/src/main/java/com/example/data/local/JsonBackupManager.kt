@@ -109,6 +109,7 @@ class JsonBackupManager(
                 product_batches = dao.getProductBatches(),
                 stock_count_sessions = dao.getStockCountSessions(),
                 stock_count_items = dao.getAllStockCountItems(),
+                tax_configs = dao.getTaxConfigs(),
                 audit_logs = dao.getAllAuditLogs(),
                 sequences = dao.getAllSequences()
             )
@@ -429,6 +430,7 @@ class JsonBackupManager(
         requireUniqueIds("product_batches", t.product_batches.map { it.id })
         requireUniqueIds("stock_count_sessions", t.stock_count_sessions.map { it.id })
         requireUniqueIds("stock_count_items", t.stock_count_items.map { it.id })
+        requireUniqueIds("tax_configs", t.tax_configs.map { it.id })
         requireUniqueIds("audit_logs", t.audit_logs.map { it.id })
 
         // Validate mandatory business field types/values
@@ -579,6 +581,7 @@ class JsonBackupManager(
                     if (t.product_batches.isNotEmpty()) dao.insertAllProductBatches(t.product_batches)
                     if (t.stock_count_sessions.isNotEmpty()) dao.insertAllStockCountSessions(t.stock_count_sessions)
                     if (t.stock_count_items.isNotEmpty()) dao.insertAllStockCountItems(t.stock_count_items)
+                    if (t.tax_configs.isNotEmpty()) dao.insertAllTaxConfigs(t.tax_configs)
                     if (t.audit_logs.isNotEmpty()) dao.insertAllAuditLogs(t.audit_logs)
 
                     faultHook("inside_json_full_restore_tx")
@@ -1056,6 +1059,19 @@ class JsonBackupManager(
         t.stock_count_items.forEach { item ->
             if (item.sessionId in acceptedCountIds) {
                 if (dao.insertIgnoreStockCountItem(item) > 0) acc.inserted++ else acc.skipped++
+            } else acc.skipped++
+        }
+
+        val existingTaxConfigs = dao.getTaxConfigs().associateBy { it.id }
+        val existingTaxCodes = existingTaxConfigs.values.map { it.code.uppercase(Locale.US) }.toMutableSet()
+        t.tax_configs.forEach { tc ->
+            val current = existingTaxConfigs[tc.id]
+            val codeKey = tc.code.uppercase(Locale.US)
+            if (current != null || codeKey in existingTaxCodes) {
+                acc.skipped++
+            } else if (dao.insertIgnoreTaxConfig(tc) > 0) {
+                existingTaxCodes += codeKey
+                acc.inserted++
             } else acc.skipped++
         }
 

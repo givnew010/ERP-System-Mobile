@@ -1001,6 +1001,11 @@ function mapExpenseDto(e: any) {
     currencyCode: e.currency?.code ?? 'SAR',
     exchangeRate: Number(e.exchangeRate ?? 1),
     amount: roundMoney(e.amount),
+    taxConfigId: e.taxConfigId ?? null,
+    taxCode: e.taxCode ?? 'ZERO',
+    taxRate: Number(e.taxRate ?? 0),
+    isTaxInclusive: Boolean(e.isTaxInclusive),
+    isTaxExempt: Boolean(e.isTaxExempt),
     taxAmount: roundMoney(e.taxAmount),
     netAmount: roundMoney(e.netAmount),
     baseNetAmount: roundMoney(e.baseNetAmount),
@@ -1031,6 +1036,7 @@ export async function saveExpense(
   userId?: number | null,
   actorName?: string | null
 ) {
+  const { computeAmountTax, resolveHeaderTaxProfile } = await import('./taxPhase4Service');
   const savedId = await prisma.$transaction(async (tx) => {
     if (id && id > 0) {
       const existing = await tx.expense.findUnique({ where: { id } });
@@ -1039,6 +1045,7 @@ export async function saveExpense(
     }
 
     const dt = toUtcDateOnly(input.date);
+    const dateStr = formatDateIso(dt);
     const expAcc = await tx.account.findUnique({ where: { id: input.expenseAccountId } });
     if (!expAcc || !expAcc.isLeaf || !expAcc.isActive || expAcc.type !== AccountType.EXPENSE) {
       throw new DomainError(400, 'حساب المصروف غير نشط أو غير صالح');
@@ -1053,9 +1060,54 @@ export async function saveExpense(
       input.exchangeRate,
       tx
     );
-    const amt = roundMoney(input.amount, currency.decimal);
-    const tax = roundMoney(input.taxAmount, currency.decimal);
-    const net = roundMoney(amt + tax, currency.decimal);
+
+    const hasConfigOrRate =
+      Boolean(input.taxConfigId) ||
+      (input.taxRate !== undefined && input.taxRate !== null) ||
+      Boolean(input.isTaxExempt);
+
+    let taxConfigId: number | null = null;
+    let taxCode = 'ZERO';
+    let taxRate = 0;
+    let isTaxInclusive = Boolean(input.isTaxInclusive);
+    let isTaxExempt = Boolean(input.isTaxExempt);
+    let amt = roundMoney(input.amount, currency.decimal);
+    let tax = roundMoney(input.taxAmount ?? 0, currency.decimal);
+    let net = roundMoney(amt + tax, currency.decimal);
+
+    if (hasConfigOrRate) {
+      const profile = await resolveHeaderTaxProfile(
+        {
+          documentDate: dateStr,
+          taxConfigId: input.taxConfigId ?? null,
+          taxRate: input.taxRate ?? null,
+          isTaxInclusive: input.isTaxInclusive ?? false,
+          isTaxExempt: input.isTaxExempt ?? false,
+          defaultZeroIfUnconfigured: true,
+        },
+        tx
+      );
+      taxConfigId = profile.taxConfigId;
+      taxCode = profile.code;
+      taxRate = profile.rate;
+      isTaxInclusive = profile.isInclusive;
+      isTaxExempt = profile.isExempt;
+      const calc = computeAmountTax(
+        Number(input.amount),
+        profile.rate,
+        profile.isInclusive,
+        profile.isExempt,
+        profile.taxType,
+        currency.decimal
+      );
+      amt = calc.taxableAmount;
+      tax = calc.taxAmount;
+      net = calc.netAmount;
+    } else if (tax > 0 && amt > 0) {
+      taxRate = Math.min(1, roundMoney(tax / amt, 6));
+      taxCode = 'CUSTOM';
+    }
+
     const baseNet = toBaseAmount(net, fxRate);
     const period = await findFinancialPeriodForDate(dt, tx);
     const no =
@@ -1065,51 +1117,43 @@ export async function saveExpense(
         ? input.no
         : await nextSequence('expense', tx);
 
+    const commonData = {
+      no,
+      date: dt,
+      expenseAccountId: expAcc.id,
+      categoryName: (input.categoryName ?? '').trim() || expAcc.name,
+      payeeName: input.payeeName ?? null,
+      paymentMode: input.paymentMode,
+      cashAccountId: input.paymentMode === 'PAID' ? input.cashAccountId : null,
+      currencyId: currency.id,
+      exchangeRate: fxRate,
+      amount: amt,
+      taxConfigId,
+      taxCode,
+      taxRate,
+      isTaxInclusive,
+      isTaxExempt,
+      taxAmount: tax,
+      netAmount: net,
+      baseNetAmount: baseNet,
+      referenceNo: input.referenceNo ?? null,
+      note: input.note ?? null,
+      financialPeriodId: period?.id ?? null,
+    };
+
     if (id && id > 0) {
       await tx.expense.update({
         where: { id },
-        data: {
-          no,
-          date: dt,
-          expenseAccountId: expAcc.id,
-          categoryName: (input.categoryName ?? '').trim() || expAcc.name,
-          payeeName: input.payeeName ?? null,
-          paymentMode: input.paymentMode,
-          cashAccountId: input.paymentMode === 'PAID' ? input.cashAccountId : null,
-          currencyId: currency.id,
-          exchangeRate: fxRate,
-          amount: amt,
-          taxAmount: tax,
-          netAmount: net,
-          baseNetAmount: baseNet,
-          referenceNo: input.referenceNo ?? null,
-          note: input.note ?? null,
-          financialPeriodId: period?.id ?? null,
-        },
+        data: commonData,
       });
       await recordAuditLog('Expense', 'UPDATE', userId, null, { id, no }, tx);
       return id;
     } else {
       const created = await tx.expense.create({
         data: {
-          no,
-          date: dt,
-          expenseAccountId: expAcc.id,
-          categoryName: (input.categoryName ?? '').trim() || expAcc.name,
-          payeeName: input.payeeName ?? null,
-          paymentMode: input.paymentMode,
-          cashAccountId: input.paymentMode === 'PAID' ? input.cashAccountId : null,
-          currencyId: currency.id,
-          exchangeRate: fxRate,
-          amount: amt,
-          taxAmount: tax,
-          netAmount: net,
-          baseNetAmount: baseNet,
-          referenceNo: input.referenceNo ?? null,
-          note: input.note ?? null,
+          ...commonData,
           status: 'draft',
           branchId: input.branchId ?? 1,
-          financialPeriodId: period?.id ?? null,
           createdBy: actorName ?? null,
         },
       });
@@ -1140,6 +1184,7 @@ export async function postExpense(
   userId?: number | null,
   actorName?: string | null
 ) {
+  const { resolveTaxAccountId } = await import('./taxPhase4Service');
   await prisma.$transaction(async (tx) => {
     const e = await tx.expense.findUnique({
       where: { id },
@@ -1195,7 +1240,7 @@ export async function postExpense(
       },
     ];
     if (baseTax > 0) {
-      const taxInId = await getSystemAccountId(SystemAccountKey.TAX_INPUT, tx);
+      const taxInId = await resolveTaxAccountId(e.taxConfigId, false, tx);
       jeLines.push({
         accountId: taxInId,
         debit: baseTax,
@@ -1204,7 +1249,7 @@ export async function postExpense(
         exchangeRate: fxRate,
         foreignDebit: isForeign ? roundMoney(e.taxAmount) : 0,
         foreignCredit: 0,
-        note: `ضريبة مدخلات مصروف #${e.no}`,
+        note: `ضريبة مدخلات مصروف #${e.no} (${e.taxCode || ''})`.trim(),
       });
     }
 

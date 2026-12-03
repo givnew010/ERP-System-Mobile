@@ -1,0 +1,902 @@
+﻿PHASE 4 — ADVANCED REPORTING & TAX IMPROVEMENTS
+
+ERP-System-Mobile — Sequential Implementation Prompt
+
+You are working on the EXISTING ERP-System-Mobile project.
+
+Your task is to AUDIT, IMPLEMENT, INTEGRATE, and TEST Phase 4: Advanced Reporting & Tax Improvements.
+
+This is the fourth phase of a six-phase improvement plan. Implement ONLY Phase 4. Do not start Phase 5 or Phase 6.
+
+The project may contain Android Kotlin components, Jetpack Compose, Material 3, MVVM, Repository patterns, Room/SQLite, Retrofit/OkHttp, Coroutines/StateFlow, and an External Backend based on Node.js, TypeScript, Express, Prisma, and PostgreSQL.
+
+These are architectural references, not permission to assume that every component exists. Inspect the actual project and follow its real architecture, naming conventions, database schema, and implementation patterns.
+
+---
+
+1. CRITICAL EXECUTION RULES
+
+Follow these rules throughout the entire implementation:
+
+1. Work inside the EXISTING project. Do not create a new project or replace the current application architecture.
+2. Begin with a detailed audit of the current reporting, accounting, tax, database, and UI implementations.
+3. Do not stop after producing an audit, recommendations, or an implementation plan. Continue with actual code changes.
+4. Execute the tasks sequentially in the exact order defined in this prompt.
+5. Complete and verify each task before proceeding to the next task.
+6. Preserve all existing working features and integrations.
+7. Do not delete, reset, recreate, or destructively migrate existing databases.
+8. Never delete historical accounting transactions, invoices, tax records, or financial reports.
+9. Never modify posted financial transactions silently. Use controlled reversal or adjustment transactions where corrections are necessary.
+10. Never use hardcoded sample data, mock results, or demo-only screens as substitutes for real business data.
+11. Connect every new feature to the actual data layer and business logic.
+12. Do not introduce duplicate calculations or conflicting financial rules.
+13. Reuse existing accounting services and calculation engines wherever possible.
+14. Use precise decimal arithmetic for all monetary and tax calculations. Avoid Float or Double for financial values.
+15. Apply database transactions to operations that update multiple related records.
+16. Add appropriate validation, error handling, logging, and permission checks.
+17. Maintain backward compatibility with existing data wherever possible.
+18. Do not claim that a feature or test works unless it has actually been implemented or executed.
+19. If a task is blocked by a missing dependency or unavailable external service, explain the blocker and continue with independent tasks.
+20. Do not proceed to Phase 5 or Phase 6.
+
+IMPORTANT:
+The application supports Local Mode and External Mode. Inspect both modes and implement the reporting and tax functionality consistently with the existing architecture.
+
+Do not assume that Local Mode and External Mode automatically synchronize their databases. Do not introduce automatic synchronization unless an existing synchronization mechanism is found and its behavior is verified.
+
+---
+
+2. PHASE 4 IMPLEMENTATION SEQUENCE
+
+Execute the following tasks in order.
+
+STEP 0 — REPORTING AND TAX SYSTEM AUDIT
+
+Before changing code, inspect:
+
+- Existing reports and report screens.
+- Dashboard statistics and financial summaries.
+- Sales reports.
+- Purchase reports.
+- Customer statements.
+- Supplier statements.
+- Expense reports.
+- Cash and bank reports.
+- Profit and loss calculations.
+- Balance sheet calculations.
+- Trial balance.
+- General ledger.
+- Journal entries.
+- Tax settings and tax calculations.
+- Sales invoices and purchase invoices.
+- Existing tax fields and tax rates.
+- Accounting periods and closing procedures.
+- Database entities, tables, DAOs, repositories, API endpoints, and backend services.
+- Existing PDF, Excel, CSV, and printing capabilities.
+- User permissions and access control.
+- Local Mode and External Mode implementations.
+
+Identify:
+
+1. Features that already work.
+2. Features that are partially implemented.
+3. Features that are missing.
+4. Incorrect or duplicated calculations.
+5. Inconsistent reporting between Local Mode and External Mode.
+6. Missing database fields or relationships.
+7. Existing limitations and dependencies.
+
+Create a concise internal implementation checklist and then proceed to actual implementation.
+
+Do not unnecessarily replace working report engines.
+
+STEP 1 — REPORTING ARCHITECTURE AND SHARED FILTERS
+
+Build or improve a reusable reporting architecture.
+
+Requirements:
+
+- Centralized reporting services.
+- Consistent report data models.
+- Reusable date filters.
+- Financial period filters.
+- Branch filters if supported.
+- Warehouse filters where relevant.
+- Customer filters.
+- Supplier filters.
+- Account filters.
+- Product filters where relevant.
+- Payment method filters.
+- Transaction status filters.
+- Search and sorting.
+- Pagination for large datasets.
+- Loading, empty, and error states.
+
+All reports must use the same underlying business rules as the accounting engine.
+
+Date handling must be consistent, including inclusive and exclusive boundaries where appropriate.
+
+Avoid loading the entire database into memory for large reports. Use database queries, aggregation, and pagination where appropriate.
+
+STEP 2 — ADVANCED FINANCIAL REPORTS
+
+Implement or improve the following financial reports:
+
+A. Trial Balance
+
+Display:
+
+- Account code.
+- Account name.
+- Opening debit and credit balances.
+- Period debit movements.
+- Period credit movements.
+- Closing debit balance.
+- Closing credit balance.
+
+Requirements:
+
+- Use posted accounting entries only, according to existing accounting policies.
+- Ensure total debit equals total credit.
+- Support date and account filters.
+- Provide account-level drill-down where possible.
+
+B. General Ledger
+
+Display:
+
+- Transaction date.
+- Journal or document number.
+- Description.
+- Reference.
+- Debit.
+- Credit.
+- Running balance.
+
+Requirements:
+
+- Filter by account and date range.
+- Open the original transaction when supported.
+- Preserve traceability to source documents.
+- Handle opening balances correctly.
+
+C. Profit and Loss Statement
+
+Display:
+
+- Revenue.
+- Sales returns.
+- Cost of goods sold.
+- Gross profit.
+- Operating expenses.
+- Other income.
+- Other expenses.
+- Net profit or loss.
+
+Requirements:
+
+- Use the existing chart of accounts and accounting rules.
+- Respect financial periods.
+- Avoid counting draft or unposted transactions unless explicitly required by the existing business policy.
+- Do not double-count inventory costs, returns, or expenses.
+- Support comparison with a previous period when possible.
+
+D. Balance Sheet
+
+Display:
+
+- Current assets.
+- Non-current assets, if supported.
+- Liabilities.
+- Equity.
+- Retained earnings.
+- Net profit or loss as appropriate.
+
+Requirements:
+
+- Verify the accounting equation:
+  
+  Assets = Liabilities + Equity
+
+- Use balances as of the selected reporting date.
+
+- Respect year-end closing rules.
+
+- Avoid duplicating current-period profit in equity.
+
+E. Cash Flow Report
+
+If the accounting structure supports it, implement a cash flow report with:
+
+- Operating activities.
+- Investing activities.
+- Financing activities.
+- Opening cash balance.
+- Cash inflows.
+- Cash outflows.
+- Closing cash balance.
+
+Do not fabricate classifications. Use existing account classifications and documented rules.
+
+If the system does not contain enough information for a reliable cash flow statement, report the limitation and implement only the reliable components.
+
+F. Financial Period Comparison
+
+Allow comparison between:
+
+- Current period.
+- Previous period.
+- Selected custom periods.
+
+Display:
+
+- Amounts.
+- Differences.
+- Percentage changes when mathematically valid.
+
+Avoid division-by-zero errors.
+
+STEP 3 — SALES, PURCHASES, AND OPERATIONAL REPORTS
+
+Implement or improve:
+
+A. Sales Reports
+
+- Sales by date.
+- Sales by customer.
+- Sales by product.
+- Sales by branch, if supported.
+- Sales by payment method.
+- Sales returns.
+- Discounts.
+- Tax amounts.
+- Net sales.
+- Outstanding customer balances.
+
+B. Purchase Reports
+
+- Purchases by date.
+- Purchases by supplier.
+- Purchases by product.
+- Purchase returns.
+- Discounts.
+- Tax amounts.
+- Net purchases.
+- Outstanding supplier balances.
+
+C. Customer Reports
+
+- Customer statement.
+- Opening balance.
+- Invoices.
+- Receipts.
+- Returns.
+- Adjustments.
+- Outstanding balance.
+- Transaction history.
+
+D. Supplier Reports
+
+- Supplier statement.
+- Opening balance.
+- Purchase invoices.
+- Payments.
+- Returns.
+- Adjustments.
+- Outstanding balance.
+- Transaction history.
+
+E. Expenses Reports
+
+- Expenses by category.
+- Expenses by date.
+- Expenses by account.
+- Payment method.
+- Total expenses.
+- Expense comparison by period.
+
+F. Inventory Reports
+
+Integrate with the existing Phase 3 inventory implementation.
+
+Where the relevant data exists, provide:
+
+- Stock balance by warehouse.
+- Stock movement report.
+- Inventory valuation.
+- Low-stock report.
+- Expired products.
+- Products approaching expiry.
+- Inventory adjustments.
+- Physical inventory differences.
+- Stock transfer history.
+
+IMPORTANT:
+Do not implement a separate inventory calculation engine. Reuse the existing inventory services and costing method.
+
+STEP 4 — TAX CONFIGURATION AND TAX ENGINE AUDIT
+
+Inspect the existing tax implementation before introducing changes.
+
+Determine:
+
+- Whether taxes are inclusive or exclusive.
+- Whether multiple tax rates are supported.
+- Whether products have individual tax settings.
+- Whether customers or suppliers have tax exemptions.
+- Whether invoices store tax snapshots.
+- Whether tax rates can change over time.
+- Whether purchase tax and sales tax are treated separately.
+- Whether tax accounts are configured in the chart of accounts.
+
+Preserve existing valid tax rules.
+
+Do not assume a specific country's tax legislation or tax rate.
+
+Tax rates, tax types, exemptions, and reporting formats must be configurable.
+
+If jurisdiction-specific legal requirements are not available, implement a configurable tax framework and clearly document that legal compliance must be verified for the target jurisdiction.
+
+STEP 5 — ADVANCED TAX MANAGEMENT
+
+Implement or improve the following capabilities where supported by the existing system:
+
+A. Tax Configuration
+
+Support configurable:
+
+- Tax name.
+- Tax code.
+- Tax rate.
+- Tax type.
+- Active/inactive status.
+- Effective start date.
+- Effective end date.
+- Tax-inclusive or tax-exclusive calculation.
+- Exemption settings.
+- Associated accounting accounts.
+
+Prevent invalid or overlapping configurations where they would cause ambiguous calculations.
+
+B. Tax Calculation
+
+Implement reliable tax calculations for:
+
+- Sales invoices.
+- Purchase invoices.
+- Sales returns.
+- Purchase returns.
+- Discounts.
+- Tax-inclusive pricing.
+- Tax-exclusive pricing.
+- Tax-exempt transactions.
+
+Requirements:
+
+- Use decimal arithmetic.
+- Define and consistently apply rounding rules.
+- Prevent duplicated tax calculations.
+- Validate tax rates and taxable amounts.
+- Preserve the applied tax rate and calculated tax amount in posted documents.
+- Historical invoices must retain their original tax calculation even if tax settings change later.
+
+C. Tax Accounting Integration
+
+Ensure tax transactions are correctly reflected in accounting entries.
+
+Examples:
+
+- Sales tax payable.
+- Recoverable purchase tax, if applicable.
+- Tax adjustments.
+- Tax-related credit notes.
+
+Use the existing chart of accounts.
+
+Do not invent accounting accounts or silently change account mappings.
+
+Ensure journal entries remain balanced.
+
+D. Tax Exemptions and Special Cases
+
+Where supported by the business requirements, handle:
+
+- Tax-exempt customers.
+- Tax-exempt products.
+- Zero-rated transactions.
+- Tax adjustments.
+- Partial returns.
+- Mixed-tax invoices.
+
+Keep the rules configurable and auditable.
+
+STEP 6 — TAX REPORTS AND TAX RECONCILIATION
+
+Implement tax reports based on actual posted transactions.
+
+Provide:
+
+- Sales tax report.
+- Purchase tax report.
+- Tax collected.
+- Recoverable tax, where applicable.
+- Tax-exempt transactions.
+- Zero-rated transactions.
+- Tax adjustments.
+- Tax totals by rate.
+- Tax totals by period.
+- Tax details by invoice.
+- Tax summary for a selected period.
+
+Add reconciliation between:
+
+1. Tax calculated on invoices.
+2. Tax recorded in accounting journal entries.
+3. Tax balances in the relevant general ledger accounts.
+4. Tax report totals.
+
+Investigate and report discrepancies rather than automatically changing posted records.
+
+Support exportable reconciliation details.
+
+STEP 7 — DASHBOARD AND MANAGEMENT ANALYTICS
+
+Improve the existing dashboard using actual data.
+
+Provide relevant indicators such as:
+
+- Total sales.
+- Net sales.
+- Total purchases.
+- Gross profit.
+- Net profit.
+- Total expenses.
+- Customer receivables.
+- Supplier payables.
+- Cash and bank balances.
+- Inventory value.
+- Tax payable.
+- Tax recoverable, where applicable.
+
+Where appropriate, provide:
+
+- Daily sales chart.
+- Monthly sales chart.
+- Revenue and expense comparison.
+- Profit trends.
+- Top-selling products.
+- Top customers.
+- Outstanding balances.
+- Inventory alerts.
+
+Requirements:
+
+- Use actual database data.
+- Provide date filters.
+- Avoid expensive repeated queries.
+- Use efficient aggregation.
+- Respect user permissions.
+- Display clear loading and error states.
+- Ensure totals match their corresponding detailed reports.
+
+Do not use random or hardcoded dashboard values.
+
+STEP 8 — REPORT EXPORT AND PRINTING
+
+Inspect the current export and printing implementation.
+
+Implement or improve:
+
+PDF Export
+
+- Report title.
+- Company information where available.
+- Selected date range.
+- Applied filters.
+- Generation date.
+- Report data.
+- Totals and summaries.
+- Page numbers where supported.
+
+Excel Export
+
+Provide structured worksheets with:
+
+- Clear column headings.
+- Correct numeric values.
+- Date formatting.
+- Totals.
+- Suitable worksheet names.
+
+CSV Export
+
+Provide:
+
+- Proper encoding.
+- Correct separators.
+- Consistent column headings.
+- Correct handling of special characters.
+
+Printing
+
+Ensure reports can be prepared for printing using the existing Android printing architecture or a suitable implementation.
+
+Requirements:
+
+- Exported results must match the displayed report.
+- Respect access permissions.
+- Handle large reports efficiently.
+- Handle file storage and sharing permissions correctly.
+- Never expose confidential information through public file locations.
+
+Do not add unnecessary libraries if an existing solution already works.
+
+STEP 9 — REPORT SECURITY AND PERMISSIONS
+
+Review report access permissions.
+
+Requirements:
+
+- Restrict financial reports to authorized roles.
+- Restrict tax configuration to authorized users.
+- Restrict tax reports according to the existing permission model.
+- Prevent unauthorized access to customer and supplier financial data.
+- Apply the same permission checks on the backend, not only in the UI.
+- Avoid exposing sensitive financial information in logs.
+- Validate all report filters and API parameters.
+- Prevent users from accessing data outside their authorized company, branch, or scope where such isolation exists.
+
+Never rely exclusively on hidden buttons or UI restrictions for security.
+
+STEP 10 — LOCAL MODE AND EXTERNAL MODE CONSISTENCY
+
+Inspect and test both application modes independently.
+
+Local Mode
+
+Verify:
+
+- SQLite/Room queries.
+- Local reporting services.
+- Tax calculations.
+- Financial report calculations.
+- Export functionality.
+- Database migrations.
+
+External Mode
+
+Verify:
+
+- Backend API endpoints.
+- Authentication and authorization.
+- Request validation.
+- Prisma/database queries.
+- Tax calculations.
+- Financial report calculations.
+- Pagination.
+- Error handling.
+- Export functionality where supported.
+
+Requirements:
+
+- Use the correct architecture for each mode.
+- Do not bypass existing repositories.
+- Do not make UI components directly access databases.
+- Do not assume both modes share the same database.
+- Do not claim that both modes are consistent unless both have been tested.
+
+Where a feature cannot be supported in one mode, document the reason and avoid presenting it as fully functional.
+
+STEP 11 — DATABASE MIGRATIONS AND DATA PROTECTION
+
+Inspect existing database versions and migration history.
+
+If schema changes are required:
+
+- Create versioned Room migrations.
+- Create appropriate Prisma migrations for the external backend.
+- Preserve existing records.
+- Add indexes where justified by query performance.
+- Add constraints where appropriate.
+- Preserve foreign-key relationships.
+- Use safe defaults for newly introduced fields.
+- Avoid destructive migration operations.
+
+Do not use:
+
+- DROP TABLE as a shortcut.
+- Database reset commands.
+- Unnecessary table recreation.
+- Data deletion to fix migration errors.
+
+Ensure existing installations can upgrade safely.
+
+STEP 12 — AUTOMATED TESTING
+
+Create and execute tests for the implemented features.
+
+Financial Reports
+
+Test:
+
+- Trial balance debit/credit equality.
+- General ledger running balances.
+- Profit and loss totals.
+- Balance sheet equation.
+- Opening balances.
+- Period filtering.
+- Returns and adjustments.
+- Posted versus unposted transactions.
+
+Tax
+
+Test:
+
+- Tax-inclusive calculations.
+- Tax-exclusive calculations.
+- Multiple tax rates.
+- Zero-rated transactions.
+- Exempt transactions.
+- Discounts.
+- Partial returns.
+- Rounding.
+- Historical tax snapshots.
+- Tax accounting entries.
+- Tax reconciliation.
+
+Operational Reports
+
+Test:
+
+- Sales reports.
+- Purchase reports.
+- Customer statements.
+- Supplier statements.
+- Expense reports.
+- Inventory reports.
+- Dashboard totals.
+
+Export
+
+Test:
+
+- PDF generation.
+- Excel generation.
+- CSV generation.
+- Correct report totals.
+- Correct date and filter handling.
+
+Security
+
+Test:
+
+- Unauthorized report access.
+- Unauthorized tax configuration.
+- Backend permission enforcement.
+- Invalid filters.
+- Cross-company or cross-branch access where applicable.
+
+Modes
+
+Run relevant tests separately for:
+
+- Local Mode.
+- External Mode.
+
+Do not mark a test as PASS unless it has actually been executed successfully.
+
+Use the following statuses:
+
+- PASS: Implemented and successfully tested.
+- FAIL: Test executed and failed.
+- NOT RUN: Test was not executed.
+- BLOCKED: Test could not be executed because of a documented blocker.
+
+STEP 13 — FINAL RECONCILIATION AND ACCEPTANCE
+
+Perform a final reconciliation using real test data or safe test fixtures.
+
+Verify:
+
+1. Trial balance debit equals credit.
+2. Balance sheet assets equal liabilities plus equity.
+3. Profit and loss agrees with the underlying posted accounting transactions.
+4. Sales reports match posted sales documents.
+5. Purchase reports match posted purchase documents.
+6. Customer statements match customer ledger balances.
+7. Supplier statements match supplier ledger balances.
+8. Tax reports match invoice tax snapshots.
+9. Tax ledger balances reconcile with tax reports.
+10. Inventory reports agree with the existing inventory ledger and valuation engine.
+11. Dashboard totals agree with their corresponding reports.
+12. PDF, Excel, and CSV exports agree with displayed report data.
+13. Local Mode and External Mode have been independently verified.
+
+Never alter historical transactions merely to force reconciliation.
+
+Document every discrepancy and its root cause.
+
+---
+
+3. UI AND USER EXPERIENCE REQUIREMENTS
+
+Use the existing design system and UI conventions.
+
+Requirements:
+
+- Maintain Material 3 styling if already used.
+- Support Arabic and English if localization already exists.
+- Support right-to-left layout for Arabic.
+- Use consistent currency formatting.
+- Use readable date formats.
+- Provide responsive report layouts.
+- Provide clear filters and date selection.
+- Provide meaningful empty states.
+- Provide clear validation messages.
+- Avoid unnecessary redesign of unrelated screens.
+
+All screens must be functional and connected to real services.
+
+Do not create decorative charts or buttons that do nothing.
+
+---
+
+4. IMPLEMENTATION QUALITY REQUIREMENTS
+
+For every implemented feature:
+
+- Follow the existing architecture.
+- Use appropriate separation of concerns.
+- Keep business logic out of UI components.
+- Reuse existing repositories and services.
+- Avoid duplicated calculations.
+- Handle null and missing data safely.
+- Handle API failures and database errors.
+- Add meaningful logging without exposing sensitive data.
+- Add tests for important business rules.
+- Update documentation when needed.
+
+Do not introduce breaking changes without a clear technical necessity.
+
+Do not change unrelated functionality.
+
+---
+
+5. SEQUENTIAL EXECUTION CONTROL
+
+This section is mandatory.
+
+Execute the implementation in the following order:
+
+STEP 0 → STEP 1 → STEP 2 → STEP 3 → STEP 4 → STEP 5 → STEP 6 → STEP 7 → STEP 8 → STEP 9 → STEP 10 → STEP 11 → STEP 12 → STEP 13.
+
+For EACH step:
+
+1. Inspect the relevant existing implementation.
+2. Identify the exact files that need changes.
+3. Implement the required functionality.
+4. Integrate it with the existing application.
+5. Run relevant tests or validation.
+6. Fix errors caused by the implementation.
+7. Summarize what was completed.
+8. Record any remaining limitation.
+9. Proceed to the next step only after the current step is sufficiently verified.
+
+Do not merely describe what should be done.
+
+Do not skip a step silently.
+
+If a step is blocked, explain the exact reason, mark it BLOCKED, and continue with independent steps where safe.
+
+Do not stop after STEP 0 or after generating a checklist.
+
+Continue implementing the phase until all feasible tasks have been completed.
+
+---
+
+6. GIT AND CHANGE SAFETY
+
+Before significant changes:
+
+- Inspect the current Git status if Git is available.
+- Preserve existing user modifications.
+- Do not overwrite unrelated work.
+- Recommend creating a backup or a dedicated branch named:
+
+feature/phase-4-advanced-reporting-tax
+
+Do not discard uncommitted changes.
+
+Do not commit or push changes unless explicitly authorized.
+
+---
+
+7. FINAL DELIVERY REPORT
+
+At the end, provide a detailed report containing:
+
+A. Implementation Summary
+
+List all implemented features.
+
+B. Modified Files
+
+List the actual files created or modified, with a short explanation of each.
+
+C. Database Changes
+
+List:
+
+- Room migrations.
+- Prisma migrations.
+- New or modified entities.
+- New indexes or constraints.
+- Data preservation measures.
+
+D. API Changes
+
+List new or modified endpoints, request models, response models, validation, and permission checks.
+
+E. UI Changes
+
+List new or modified screens, filters, charts, and export features.
+
+F. Test Results
+
+Provide a table containing:
+
+Feature| Local Mode| External Mode| Notes
+Trial Balance| PASS/FAIL/NOT RUN/BLOCKED| PASS/FAIL/NOT RUN/BLOCKED| 
+General Ledger| | | 
+Profit and Loss| | | 
+Balance Sheet| | | 
+Sales Reports| | | 
+Purchase Reports| | | 
+Tax Calculations| | | 
+Tax Reports| | | 
+Tax Reconciliation| | | 
+Dashboard| | | 
+PDF Export| | | 
+Excel Export| | | 
+CSV Export| | | 
+Permissions| | | 
+
+Use only verified test results.
+
+G. Remaining Issues
+
+List unresolved problems, limitations, and blocked tasks.
+
+H. Manual Verification
+
+Provide practical steps for manually checking the implemented functionality.
+
+I. Phase Completion Status
+
+Choose one:
+
+- COMPLETED: All applicable tasks have been implemented and verified.
+- PARTIALLY COMPLETED: Some tasks remain incomplete or blocked.
+- NOT COMPLETED: The phase could not be implemented successfully.
+
+Explain the reason for the selected status.
+
+---
+
+8. FINAL RESTRICTIONS
+
+- Do not start Phase 5.
+- Do not start Phase 6.
+- Do not rebuild the application from scratch.
+- Do not replace the existing database.
+- Do not delete historical financial or tax data.
+- Do not fabricate tax laws or tax rates.
+- Do not fabricate report values.
+- Do not claim unexecuted tests passed.
+- Do not leave demo-only functionality.
+- Do not silently ignore errors.
+- Do not stop at planning; implement actual code changes.
+
+YOUR PRIMARY OBJECTIVE:
+
+Deliver a reliable, integrated, secure, and tested Advanced Reporting & Tax Improvements implementation inside the existing ERP-System-Mobile project, following the exact sequential execution order above while preserving all existing data and functionality.

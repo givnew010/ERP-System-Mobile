@@ -174,6 +174,7 @@ class SqliteBackupManager(
                 dao.getProductBatches().size +
                 dao.getStockCountSessions().size +
                 dao.getAllStockCountItems().size +
+                dao.getTaxConfigs().size +
                 dao.getAllAuditLogs().size +
                 dao.getAllSequences().size
         }
@@ -314,7 +315,8 @@ class SqliteBackupManager(
             }
 
             val requiredTables = when {
-                version >= 5 -> AppDatabase.ALL_TABLE_NAMES
+                version >= 6 -> AppDatabase.ALL_TABLE_NAMES
+                version == 5 -> AppDatabase.CORE_V1_TABLE_NAMES + AppDatabase.PHASE2_TABLE_NAMES + AppDatabase.PHASE3_TABLE_NAMES
                 version == 4 -> AppDatabase.CORE_V1_TABLE_NAMES + AppDatabase.PHASE2_TABLE_NAMES
                 else -> AppDatabase.CORE_V1_TABLE_NAMES
             }

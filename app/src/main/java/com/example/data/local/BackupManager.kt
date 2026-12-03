@@ -63,6 +63,7 @@ data class FullBackupPayload(
     val expenses: List<ExpenseEntity> = emptyList(),
     val openingBalanceBatches: List<OpeningBalanceBatchEntity> = emptyList(),
     val openingBalanceLines: List<OpeningBalanceLineEntity> = emptyList(),
+    val taxConfigs: List<TaxConfigEntity> = emptyList(),
     val auditLogs: List<AuditLogEntity> = emptyList(),
     val sequences: List<SequenceEntity> = emptyList()
 )
@@ -123,6 +124,7 @@ class BackupManager(
                 expenses = dao.getExpenses(),
                 openingBalanceBatches = dao.getOpeningBalanceBatches(),
                 openingBalanceLines = dao.getAllOpeningBalanceLines(),
+                taxConfigs = dao.getTaxConfigs(),
                 auditLogs = dao.getAllAuditLogs(),
                 sequences = dao.getAllSequences()
             )
@@ -226,6 +228,7 @@ class BackupManager(
                 if (payload.expenses.isNotEmpty()) dao.insertAllExpenses(payload.expenses)
                 if (payload.openingBalanceBatches.isNotEmpty()) dao.insertAllOpeningBalanceBatches(payload.openingBalanceBatches)
                 if (payload.openingBalanceLines.isNotEmpty()) dao.insertAllOpeningBalanceLines(payload.openingBalanceLines)
+                if (payload.taxConfigs.isNotEmpty()) dao.insertAllTaxConfigs(payload.taxConfigs)
                 if (payload.auditLogs.isNotEmpty()) dao.insertAllAuditLogs(payload.auditLogs)
                 if (payload.sequences.isNotEmpty()) dao.insertAllSequences(payload.sequences)
                 dao.insertAuditLog(

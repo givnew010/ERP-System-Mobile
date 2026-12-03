@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">نظام البسيط المحاسبي والمخزني</string>
+    <string name="section_tax_management">إدارة الضرائب</string>
+    <string name="section_reports_purchases">تقارير المشتريات</string>
+    <string name="section_reports_expenses">تقارير المصروفات</string>
+    <string name="section_reports_tax">التقارير الضريبية</string>
+    <string name="tax_immutability_notice">تعديل نسب أو إعدادات الضرائب يسري على المعاملات الجديدة فقط؛ تحتفظ الفواتير والمصاريف المرحّلة سابقاً بلقطاتها التاريخية دون تغيير.</string>
+    <string name="tax_legal_disclaimer">الإقرار الضريبي يُعد لأغراض المراجعة المحاسبية الداخلية وفق اللقطات المرحّلة، ويجب التحقق من المتطلبات النظامية للجهة الضريبية قبل التقديم الرسمي.</string>
 </resources>

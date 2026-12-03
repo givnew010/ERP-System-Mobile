@@ -245,7 +245,8 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                     AppSection.DASHBOARD -> DashboardScreen(
                                         state = state,
                                         onNavigate = { vm.selectSection(it) },
-                                        onRefresh = { vm.refreshAll() }
+                                        onRefresh = { vm.refreshAll() },
+                                        onApplyFilter = { f, t, b -> vm.loadDashboardSummary(f, t, b) }
                                     )
                                     AppSection.CUSTOMERS -> CustomersScreen(state, vm)
                                     AppSection.SALES_INVOICE -> SalesInvoiceScreen(state, vm)
@@ -268,11 +269,15 @@ fun AccountingApp(vm: AccountingViewModel = viewModel()) {
                                     AppSection.EXPENSES -> ExpensesScreen(state, vm)
                                     AppSection.OPENING_BALANCES -> OpeningBalancesScreen(state, vm)
                                     AppSection.FISCAL_PERIODS -> FiscalPeriodsScreen(state, vm)
+                                    AppSection.TAX_MANAGEMENT -> TaxManagementScreen(state, vm)
                                     AppSection.REPORTS_SALES,
+                                    AppSection.REPORTS_PURCHASES,
                                     AppSection.REPORTS_PRODUCTS,
                                     AppSection.REPORTS_SUPPLIERS,
                                     AppSection.REPORTS_CUSTOMERS,
+                                    AppSection.REPORTS_EXPENSES,
                                     AppSection.REPORTS_FINANCIAL,
+                                    AppSection.REPORTS_TAX,
                                     AppSection.REPORTS_AGING -> ReportsScreen(state, vm, state.activeSection)
                                     AppSection.SETTINGS_USERS,
                                     AppSection.SETTINGS_CURRENCIES,

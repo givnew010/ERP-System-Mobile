@@ -218,6 +218,52 @@ async function main() {
     });
   }
 
+  const taxOutputAcc = await prisma.account.findUnique({ where: { code: '6101' } });
+  const taxInputAcc = await prisma.account.findUnique({ where: { code: '6102' } });
+  const defaultTaxes = [
+    {
+      code: 'VAT15',
+      name: 'ضريبة القيمة المضافة',
+      rate: 0.15,
+      taxType: 'VAT',
+      calculationMode: 'EXCLUSIVE',
+      isDefault: true,
+      isActive: true,
+      description: 'الضريبة القياسية الافتراضية 15% (غير شاملة للضريبة)',
+    },
+    {
+      code: 'ZERO',
+      name: 'خاضع بنسبة صفرية (0%)',
+      rate: 0.0,
+      taxType: 'ZERO_RATED',
+      calculationMode: 'EXCLUSIVE',
+      isDefault: false,
+      isActive: true,
+      description: 'معاملات خاضعة للضريبة بنسبة 0%',
+    },
+    {
+      code: 'EXEMPT',
+      name: 'معفى من الضريبة',
+      rate: 0.0,
+      taxType: 'EXEMPT',
+      calculationMode: 'EXCLUSIVE',
+      isDefault: false,
+      isActive: true,
+      description: 'معاملات وأصناف معفاة من الضريبة',
+    },
+  ];
+  for (const t of defaultTaxes) {
+    await prisma.taxConfig.upsert({
+      where: { code: t.code },
+      update: {},
+      create: {
+        ...t,
+        salesAccountId: taxOutputAcc?.id ?? null,
+        purchaseAccountId: taxInputAcc?.id ?? null,
+      },
+    });
+  }
+
   for (const seq of [
     'sales_invoice',
     'purchase_invoice',

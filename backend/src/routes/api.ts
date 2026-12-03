@@ -3,9 +3,9 @@ import { AccountType, Prisma, SystemAccountKey } from '@prisma/client';
 import {
   prisma,
   DomainError,
-  computeTaxAndNet,
   dec,
   findFinancialPeriodForDate,
+  formatDateIso,
   getSystemAccountId,
   nextSequence,
   postSalesInvoice,
@@ -16,6 +16,11 @@ import {
   toBaseAmount,
   toUtcDateOnly,
 } from '../services/accountingService';
+import {
+  computeInvoiceLinesTax,
+  resolveHeaderTaxProfile,
+} from '../services/taxPhase4Service';
+import { getDashboardSummary } from '../services/reportingPhase4Service';
 import { getAccountsTree } from '../services/accountingPhase2Service';
 import {
   assertUniqueBarcode,
@@ -23,6 +28,7 @@ import {
 } from '../services/inventoryPhase3Service';
 import phase2Routes from './phase2Routes';
 import phase3Routes from './phase3Routes';
+import phase4Routes from './phase4Routes';
 import {
   buildSectionPermissionsDto,
   issueJwt,
@@ -306,94 +312,22 @@ router.get(
   requirePermission('dashboard', 'view'),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
-    const branchFilter = canAccessAllBranches(auth)
-      ? {}
-      : { branchId: auth.branchId };
-
-    const [
-      salesRows,
-      purchasesRows,
-      salesReturnsRows,
-      purchaseReturnsRows,
-      productsCount,
-      customersCount,
-      suppliersCount,
-      stocks,
-      cashAccId,
-    ] = await Promise.all([
-      prisma.invoiceSales.findMany({
-        where: { status: 'posted', ...branchFilter },
-        select: { netAmount: true, baseNetAmount: true },
-      }),
-      prisma.invoicePurchase.findMany({
-        where: { status: 'posted', ...branchFilter },
-        select: { netAmount: true, baseNetAmount: true },
-      }),
-      prisma.salesReturn.findMany({
-        where: { status: 'posted', ...branchFilter },
-        select: { netAmount: true, baseNetAmount: true },
-      }),
-      prisma.purchaseReturn.findMany({
-        where: { status: 'posted', ...branchFilter },
-        select: { netAmount: true, baseNetAmount: true },
-      }),
-      prisma.product.count(),
-      prisma.customer.count(),
-      prisma.supplier.count(),
-      prisma.productStock.findMany({
-        where: canAccessAllBranches(auth)
-          ? {}
-          : { warehouse: { branchId: auth.branchId } },
-        include: { productUnits: true },
-      }),
-      getSystemAccountId(SystemAccountKey.CASH).catch(() => null),
-    ]);
-
-    const sumBaseOrNet = (rows: Array<{ netAmount: number; baseNetAmount: Prisma.Decimal }>) =>
-      roundMoney(
-        rows.reduce((acc, r) => {
-          const base = Number(r.baseNetAmount ?? 0);
-          return acc.add(dec(base > 0 ? base : r.netAmount));
-        }, new Prisma.Decimal(0))
-      );
-
-    const inventoryValue = roundMoney(
-      stocks.reduce((sum, st) => {
-        const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
-        const avg = Number(st.avgCostBase) > 0 ? Number(st.avgCostBase) : Number(base?.costPrice ?? 0);
-        return sum.add(dec(st.quantity).mul(dec(avg)));
-      }, new Prisma.Decimal(0))
-    );
-
-    let cashBalance = 0;
-    if (cashAccId) {
-      const cashLines = await prisma.journalLine.findMany({
-        where: {
-          accountId: cashAccId,
-          ...branchFilter,
-          journalEntry: { status: { in: ['posted', 'reversed'] } },
-        },
-        select: { debit: true, credit: true },
-      });
-      const totalD = cashLines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0));
-      const totalC = cashLines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0));
-      cashBalance = roundMoney(totalD.sub(totalC));
+    const qBranchId = req.query.branchId ? parsePositiveId(req.query.branchId) : null;
+    if (qBranchId && !(await enforceBranchAccess(req, res, qBranchId))) return;
+    const effectiveBranchId = canAccessAllBranches(auth) ? qBranchId : auth.branchId;
+    const qWarehouseId = req.query.warehouseId ? parsePositiveId(req.query.warehouseId) : null;
+    if (qWarehouseId) {
+      const whBranch = await resolveWarehouseBranchId(qWarehouseId);
+      if (!(await enforceBranchAccess(req, res, whBranch))) return;
     }
 
-    res.json({
-      totalSales: sumBaseOrNet(salesRows),
-      postedSalesCount: salesRows.length,
-      totalPurchases: sumBaseOrNet(purchasesRows),
-      postedPurchasesCount: purchasesRows.length,
-      totalSalesReturns: sumBaseOrNet(salesReturnsRows),
-      totalPurchaseReturns: sumBaseOrNet(purchaseReturnsRows),
-      inventoryValue,
-      cashBalance,
-      productsCount,
-      customersCount,
-      suppliersCount,
-      lowStockCount: stocks.filter((s) => s.quantity <= 5).length,
+    const summary = await getDashboardSummary({
+      fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
+      toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
+      branchId: effectiveBranchId,
+      warehouseId: qWarehouseId,
     });
+    res.json(summary);
   })
 );
 
@@ -1018,6 +952,8 @@ router.post(
         openingBalance: body.openingBalance,
         balanceType: body.balanceType,
         currentBalance: body.openingBalance,
+        isTaxExempt: body.isTaxExempt,
+        taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
       },
     });
     await recordAuditLog('Customer', 'CREATE', req.auth!.id, null, created).catch(() => {});
@@ -1043,6 +979,8 @@ router.post(
             openingBalance: row.openingBalance,
             currentBalance: row.openingBalance,
             balanceType: row.balanceType,
+            isTaxExempt: row.isTaxExempt,
+            taxExemptionReason: row.isTaxExempt ? (row.taxExemptionReason ?? null) : null,
           },
         })
       );
@@ -1074,6 +1012,8 @@ router.put(
         isActive: body.isActive,
         openingBalance: body.openingBalance,
         balanceType: body.balanceType,
+        isTaxExempt: body.isTaxExempt,
+        taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
       },
     });
     res.json(updated);
@@ -1128,6 +1068,8 @@ router.post(
         openingBalance: body.openingBalance,
         balanceType: body.balanceType,
         currentBalance: body.openingBalance,
+        isTaxExempt: body.isTaxExempt,
+        taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
       },
     });
     res.status(201).json(created);
@@ -1153,6 +1095,8 @@ router.put(
         isActive: body.isActive,
         openingBalance: body.openingBalance,
         balanceType: body.balanceType,
+        isTaxExempt: body.isTaxExempt,
+        taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
       },
     });
     res.json(updated);
@@ -1225,6 +1169,8 @@ router.post(
         trackExpiry: body.trackExpiry,
         allowNegativeStock: body.allowNegativeStock ?? null,
         minStockLevel: body.minStockLevel,
+        taxConfigId: body.taxConfigId ?? null,
+        isTaxExempt: body.isTaxExempt,
       },
     });
     const baseUnit = body.units.find((u) => u.isBaseUnit) ?? body.units[0];
@@ -1306,50 +1252,80 @@ router.post(
       : auth.branchId;
 
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
+    const dateStr = formatDateIso(invDate);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
       body.currencyId,
       body.exchangeRate ?? null
     );
     const period = await findFinancialPeriodForDate(invDate);
     const no = await nextSequence('sales_invoice');
-    const totalAmount = roundMoney(
-      body.items.reduce(
-        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
-        new Prisma.Decimal(0)
-      ),
-      currency.decimal
-    );
-    const discountTotal = roundMoney(
-      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
-      currency.decimal
-    );
-    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
-    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
-    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+    const cust = body.customerId ? await prisma.customer.findUnique({ where: { id: body.customerId } }) : null;
+    const partnerIsTaxExempt = Boolean(cust?.isTaxExempt);
 
-    const salesItemsData = await Promise.all(
+    const headerProfile = await resolveHeaderTaxProfile({
+      documentDate: dateStr,
+      taxConfigId: body.taxConfigId ?? null,
+      taxCode: body.taxCode ?? null,
+      taxRate: body.taxRate ?? null,
+      isTaxInclusive: body.isTaxInclusive ?? null,
+      isTaxExempt: body.isTaxExempt ?? null,
+      partnerIsTaxExempt,
+    });
+
+    const resolvedStocks = await Promise.all(
       body.items.map(async (i) => {
-        let stockId = i.productStockId ?? 0;
-        if (!stockId && i.productId) {
-          const st = await ensureStockWithUnits(i.productId, body.warehouseId);
-          stockId = st.id;
+        let stock = i.productStockId
+          ? await prisma.productStock.findUnique({ where: { id: i.productStockId } })
+          : null;
+        if (!stock && i.productId) {
+          stock = await ensureStockWithUnits(i.productId, body.warehouseId);
         }
-        if (!stockId) {
-          throw new DomainError(400, 'معرف مخزون الصنف مطلوب');
-        }
-        return {
-          productStockId: stockId,
-          unitName: i.unitName,
-          factor: i.factor,
-          quantity: i.quantity,
-          price: i.price,
-          discount: i.discount,
-          batchId: i.batchId ?? null,
-          batchNo: i.batchNo ?? null,
-          expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
-        };
+        if (!stock) throw new DomainError(400, 'معرف مخزون الصنف مطلوب');
+        return { item: i, stock };
       })
     );
+
+    const { aggregate, lineProfiles } = await computeInvoiceLinesTax({
+      documentDate: dateStr,
+      headerProfile,
+      partnerIsTaxExempt,
+      decimals: currency.decimal,
+      items: resolvedStocks.map(({ item, stock }) => ({
+        productId: stock.productId,
+        quantity: item.quantity,
+        price: item.price,
+        discount: item.discount,
+        taxConfigId: item.taxConfigId ?? null,
+        taxRate: item.taxRate ?? null,
+        isTaxInclusive: item.isTaxInclusive ?? null,
+        isTaxExempt: item.isTaxExempt ?? null,
+      })),
+    });
+
+    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
+    const salesItemsData = resolvedStocks.map(({ item, stock }, idx) => {
+      const lr = aggregate.lines[idx];
+      const lp = lineProfiles[idx];
+      return {
+        productStockId: stock.id,
+        unitName: item.unitName,
+        factor: item.factor,
+        quantity: item.quantity,
+        price: item.price,
+        discount: item.discount,
+        taxConfigId: lp.taxConfigId,
+        taxCode: lp.code,
+        taxRate: lr.effectiveRate,
+        taxType: lr.taxType,
+        isTaxInclusive: lr.isInclusive,
+        isTaxExempt: lr.isExempt,
+        taxableAmount: lr.taxableAmount,
+        taxAmount: lr.taxAmount,
+        batchId: item.batchId ?? null,
+        batchNo: item.batchNo ?? null,
+        expiryDate: item.expiryDate ? toUtcDateOnly(item.expiryDate) : null,
+      };
+    });
 
     const created = await prisma.invoiceSales.create({
       data: {
@@ -1365,10 +1341,19 @@ router.post(
         currencyId: currency.id,
         exchangeRate: fxRate,
         financialPeriodId: period?.id ?? null,
-        totalAmount,
-        discountTotal,
-        taxAmount,
-        netAmount,
+        totalAmount: aggregate.totalAmount,
+        discountTotal: aggregate.discountTotal,
+        taxConfigId: headerProfile.taxConfigId,
+        taxCode: headerProfile.code,
+        taxName: headerProfile.name,
+        taxRate: headerProfile.rate,
+        taxType: headerProfile.taxType,
+        taxCalculationMode: headerProfile.calculationMode,
+        isTaxInclusive: headerProfile.isInclusive,
+        isTaxExempt: headerProfile.isExempt,
+        taxableAmount: aggregate.taxableAmount,
+        taxAmount: aggregate.taxAmount,
+        netAmount: aggregate.netAmount,
         baseNetAmount,
         paidAmount: 0,
         note: body.note ?? null,
@@ -1396,49 +1381,79 @@ router.put(
     const body = parseBody(salesInvoiceSchema, req, res);
     if (!body) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : existing.date ?? toUtcDateOnly(new Date());
+    const dateStr = formatDateIso(invDate);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
       body.currencyId,
       body.exchangeRate ?? null
     );
     const period = await findFinancialPeriodForDate(invDate);
-    const totalAmount = roundMoney(
-      body.items.reduce(
-        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
-        new Prisma.Decimal(0)
-      ),
-      currency.decimal
-    );
-    const discountTotal = roundMoney(
-      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
-      currency.decimal
-    );
-    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
-    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
-    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+    const cust = body.customerId ? await prisma.customer.findUnique({ where: { id: body.customerId } }) : null;
+    const partnerIsTaxExempt = Boolean(cust?.isTaxExempt);
 
-    const updatedSalesItems = await Promise.all(
+    const headerProfile = await resolveHeaderTaxProfile({
+      documentDate: dateStr,
+      taxConfigId: body.taxConfigId ?? null,
+      taxCode: body.taxCode ?? null,
+      taxRate: body.taxRate ?? null,
+      isTaxInclusive: body.isTaxInclusive ?? null,
+      isTaxExempt: body.isTaxExempt ?? null,
+      partnerIsTaxExempt,
+    });
+
+    const resolvedStocks = await Promise.all(
       body.items.map(async (i) => {
-        let stockId = i.productStockId ?? 0;
-        if (!stockId && i.productId) {
-          const st = await ensureStockWithUnits(i.productId, body.warehouseId);
-          stockId = st.id;
+        let stock = i.productStockId
+          ? await prisma.productStock.findUnique({ where: { id: i.productStockId } })
+          : null;
+        if (!stock && i.productId) {
+          stock = await ensureStockWithUnits(i.productId, body.warehouseId);
         }
-        if (!stockId) {
-          throw new DomainError(400, 'معرف مخزون الصنف مطلوب');
-        }
-        return {
-          productStockId: stockId,
-          unitName: i.unitName,
-          factor: i.factor,
-          quantity: i.quantity,
-          price: i.price,
-          discount: i.discount,
-          batchId: i.batchId ?? null,
-          batchNo: i.batchNo ?? null,
-          expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
-        };
+        if (!stock) throw new DomainError(400, 'معرف مخزون الصنف مطلوب');
+        return { item: i, stock };
       })
     );
+
+    const { aggregate, lineProfiles } = await computeInvoiceLinesTax({
+      documentDate: dateStr,
+      headerProfile,
+      partnerIsTaxExempt,
+      decimals: currency.decimal,
+      items: resolvedStocks.map(({ item, stock }) => ({
+        productId: stock.productId,
+        quantity: item.quantity,
+        price: item.price,
+        discount: item.discount,
+        taxConfigId: item.taxConfigId ?? null,
+        taxRate: item.taxRate ?? null,
+        isTaxInclusive: item.isTaxInclusive ?? null,
+        isTaxExempt: item.isTaxExempt ?? null,
+      })),
+    });
+
+    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
+    const updatedSalesItems = resolvedStocks.map(({ item, stock }, idx) => {
+      const lr = aggregate.lines[idx];
+      const lp = lineProfiles[idx];
+      return {
+        productStockId: stock.id,
+        unitName: item.unitName,
+        factor: item.factor,
+        quantity: item.quantity,
+        price: item.price,
+        discount: item.discount,
+        taxConfigId: lp.taxConfigId,
+        taxCode: lp.code,
+        taxRate: lr.effectiveRate,
+        taxType: lr.taxType,
+        isTaxInclusive: lr.isInclusive,
+        isTaxExempt: lr.isExempt,
+        taxableAmount: lr.taxableAmount,
+        taxAmount: lr.taxAmount,
+        batchId: item.batchId ?? null,
+        batchNo: item.batchNo ?? null,
+        expiryDate: item.expiryDate ? toUtcDateOnly(item.expiryDate) : null,
+      };
+    });
 
     await prisma.invoiceSalesItem.deleteMany({ where: { invoiceId: id } });
     const updated = await prisma.invoiceSales.update({
@@ -1452,10 +1467,19 @@ router.put(
         currencyId: currency.id,
         exchangeRate: fxRate,
         financialPeriodId: period?.id ?? null,
-        totalAmount,
-        discountTotal,
-        taxAmount,
-        netAmount,
+        totalAmount: aggregate.totalAmount,
+        discountTotal: aggregate.discountTotal,
+        taxConfigId: headerProfile.taxConfigId,
+        taxCode: headerProfile.code,
+        taxName: headerProfile.name,
+        taxRate: headerProfile.rate,
+        taxType: headerProfile.taxType,
+        taxCalculationMode: headerProfile.calculationMode,
+        isTaxInclusive: headerProfile.isInclusive,
+        isTaxExempt: headerProfile.isExempt,
+        taxableAmount: aggregate.taxableAmount,
+        taxAmount: aggregate.taxAmount,
+        netAmount: aggregate.netAmount,
         baseNetAmount,
         note: body.note ?? null,
         items: {
@@ -1523,26 +1547,44 @@ router.post(
       : auth.branchId;
 
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
+    const dateStr = formatDateIso(invDate);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
       body.currencyId,
       body.exchangeRate ?? null
     );
     const period = await findFinancialPeriodForDate(invDate);
     const invoiceNo = await nextSequence('purchase_invoice');
-    const totalAmount = roundMoney(
-      body.items.reduce(
-        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
-        new Prisma.Decimal(0)
-      ),
-      currency.decimal
-    );
-    const discountTotal = roundMoney(
-      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
-      currency.decimal
-    );
-    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
-    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
-    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+    const sup = await prisma.supplier.findUnique({ where: { id: body.supplierId } });
+    const partnerIsTaxExempt = Boolean(sup?.isTaxExempt);
+
+    const headerProfile = await resolveHeaderTaxProfile({
+      documentDate: dateStr,
+      taxConfigId: body.taxConfigId ?? null,
+      taxCode: body.taxCode ?? null,
+      taxRate: body.taxRate ?? null,
+      isTaxInclusive: body.isTaxInclusive ?? null,
+      isTaxExempt: body.isTaxExempt ?? null,
+      partnerIsTaxExempt,
+    });
+
+    const { aggregate, lineProfiles } = await computeInvoiceLinesTax({
+      documentDate: dateStr,
+      headerProfile,
+      partnerIsTaxExempt,
+      decimals: currency.decimal,
+      items: body.items.map((i) => ({
+        productId: i.productId,
+        quantity: i.quantity,
+        price: i.price,
+        discount: i.discount,
+        taxConfigId: i.taxConfigId ?? null,
+        taxRate: i.taxRate ?? null,
+        isTaxInclusive: i.isTaxInclusive ?? null,
+        isTaxExempt: i.isTaxExempt ?? null,
+      })),
+    });
+
+    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
 
     const created = await prisma.invoicePurchase.create({
       data: {
@@ -1556,21 +1598,28 @@ router.post(
         exchangeRate: fxRate,
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
-        total: netAmount,
-        totalAmount,
-        discountTotal,
-        taxAmount,
-        netAmount,
+        total: aggregate.netAmount,
+        totalAmount: aggregate.totalAmount,
+        discountTotal: aggregate.discountTotal,
+        taxConfigId: headerProfile.taxConfigId,
+        taxCode: headerProfile.code,
+        taxName: headerProfile.name,
+        taxRate: headerProfile.rate,
+        taxType: headerProfile.taxType,
+        taxCalculationMode: headerProfile.calculationMode,
+        isTaxInclusive: headerProfile.isInclusive,
+        isTaxExempt: headerProfile.isExempt,
+        taxableAmount: aggregate.taxableAmount,
+        taxAmount: aggregate.taxAmount,
+        netAmount: aggregate.netAmount,
         baseNetAmount,
         paidAmount: 0,
         note: body.note ?? null,
         status: 'draft',
         items: {
-          create: body.items.map((i) => {
-            const lineTotal = Math.max(
-              0,
-              roundMoney(dec(i.quantity).mul(dec(i.price)).sub(dec(i.discount)).toNumber(), currency.decimal)
-            );
+          create: body.items.map((i, idx) => {
+            const lr = aggregate.lines[idx];
+            const lp = lineProfiles[idx];
             return {
               productId: i.productId,
               unitId: i.unitId ?? null,
@@ -1578,8 +1627,16 @@ router.post(
               quantity: i.quantity,
               price: i.price,
               discount: i.discount,
-              total: lineTotal,
-              totalLineAmount: lineTotal,
+              total: lr.taxableAmount,
+              totalLineAmount: lr.taxableAmount,
+              taxConfigId: lp.taxConfigId,
+              taxCode: lp.code,
+              taxRate: lr.effectiveRate,
+              taxType: lr.taxType,
+              isTaxInclusive: lr.isInclusive,
+              isTaxExempt: lr.isExempt,
+              taxableAmount: lr.taxableAmount,
+              taxAmount: lr.taxAmount,
               batchNo: i.batchNo ?? null,
               manufacturingDate: i.manufacturingDate ? toUtcDateOnly(i.manufacturingDate) : null,
               expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
@@ -1607,25 +1664,43 @@ router.put(
     const body = parseBody(purchaseInvoiceSchema, req, res);
     if (!body) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : existing.date ?? toUtcDateOnly(new Date());
+    const dateStr = formatDateIso(invDate);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
       body.currencyId,
       body.exchangeRate ?? null
     );
     const period = await findFinancialPeriodForDate(invDate);
-    const totalAmount = roundMoney(
-      body.items.reduce(
-        (s, i) => s.add(dec(i.quantity).mul(dec(i.price))),
-        new Prisma.Decimal(0)
-      ),
-      currency.decimal
-    );
-    const discountTotal = roundMoney(
-      body.items.reduce((s, i) => s.add(dec(i.discount)), new Prisma.Decimal(0)),
-      currency.decimal
-    );
-    const taxable = Math.max(0, roundMoney(totalAmount - discountTotal, currency.decimal));
-    const { taxAmount, netAmount } = computeTaxAndNet(taxable, 0.15, currency.decimal);
-    const baseNetAmount = toBaseAmount(netAmount, fxRate);
+    const sup = await prisma.supplier.findUnique({ where: { id: body.supplierId } });
+    const partnerIsTaxExempt = Boolean(sup?.isTaxExempt);
+
+    const headerProfile = await resolveHeaderTaxProfile({
+      documentDate: dateStr,
+      taxConfigId: body.taxConfigId ?? null,
+      taxCode: body.taxCode ?? null,
+      taxRate: body.taxRate ?? null,
+      isTaxInclusive: body.isTaxInclusive ?? null,
+      isTaxExempt: body.isTaxExempt ?? null,
+      partnerIsTaxExempt,
+    });
+
+    const { aggregate, lineProfiles } = await computeInvoiceLinesTax({
+      documentDate: dateStr,
+      headerProfile,
+      partnerIsTaxExempt,
+      decimals: currency.decimal,
+      items: body.items.map((i) => ({
+        productId: i.productId,
+        quantity: i.quantity,
+        price: i.price,
+        discount: i.discount,
+        taxConfigId: i.taxConfigId ?? null,
+        taxRate: i.taxRate ?? null,
+        isTaxInclusive: i.isTaxInclusive ?? null,
+        isTaxExempt: i.isTaxExempt ?? null,
+      })),
+    });
+
+    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
 
     await prisma.invoicePurchaseItem.deleteMany({ where: { invoiceId: id } });
     const updated = await prisma.invoicePurchase.update({
@@ -1638,19 +1713,26 @@ router.put(
         exchangeRate: fxRate,
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
-        total: netAmount,
-        totalAmount,
-        discountTotal,
-        taxAmount,
-        netAmount,
+        total: aggregate.netAmount,
+        totalAmount: aggregate.totalAmount,
+        discountTotal: aggregate.discountTotal,
+        taxConfigId: headerProfile.taxConfigId,
+        taxCode: headerProfile.code,
+        taxName: headerProfile.name,
+        taxRate: headerProfile.rate,
+        taxType: headerProfile.taxType,
+        taxCalculationMode: headerProfile.calculationMode,
+        isTaxInclusive: headerProfile.isInclusive,
+        isTaxExempt: headerProfile.isExempt,
+        taxableAmount: aggregate.taxableAmount,
+        taxAmount: aggregate.taxAmount,
+        netAmount: aggregate.netAmount,
         baseNetAmount,
         note: body.note ?? null,
         items: {
-          create: body.items.map((i) => {
-            const lineTotal = Math.max(
-              0,
-              roundMoney(dec(i.quantity).mul(dec(i.price)).sub(dec(i.discount)).toNumber(), currency.decimal)
-            );
+          create: body.items.map((i, idx) => {
+            const lr = aggregate.lines[idx];
+            const lp = lineProfiles[idx];
             return {
               productId: i.productId,
               unitId: i.unitId ?? null,
@@ -1658,8 +1740,16 @@ router.put(
               quantity: i.quantity,
               price: i.price,
               discount: i.discount,
-              total: lineTotal,
-              totalLineAmount: lineTotal,
+              total: lr.taxableAmount,
+              totalLineAmount: lr.taxableAmount,
+              taxConfigId: lp.taxConfigId,
+              taxCode: lp.code,
+              taxRate: lr.effectiveRate,
+              taxType: lr.taxType,
+              isTaxInclusive: lr.isInclusive,
+              isTaxExempt: lr.isExempt,
+              taxableAmount: lr.taxableAmount,
+              taxAmount: lr.taxAmount,
               batchNo: i.batchNo ?? null,
               manufacturingDate: i.manufacturingDate ? toUtcDateOnly(i.manufacturingDate) : null,
               expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
@@ -1688,6 +1778,7 @@ router.post(
 
 // ==================== Phase 2 Routes (COA, Manual JEs, Vouchers, Expenses, Opening Balances, Periods, Aging/Cash Reports) ====================
 router.use(phase2Routes);
+router.use(phase4Routes);
 
 // ==================== Financial Reports & Audit Logs ====================
 router.get(

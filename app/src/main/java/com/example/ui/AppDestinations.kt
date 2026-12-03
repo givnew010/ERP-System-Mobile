@@ -48,16 +48,20 @@ enum class AppSection(
     OPENING_BALANCES("opening_balances", "الأرصدة الافتتاحية", "المحاسبة", Icons.Filled.LibraryAddCheck),
     FISCAL_PERIODS("fiscal_periods", "الفترات والإقفال", "المحاسبة", Icons.Filled.DateRange),
     REPORTS_SALES("reports_sales", "تقارير المبيعات", "التقارير", Icons.Filled.BarChart),
+    REPORTS_PURCHASES("reports_purchases", "تقارير المشتريات", "التقارير", Icons.Filled.ShoppingBag),
     REPORTS_PRODUCTS("reports_products", "تقارير المنتجات", "التقارير", Icons.Filled.Inventory),
     INVENTORY_VALUATION("inventory_valuation", "تقييم ومطابقة المخزون", "التقارير", Icons.Filled.Assessment),
     REPORTS_SUPPLIERS("reports_suppliers", "تقارير الموردين", "التقارير", Icons.Filled.Assessment),
     REPORTS_CUSTOMERS("reports_customers", "تقارير العملاء", "التقارير", Icons.AutoMirrored.Filled.ListAlt),
+    REPORTS_EXPENSES("reports_expenses", "تقارير المصروفات", "التقارير", Icons.Filled.Paid),
     REPORTS_FINANCIAL("reports_financial", "التقارير المالية", "التقارير", Icons.Filled.AccountBalance),
+    REPORTS_TAX("reports_tax", "التقارير الضريبية والمطابقة", "التقارير", Icons.Filled.Percent),
     REPORTS_AGING("reports_aging", "أعمار الديون والنقدية", "التقارير", Icons.Filled.QueryStats),
     SETTINGS_USERS("settings_users", "المستخدمين", "الإعدادات", Icons.Filled.ManageAccounts),
     SETTINGS_CURRENCIES("settings_currencies", "العملات", "الإعدادات", Icons.Filled.CurrencyExchange),
     SETTINGS_BRANCHES("settings_branches", "الفروع", "الإعدادات", Icons.Filled.Store),
     SETTINGS_WAREHOUSES("settings_warehouses", "المستودعات", "الإعدادات", Icons.Filled.Warehouse),
+    TAX_MANAGEMENT("tax_management", "إدارة الضرائب", "الإعدادات", Icons.Filled.Percent),
     SETTINGS_GENERAL("settings_general", "الإعدادات العامة", "الإعدادات", Icons.Filled.Settings),
     SETTINGS_BACKUP("settings_backup", "النسخ الاحتياطي واستعادة البيانات", "الإعدادات", Icons.Filled.Backup)
 }
@@ -83,17 +87,21 @@ fun AppSection.supportedActions(): List<PermissionAction> = when (this) {
     AppSection.SETTINGS_USERS,
     AppSection.SETTINGS_CURRENCIES,
     AppSection.SETTINGS_BRANCHES,
-    AppSection.SETTINGS_WAREHOUSES -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE)
+    AppSection.SETTINGS_WAREHOUSES,
+    AppSection.TAX_MANAGEMENT -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE)
     AppSection.INVENTORY_COUNT,
     AppSection.WAREHOUSE_TRANSFERS -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.POST, PermissionAction.PRINT)
     AppSection.PRODUCT_BATCHES -> listOf(PermissionAction.VIEW, PermissionAction.ADD, PermissionAction.EDIT)
     AppSection.STOCK_MOVEMENTS,
     AppSection.INVENTORY_VALUATION,
     AppSection.REPORTS_SALES,
+    AppSection.REPORTS_PURCHASES,
     AppSection.REPORTS_PRODUCTS,
     AppSection.REPORTS_SUPPLIERS,
     AppSection.REPORTS_CUSTOMERS,
+    AppSection.REPORTS_EXPENSES,
     AppSection.REPORTS_FINANCIAL,
+    AppSection.REPORTS_TAX,
     AppSection.REPORTS_AGING -> listOf(PermissionAction.VIEW, PermissionAction.PRINT)
     AppSection.SETTINGS_GENERAL,
     AppSection.SETTINGS_BACKUP -> listOf(PermissionAction.VIEW, PermissionAction.EDIT)
@@ -124,7 +132,10 @@ fun defaultNonePermissions(): List<SectionPermissionDto> = AppSection.entries.ma
 }
 
 fun defaultAccountantPermissions(): List<SectionPermissionDto> = AppSection.entries.map { sec ->
-    val restricted = sec == AppSection.SETTINGS_USERS || sec == AppSection.SETTINGS_GENERAL || sec == AppSection.SETTINGS_BACKUP
+    val restricted = sec == AppSection.SETTINGS_USERS ||
+        sec == AppSection.SETTINGS_GENERAL ||
+        sec == AppSection.SETTINGS_BACKUP ||
+        sec == AppSection.TAX_MANAGEMENT
     SectionPermissionDto(
         sectionRoute = sec.route,
         canView = !restricted,
@@ -152,12 +163,16 @@ fun UserDto.permissionFor(section: AppSection): SectionPermissionDto {
     if (exact != null) return exact
     val fallbackParentRoute = when (section) {
         AppSection.SETTINGS_BACKUP -> AppSection.SETTINGS_GENERAL.route
+        AppSection.TAX_MANAGEMENT -> AppSection.SETTINGS_GENERAL.route
         AppSection.RECEIPT_VOUCHERS -> AppSection.SALES_INVOICE.route
         AppSection.PAYMENT_VOUCHERS -> AppSection.PURCHASE_INVOICE.route
         AppSection.EXPENSES,
         AppSection.OPENING_BALANCES,
         AppSection.FISCAL_PERIODS -> AppSection.JOURNAL_ENTRIES.route
-        AppSection.REPORTS_AGING -> AppSection.REPORTS_FINANCIAL.route
+        AppSection.REPORTS_AGING,
+        AppSection.REPORTS_EXPENSES,
+        AppSection.REPORTS_TAX -> AppSection.REPORTS_FINANCIAL.route
+        AppSection.REPORTS_PURCHASES -> AppSection.REPORTS_SUPPLIERS.route
         AppSection.WAREHOUSE_TRANSFERS -> AppSection.INVENTORY_COUNT.route
         AppSection.STOCK_MOVEMENTS,
         AppSection.PRODUCT_BATCHES -> AppSection.PRODUCTS.route

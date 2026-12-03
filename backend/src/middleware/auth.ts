@@ -72,15 +72,19 @@ const ALL_SECTION_ROUTES = [
   'opening_balances',
   'fiscal_periods',
   'reports_sales',
+  'reports_purchases',
   'reports_products',
   'reports_suppliers',
   'reports_customers',
+  'reports_expenses',
   'reports_financial',
+  'reports_tax',
   'reports_aging',
   'settings_users',
   'settings_currencies',
   'settings_branches',
   'settings_warehouses',
+  'tax_management',
   'settings_general',
   'settings_backup',
 ] as const;
@@ -92,7 +96,11 @@ const FALLBACK_PARENT_ROUTE: Partial<Record<string, string>> = {
   opening_balances: 'journal_entries',
   fiscal_periods: 'journal_entries',
   reports_aging: 'reports_financial',
+  reports_expenses: 'reports_financial',
+  reports_tax: 'reports_financial',
+  reports_purchases: 'reports_suppliers',
   settings_backup: 'settings_general',
+  tax_management: 'settings_general',
   product_batches: 'products',
   warehouse_transfers: 'inventory_count',
   stock_movements: 'inventory_count',
@@ -162,7 +170,8 @@ export function buildSectionPermissionsDto(
       const restricted =
         route === 'settings_users' ||
         route === 'settings_general' ||
-        route === 'settings_backup';
+        route === 'settings_backup' ||
+        route === 'tax_management';
       return {
         sectionRoute: route,
         canView: !restricted,

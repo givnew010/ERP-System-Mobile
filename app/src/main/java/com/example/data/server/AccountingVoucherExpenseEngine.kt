@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.example.data.local.*
 import com.example.data.network.*
 import com.example.util.MoneyMath
+import com.example.util.TaxMath
 import java.util.Locale
 import kotlin.math.abs
 
@@ -774,6 +775,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         val expAcc = dao.getAccountById(e.expenseAccountId)
         val cashAcc = e.cashAccountId?.let { dao.getAccountById(it) }
         val curr = dao.getCurrencies().firstOrNull { it.id == e.currencyId }
+        val effTaxable = if (e.taxableAmount > 0.0) e.taxableAmount else e.amount
         return ExpenseDto(
             id = e.id,
             no = e.no,
@@ -789,6 +791,14 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             currencyCode = curr?.code ?: "SAR",
             exchangeRate = e.exchangeRate,
             amount = e.amount,
+            taxConfigId = e.taxConfigId,
+            taxCode = e.taxCode,
+            taxName = e.taxName,
+            taxRate = e.taxRate,
+            taxType = e.taxType,
+            isTaxInclusive = e.isTaxInclusive,
+            isTaxExempt = e.isTaxExempt,
+            taxableAmount = effTaxable,
             taxAmount = e.taxAmount,
             netAmount = e.netAmount,
             baseNetAmount = e.baseNetAmount,
@@ -828,9 +838,68 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         }
         val (curr, fxRate) = engine.resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
         val dec = curr.decimalPlaces.coerceIn(0, 4)
-        val amt = MoneyMath.round(dto.amount, dec)
-        val tax = MoneyMath.round(dto.taxAmount, dec)
-        val net = MoneyMath.add(amt, tax, dec)
+
+        val hasConfigOverride = dto.taxConfigId != null ||
+            !dto.taxCode.isNullOrBlank() ||
+            dto.taxRate != null ||
+            dto.isTaxInclusive != null ||
+            dto.isTaxExempt != null
+
+        val amt: Double
+        val taxableAmt: Double
+        val tax: Double
+        val net: Double
+        val resolvedConfigId: Int?
+        val resolvedCode: String
+        val resolvedName: String
+        val resolvedRate: Double
+        val resolvedType: String
+        val resolvedInclusive: Boolean
+        val resolvedExempt: Boolean
+
+        if (hasConfigOverride) {
+            val profile = engine.taxEngine.resolveHeaderProfile(
+                documentDate = dateStr,
+                requestedTaxConfigId = dto.taxConfigId,
+                requestedTaxCode = dto.taxCode,
+                requestedRate = dto.taxRate,
+                requestedInclusive = dto.isTaxInclusive,
+                requestedExempt = dto.isTaxExempt,
+                partnerIsTaxExempt = false,
+                defaultZeroIfUnconfigured = true
+            )
+            val calc = TaxMath.computeAmountTax(
+                amount = dto.amount,
+                taxRate = profile.rate,
+                isInclusive = profile.isInclusive,
+                isExempt = profile.isExempt,
+                taxType = profile.taxType,
+                decimals = dec
+            )
+            amt = MoneyMath.round(dto.amount, dec)
+            taxableAmt = calc.first
+            tax = calc.second
+            net = calc.third
+            resolvedConfigId = profile.taxConfigId
+            resolvedCode = profile.code
+            resolvedName = profile.name
+            resolvedRate = profile.rate
+            resolvedType = profile.taxType
+            resolvedInclusive = profile.isInclusive
+            resolvedExempt = profile.isExempt
+        } else {
+            amt = MoneyMath.round(dto.amount, dec)
+            taxableAmt = amt
+            tax = MoneyMath.round(dto.taxAmount, dec)
+            net = MoneyMath.add(amt, tax, dec)
+            resolvedConfigId = null
+            resolvedCode = if (tax > 0.0) "CUSTOM" else "ZERO"
+            resolvedName = if (tax > 0.0) "ضريبة مدخلات" else "بدون ضريبة"
+            resolvedRate = if (tax > 0.0 && amt > 0.0) MoneyMath.divide(tax, amt, 4) else 0.0
+            resolvedType = if (tax > 0.0) "VAT" else "ZERO_RATED"
+            resolvedInclusive = false
+            resolvedExempt = false
+        }
         val baseNet = MoneyMath.toBase(net, fxRate)
 
         val savedId = db.withTransaction {
@@ -852,6 +921,14 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 currencyId = curr.id,
                 exchangeRate = fxRate,
                 amount = amt,
+                taxConfigId = resolvedConfigId,
+                taxCode = resolvedCode,
+                taxName = resolvedName,
+                taxRate = resolvedRate,
+                taxType = resolvedType,
+                isTaxInclusive = resolvedInclusive,
+                isTaxExempt = resolvedExempt,
+                taxableAmount = taxableAmt,
                 taxAmount = tax,
                 netAmount = net,
                 baseNetAmount = baseNet,
@@ -904,9 +981,10 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             val (curr, fxRate) = engine.resolveCurrencyAndRate(e.currencyId, e.exchangeRate)
             val isForeign = !curr.isDefault
 
+            val foreignTaxable = if (e.taxableAmount > 0.0 || e.isTaxInclusive) e.taxableAmount else e.amount
             val baseNet = MoneyMath.toBase(e.netAmount, fxRate)
             val baseTax = MoneyMath.toBase(e.taxAmount, fxRate)
-            var baseExp = MoneyMath.toBase(e.amount, fxRate)
+            var baseExp = MoneyMath.toBase(foreignTaxable, fxRate)
             val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseExp, baseTax))
             if (!MoneyMath.isZero(diff)) baseExp = MoneyMath.add(baseExp, diff)
 
@@ -933,12 +1011,13 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     journalEntryId = jeId, accountId = expAcc.id, accountCode = expAcc.code, accountName = expAcc.name,
                     debit = baseExp, credit = 0.0,
                     currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) e.amount else 0.0, foreignCredit = 0.0,
+                    foreignDebit = if (isForeign) foreignTaxable else 0.0, foreignCredit = 0.0,
                     note = e.note ?: expAcc.name
                 )
             )
             if (MoneyMath.isPositive(baseTax)) {
-                val taxInAcc = dao.getAccountBySystemKey("TAX_INPUT")!!
+                val resolvedTaxAccId = engine.taxEngine.resolveTaxAccountId(e.taxConfigId, isSalesOutput = false)
+                val taxInAcc = (resolvedTaxAccId?.let { dao.getAccountById(it) }) ?: dao.getAccountBySystemKey("TAX_INPUT")!!
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = taxInAcc.id, accountCode = taxInAcc.code, accountName = taxInAcc.name,

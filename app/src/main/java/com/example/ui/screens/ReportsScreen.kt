@@ -1,405 +1,539 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.network.ReportFilterRequest
 import com.example.ui.AccountingUiState
 import com.example.ui.AccountingViewModel
 import com.example.ui.AppSection
 import com.example.ui.PermissionAction
-import com.example.ui.hasPermission
 import com.example.ui.components.AppDropdown
 import com.example.ui.components.CompactDateTimeField
 import com.example.ui.components.CompactTextField
 import com.example.ui.components.EmptySelectionHint
-import com.example.ui.components.SearchableDropdown
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.fmtMoney
+import com.example.ui.hasPermission
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.PrintHelper
+import com.example.util.ReportExportTable
 
 @Composable
 fun ReportsScreen(state: AccountingUiState, vm: AccountingViewModel, activeSection: AppSection) {
     val context = LocalContext.current
     val canPrint = state.currentUser?.hasPermission(activeSection, PermissionAction.PRINT) ?: true
-    var search by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("الكل") }
-    var selectedCustomerId by remember { mutableStateOf<Int?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    var pendingExportTable by remember { mutableStateOf<ReportExportTable?>(null) }
+
+    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        val table = pendingExportTable
+        if (uri != null && table != null) vm.exportReportCsv(uri, table)
+    }
+    val excelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.ms-excel")) { uri ->
+        val table = pendingExportTable
+        if (uri != null && table != null) vm.exportReportExcel(uri, table)
+    }
+    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val table = pendingExportTable
+        if (uri != null && table != null) vm.exportReportPdf(uri, table)
+    }
+
+    val startCsv: (ReportExportTable) -> Unit = { t ->
+        pendingExportTable = t
+        csvLauncher.launch("${t.title.replace(' ', '_')}.csv")
+    }
+    val startExcel: (ReportExportTable) -> Unit = { t ->
+        pendingExportTable = t
+        excelLauncher.launch("${t.title.replace(' ', '_')}.xls")
+    }
+    val startPdf: (ReportExportTable) -> Unit = { t ->
+        pendingExportTable = t
+        pdfLauncher.launch("${t.title.replace(' ', '_')}.pdf")
+    }
+    val startPrint: (ReportExportTable) -> Unit = { t ->
+        vm.printReportTable(context, t)
+    }
+
+    var filter by remember(state.reportFilter) { mutableStateOf(state.reportFilter) }
+
+    fun applyFilterAndReload(next: ReportFilterRequest) {
+        filter = next
+        vm.updateReportFilter(next)
         when (activeSection) {
-            AppSection.REPORTS_SALES -> {
-                val filtered = state.salesInvoices.filter { inv ->
-                    (selectedCustomerId == null || inv.customerId == selectedCustomerId) &&
-                        (search.isBlank() || inv.no.toString().contains(search) || inv.customerName.contains(search, true))
-                }
-                ReportHeaderBar(
-                    title = "تقرير المبيعات (${filtered.size} فاتورة • الإجمالي ${fmtMoney(filtered.sumOf { it.netAmount })} ر.س)",
-                    onPrint = if (canPrint) {
-                        {
-                            val html = PrintHelper.buildReportHtml(
-                                "تقرير المبيعات التفصيلي",
-                                listOf("رقم الفاتورة", "التاريخ", "العميل", "الدفع", "الحالة", "الصافي"),
-                                filtered.map { listOf("#${it.no}", it.date, it.customerName, it.paymentType, it.status, fmtMoney(it.netAmount)) }
-                            )
-                            PrintHelper.printHtml(context, "تقرير_المبيعات", html)
-                        }
-                    } else null
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    CompactTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        label = "بحث برقم الفاتورة أو العميل",
-                        modifier = Modifier.weight(1f)
-                    )
-                    SearchableDropdown(
-                        label = "تصفية بالعميل",
-                        selectedText = state.customers.firstOrNull { it.id == selectedCustomerId }?.name ?: "جميع العملاء",
-                        options = listOf<Int?>(null) + state.customers.map { it.id },
-                        optionLabel = { id -> if (id == null) "جميع العملاء" else state.customers.firstOrNull { it.id == id }?.name ?: "" },
-                        onSelect = { selectedCustomerId = it },
-                        dialogTitle = "تصفية بالعميل",
-                        searchPlaceholder = "ابحث باسم العميل...",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(filtered) { inv ->
-                        ReportRowCard(
-                            title = "فاتورة مبيعات #${inv.no} - ${inv.customerName}",
-                            subtitle = "${inv.date} • ضريبة: ${fmtMoney(inv.taxAmount)}",
-                            amount = "${fmtMoney(inv.netAmount)} ر.س",
-                            badge = if (inv.status == "posted") "مرحل" else "مسودة",
-                            positive = inv.status == "posted"
-                        )
-                    }
-                }
+            AppSection.REPORTS_FINANCIAL -> {
+                vm.loadTrialBalance(next)
+                vm.loadProfitAndLoss(next)
+                vm.loadBalanceSheet(next)
+                vm.loadCashFlow(next)
             }
+            AppSection.REPORTS_SALES -> vm.loadSalesReport(next)
+            AppSection.REPORTS_PURCHASES -> vm.loadPurchaseReport(next)
+            AppSection.REPORTS_EXPENSES -> vm.loadExpenseReport(next)
+            AppSection.REPORTS_PRODUCTS -> vm.loadInventoryReport(next)
+            AppSection.REPORTS_TAX -> {
+                vm.loadTaxReport(next)
+                vm.loadTaxReconciliation(next)
+            }
+            AppSection.REPORTS_CUSTOMERS -> next.customerId?.let { vm.loadPartnerStatement("customer", it, next) }
+            AppSection.REPORTS_SUPPLIERS -> next.supplierId?.let { vm.loadPartnerStatement("supplier", it, next) }
+            else -> Unit
+        }
+    }
 
-            AppSection.REPORTS_PRODUCTS -> {
-                val filtered = state.products.filter { p ->
-                    (selectedCategory == "الكل" || p.categoryName == selectedCategory) &&
-                        (search.isBlank() || p.name.contains(search, true))
-                }
-                ReportHeaderBar(
-                    title = "تقرير المنتجات والمخزون (${filtered.size} صنف)",
-                    onPrint = if (canPrint) {
-                        {
-                            val html = PrintHelper.buildReportHtml(
-                                "تقرير المنتجات والكميات والأسعار",
-                                listOf("الرقم", "المنتج", "التصنيف", "المستودع", "الكمية", "سعر البيع"),
-                                filtered.map { p ->
-                                    val base = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
-                                    listOf(p.no.toString(), p.name, p.categoryName, p.warehouseName, fmtMoney(p.currentQuantity), fmtMoney(base?.salePrice ?: 0.0))
-                                }
-                            )
-                            PrintHelper.printHtml(context, "تقرير_المنتجات", html)
-                        }
-                    } else null
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (activeSection != AppSection.REPORTS_AGING) {
+            ReportSharedFilterBar(
+                state = state,
+                filter = filter,
+                showWarehouse = activeSection == AppSection.REPORTS_PRODUCTS || activeSection == AppSection.REPORTS_SALES || activeSection == AppSection.REPORTS_PURCHASES,
+                showSearch = activeSection != AppSection.REPORTS_TAX,
+                onApply = { applyFilterAndReload(it) }
+            )
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when (activeSection) {
+                AppSection.REPORTS_FINANCIAL -> FinancialReportsTab(
+                    state = state, vm = vm, filter = filter,
+                    onFilterChange = { filter = it },
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    CompactTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        label = "بحث باسم المنتج",
-                        modifier = Modifier.weight(1f)
-                    )
+                AppSection.REPORTS_SALES -> SalesReportTab(
+                    state = state, vm = vm, filter = filter,
+                    onFilterChange = { filter = it },
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
+                )
+                AppSection.REPORTS_PURCHASES -> PurchaseReportTab(
+                    state = state, vm = vm, filter = filter,
+                    onFilterChange = { filter = it },
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
+                )
+                AppSection.REPORTS_CUSTOMERS -> PartnerStatementTab(
+                    partnerType = "customer", state = state, vm = vm, filter = filter,
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
+                )
+                AppSection.REPORTS_SUPPLIERS -> PartnerStatementTab(
+                    partnerType = "supplier", state = state, vm = vm, filter = filter,
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
+                )
+                AppSection.REPORTS_EXPENSES -> ExpenseReportTab(
+                    state = state, vm = vm, filter = filter,
+                    onFilterChange = { filter = it },
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
+                )
+                AppSection.REPORTS_PRODUCTS -> InventoryReportTab(
+                    state = state, vm = vm, filter = filter,
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
+                )
+                AppSection.REPORTS_TAX -> TaxReportsTab(
+                    state = state, vm = vm, filter = filter,
+                    canPrint = canPrint,
+                    onExportCsv = startCsv, onExportExcel = startExcel, onExportPdf = startPdf, onPrint = startPrint
+                )
+                AppSection.REPORTS_AGING -> AgingAndCashBankPane(state, vm, canPrint)
+                else -> EmptySelectionHint("اختر تقريراً من القائمة الجانبية.")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportSharedFilterBar(
+    state: AccountingUiState,
+    filter: ReportFilterRequest,
+    showWarehouse: Boolean,
+    showSearch: Boolean,
+    onApply: (ReportFilterRequest) -> Unit
+) {
+    var fromDate by remember(filter.fromDate) { mutableStateOf(filter.fromDate ?: "") }
+    var toDate by remember(filter.toDate) { mutableStateOf(filter.toDate ?: "") }
+    var search by remember(filter.search) { mutableStateOf(filter.search ?: "") }
+    var periodId by remember(filter.periodId) { mutableStateOf(filter.periodId) }
+    var branchId by remember(filter.branchId) { mutableStateOf(filter.branchId) }
+    var warehouseId by remember(filter.warehouseId) { mutableStateOf(filter.warehouseId) }
+
+    val canFilterBranch = state.currentUser?.branchId == null && state.branches.size > 1
+    val periods = remember(state.fiscalYears) { state.fiscalYears.flatMap { it.periods } }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                CompactDateTimeField(
+                    value = fromDate,
+                    onValueChange = { fromDate = it },
+                    label = "من تاريخ",
+                    includeTime = false,
+                    allowClear = true,
+                    modifier = Modifier.weight(1f)
+                )
+                CompactDateTimeField(
+                    value = toDate,
+                    onValueChange = { toDate = it },
+                    label = "إلى تاريخ",
+                    includeTime = false,
+                    allowClear = true,
+                    modifier = Modifier.weight(1f)
+                )
+                if (periods.isNotEmpty()) {
                     AppDropdown(
-                        label = "التصنيف",
-                        selectedText = selectedCategory,
-                        options = listOf("الكل") + state.categories.map { it.name },
-                        optionLabel = { it },
-                        onSelect = { selectedCategory = it },
+                        label = "الفترة",
+                        selectedText = periods.firstOrNull { it.id == periodId }?.name ?: "مخصص",
+                        options = listOf<Int?>(null) + periods.map { it.id },
+                        optionLabel = { pid ->
+                            if (pid == null) "مخصص"
+                            else periods.firstOrNull { it.id == pid }?.name ?: ""
+                        },
+                        onSelect = { pid ->
+                            periodId = pid
+                            periods.firstOrNull { it.id == pid }?.let { p ->
+                                fromDate = p.startDate
+                                toDate = p.endDate
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(filtered) { p ->
-                        val base = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
-                        ReportRowCard(
-                            title = "${p.no} - ${p.name}",
-                            subtitle = "${p.categoryName} • ${p.warehouseName} • تكلفة: ${fmtMoney(base?.costPrice ?: 0.0)}",
-                            amount = "الكمية: ${fmtMoney(p.currentQuantity)}",
-                            badge = if (p.currentQuantity <= 5) "منخفض" else "متوفر",
-                            positive = p.currentQuantity > 5
+            }
+            if (canFilterBranch || showWarehouse || showSearch) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                    if (canFilterBranch) {
+                        AppDropdown(
+                            label = "الفرع",
+                            selectedText = state.branches.firstOrNull { it.id == branchId }?.name ?: "كل الفروع",
+                            options = listOf<Int?>(null) + state.branches.map { it.id },
+                            optionLabel = { id -> if (id == null) "كل الفروع" else state.branches.firstOrNull { it.id == id }?.name ?: "" },
+                            onSelect = { branchId = it },
+                            modifier = Modifier.weight(1f)
                         )
                     }
+                    if (showWarehouse) {
+                        AppDropdown(
+                            label = "المستودع",
+                            selectedText = state.warehouses.firstOrNull { it.id == warehouseId }?.name ?: "الكل",
+                            options = listOf<Int?>(null) + state.warehouses.map { it.id },
+                            optionLabel = { id -> if (id == null) "الكل" else state.warehouses.firstOrNull { it.id == id }?.name ?: "" },
+                            onSelect = { warehouseId = it },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (showSearch) {
+                        CompactTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            label = "بحث",
+                            modifier = Modifier.weight(1.2f)
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            onApply(
+                                filter.copy(
+                                    fromDate = fromDate.ifBlank { null },
+                                    toDate = toDate.ifBlank { null },
+                                    periodId = periodId,
+                                    branchId = branchId,
+                                    warehouseId = warehouseId,
+                                    search = search.trim().ifBlank { null },
+                                    page = 1
+                                )
+                            )
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("report_apply_filters_button")
+                    ) { Text("عرض") }
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(
+                        onClick = {
+                            onApply(
+                                filter.copy(
+                                    fromDate = fromDate.ifBlank { null },
+                                    toDate = toDate.ifBlank { null },
+                                    periodId = periodId,
+                                    page = 1
+                                )
+                            )
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("report_apply_filters_button")
+                    ) { Text("عرض التقرير") }
                 }
             }
+        }
+    }
+}
 
-            AppSection.REPORTS_SUPPLIERS -> {
+@Composable
+fun ReportExportActionRow(
+    title: String,
+    canPrint: Boolean,
+    exportTable: ReportExportTable?,
+    onRefresh: () -> Unit,
+    onExportCsv: (ReportExportTable) -> Unit,
+    onExportExcel: (ReportExportTable) -> Unit,
+    onExportPdf: (ReportExportTable) -> Unit,
+    onPrint: (ReportExportTable) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp).testTag("report_refresh_button")) {
+                Icon(Icons.Filled.Refresh, contentDescription = "تحديث التقرير")
+            }
+        }
+        if (canPrint && exportTable != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onExportPdf(exportTable) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("report_export_pdf")
+                ) {
+                    Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("PDF")
+                }
+                OutlinedButton(
+                    onClick = { onExportExcel(exportTable) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("report_export_excel")
+                ) {
+                    Icon(Icons.Filled.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Excel")
+                }
+                OutlinedButton(
+                    onClick = { onExportCsv(exportTable) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("report_export_csv")
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("CSV")
+                }
+                FilledTonalButton(
+                    onClick = { onPrint(exportTable) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("report_print_button")
+                ) {
+                    Icon(Icons.Filled.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("طباعة")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ReportStatusBanner(isLoading: Boolean, error: String?, onRetry: () -> Unit) {
+    if (isLoading) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+    if (!error.isNullOrBlank()) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(error, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = onRetry, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                    Text("إعادة المحاولة")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PaginationBar(page: Int, pageSize: Int, totalRows: Int, onPageChange: (Int) -> Unit) {
+    val totalPages = ((totalRows + pageSize - 1) / pageSize).coerceAtLeast(1)
+    if (totalPages <= 1) return
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedButton(
+            onClick = { onPageChange((page - 1).coerceAtLeast(1)) },
+            enabled = page > 1,
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+        ) { Text("السابق") }
+        Text("صفحة $page من $totalPages ($totalRows)", style = MaterialTheme.typography.bodySmall, fontFamily = JetBrainsMonoFontFamily)
+        OutlinedButton(
+            onClick = { onPageChange((page + 1).coerceAtMost(totalPages)) },
+            enabled = page < totalPages,
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+        ) { Text("التالي") }
+    }
+}
+
+@Composable
+private fun AgingAndCashBankPane(state: AccountingUiState, vm: AccountingViewModel, canPrint: Boolean) {
+    val context = LocalContext.current
+    var agingTab by remember { mutableIntStateOf(0) }
+    var asOfDate by remember { mutableStateOf("") }
+    var cbFromDate by remember { mutableStateOf("") }
+    var cbToDate by remember { mutableStateOf("") }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        TabRow(selectedTabIndex = agingTab) {
+            Tab(selected = agingTab == 0, onClick = { agingTab = 0 }, text = { Text("أعمار ديون العملاء") })
+            Tab(selected = agingTab == 1, onClick = { agingTab = 1 }, text = { Text("أعمار ذمم الموردين") })
+            Tab(selected = agingTab == 2, onClick = { agingTab = 2 }, text = { Text("ملخص النقدية والبنوك") })
+        }
+
+        when (agingTab) {
+            0, 1 -> {
+                val isSupplier = agingTab == 1
+                val report = if (isSupplier) state.agingSupplierReport else state.agingCustomerReport
                 ReportHeaderBar(
-                    title = "تقرير الموردين (${state.suppliers.size})",
-                    onPrint = if (canPrint) {
+                    title = if (isSupplier) "تقرير أعمار ذمم الموردين" else "تقرير أعمار ديون العملاء",
+                    onPrint = if (canPrint && report != null) {
                         {
                             val html = PrintHelper.buildReportHtml(
-                                "تقرير أرصدة الموردين",
-                                listOf("الرقم", "المورد", "الهاتف", "الرصيد الافتتاحي", "الرصيد الحالي"),
-                                state.suppliers.map { listOf(it.no.toString(), it.name, it.phone ?: "-", fmtMoney(it.openingBalance), fmtMoney(it.currentBalance)) }
+                                title = if (isSupplier) "أعمار ذمم الموردين (${report.asOfDate})" else "أعمار ديون العملاء (${report.asOfDate})",
+                                headers = listOf("الاسم", "0-30 يوم", "31-60 يوم", "61-90 يوم", "+90 يوم", "الإجمالي"),
+                                rows = report.rows.map {
+                                    listOf(it.entityName, fmtMoney(it.current0To30), fmtMoney(it.days31To60), fmtMoney(it.days61To90), fmtMoney(it.over90Days), fmtMoney(it.totalOutstanding))
+                                },
+                                summaryPairs = listOf(
+                                    "0-30 يوم" to fmtMoney(report.total0To30),
+                                    "31-60 يوم" to fmtMoney(report.total31To60),
+                                    "61-90 يوم" to fmtMoney(report.total61To90),
+                                    "+90 يوم" to fmtMoney(report.totalOver90),
+                                    "الإجمالي" to "${fmtMoney(report.grandTotal)} ر.س"
+                                )
                             )
-                            PrintHelper.printHtml(context, "تقرير_الموردين", html)
+                            PrintHelper.printHtml(context, if (isSupplier) "أعمار_الموردين" else "أعمار_العملاء", html)
                         }
                     } else null
                 )
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.suppliers) { s ->
-                        ReportRowCard(
-                            title = s.name,
-                            subtitle = "رقم ${s.no} • ${s.phone ?: "-"}",
-                            amount = "${fmtMoney(s.currentBalance)} ر.س",
-                            badge = if (s.isActive) "نشط" else "موقوف",
-                            positive = s.isActive
-                        )
-                    }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    CompactDateTimeField(asOfDate, { asOfDate = it }, "كما في تاريخ", includeTime = false, allowClear = true, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = { vm.loadAgingReport(if (isSupplier) "supplier" else "customer", asOfDate) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("تحديث") }
                 }
-            }
-
-            AppSection.REPORTS_CUSTOMERS -> {
-                ReportHeaderBar(
-                    title = "تقرير العملاء (${state.customers.size})",
-                    onPrint = if (canPrint) {
-                        {
-                            val html = PrintHelper.buildReportHtml(
-                                "تقرير أرصدة العملاء",
-                                listOf("الرقم", "العميل", "الهاتف", "الرصيد الافتتاحي", "الرصيد الحالي"),
-                                state.customers.map { listOf(it.no.toString(), it.name, it.phone ?: "-", fmtMoney(it.openingBalance), fmtMoney(it.currentBalance)) }
-                            )
-                            PrintHelper.printHtml(context, "تقرير_العملاء", html)
-                        }
-                    } else null
-                )
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(state.customers) { c ->
-                        ReportRowCard(
-                            title = c.name,
-                            subtitle = "رقم ${c.no} • ${c.phone ?: "-"}",
-                            amount = "${fmtMoney(c.currentBalance)} ر.س",
-                            badge = if (c.isActive) "نشط" else "موقوف",
-                            positive = c.isActive
-                        )
+                if (report == null) {
+                    EmptySelectionHint("اضغط تحديث لعرض تقرير أعمار الديون.")
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SummaryStatPill("0-30", fmtMoney(report.total0To30), CreditGreen, Modifier.weight(1f))
+                        SummaryStatPill("31-60", fmtMoney(report.total31To60), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                        SummaryStatPill("61-90", fmtMoney(report.total61To90), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
+                        SummaryStatPill("+90", fmtMoney(report.totalOver90), DebitCrimson, Modifier.weight(1f))
                     }
-                }
-            }
-
-            AppSection.REPORTS_AGING -> {
-                var agingTab by remember { mutableIntStateOf(0) }
-                var asOfDate by remember { mutableStateOf("") }
-                var cbFromDate by remember { mutableStateOf("") }
-                var cbToDate by remember { mutableStateOf("") }
-
-                TabRow(selectedTabIndex = agingTab) {
-                    Tab(selected = agingTab == 0, onClick = { agingTab = 0 }, text = { Text("أعمار ديون العملاء") })
-                    Tab(selected = agingTab == 1, onClick = { agingTab = 1 }, text = { Text("أعمار ذمم الموردين") })
-                    Tab(selected = agingTab == 2, onClick = { agingTab = 2 }, text = { Text("ملخص النقدية والبنوك") })
-                }
-
-                when (agingTab) {
-                    0, 1 -> {
-                        val isSupplier = agingTab == 1
-                        val report = if (isSupplier) state.agingSupplierReport else state.agingCustomerReport
-                        ReportHeaderBar(
-                            title = if (isSupplier) "تقرير أعمار ذمم الموردين" else "تقرير أعمار ديون العملاء",
-                            onPrint = if (canPrint && report != null) {
-                                {
-                                    val html = PrintHelper.buildReportHtml(
-                                        title = if (isSupplier) "أعمار ذمم الموردين (${report.asOfDate})" else "أعمار ديون العملاء (${report.asOfDate})",
-                                        headers = listOf("الاسم", "0-30 يوم", "31-60 يوم", "61-90 يوم", "+90 يوم", "الإجمالي"),
-                                        rows = report.rows.map {
-                                            listOf(
-                                                it.entityName,
-                                                fmtMoney(it.current0To30),
-                                                fmtMoney(it.days31To60),
-                                                fmtMoney(it.days61To90),
-                                                fmtMoney(it.over90Days),
-                                                fmtMoney(it.totalOutstanding)
-                                            )
-                                        },
-                                        summaryPairs = listOf(
-                                            "0-30 يوم" to fmtMoney(report.total0To30),
-                                            "31-60 يوم" to fmtMoney(report.total31To60),
-                                            "61-90 يوم" to fmtMoney(report.total61To90),
-                                            "+90 يوم" to fmtMoney(report.totalOver90),
-                                            "الإجمالي" to "${fmtMoney(report.grandTotal)} ر.س"
-                                        )
-                                    )
-                                    PrintHelper.printHtml(context, if (isSupplier) "أعمار_الموردين" else "أعمار_العملاء", html)
-                                }
-                            } else null
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                            CompactDateTimeField(
-                                value = asOfDate,
-                                onValueChange = { asOfDate = it },
-                                label = "كما في تاريخ",
-                                includeTime = false,
-                                allowClear = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = { vm.loadAgingReport(if (isSupplier) "supplier" else "customer", asOfDate) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) { Text("تحديث") }
-                        }
-                        if (report == null) {
-                            EmptySelectionHint("اضغط تحديث لعرض تقرير أعمار الديون.")
-                        } else {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SummaryStatPill("0-30", fmtMoney(report.total0To30), CreditGreen, Modifier.weight(1f))
-                                SummaryStatPill("31-60", fmtMoney(report.total31To60), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                                SummaryStatPill("61-90", fmtMoney(report.total61To90), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
-                                SummaryStatPill("+90", fmtMoney(report.totalOver90), DebitCrimson, Modifier.weight(1f))
-                            }
-                            if (report.rows.isEmpty()) {
-                                EmptySelectionHint("لا توجد ذمم مفتوحة حتى تاريخ ${report.asOfDate}.")
-                            } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(report.rows, key = { it.entityId }) { row ->
-                                        ReportRowCard(
-                                            title = row.entityName,
-                                            subtitle = "0-30: ${fmtMoney(row.current0To30)} • 31-60: ${fmtMoney(row.days31To60)} • 61-90: ${fmtMoney(row.days61To90)} • +90: ${fmtMoney(row.over90Days)}",
-                                            amount = "${fmtMoney(row.totalOutstanding)} ر.س",
-                                            badge = if (row.over90Days > 0) "متأخر +90" else "قائم",
-                                            positive = row.over90Days <= 0.0
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    else -> {
-                        val cb = state.cashBankSummary
-                        ReportHeaderBar(
-                            title = "ملخص حركة الصناديق والبنوك",
-                            onPrint = if (canPrint && cb != null) {
-                                {
-                                    val html = PrintHelper.buildReportHtml(
-                                        title = "تقرير حركة النقدية والبنوك",
-                                        headers = listOf("الرمز", "الحساب", "الوارد", "المنصرف", "الرصيد الصافي"),
-                                        rows = cb.accounts.map {
-                                            listOf(it.accountCode, it.accountName, fmtMoney(it.inflowTotal), fmtMoney(it.outflowTotal), fmtMoney(it.netBalance))
-                                        },
-                                        summaryPairs = listOf(
-                                            "إجمالي الوارد" to fmtMoney(cb.totalInflow),
-                                            "إجمالي المنصرف" to fmtMoney(cb.totalOutflow),
-                                            "صافي السيولة" to "${fmtMoney(cb.totalNetBalance)} ر.س"
-                                        )
-                                    )
-                                    PrintHelper.printHtml(context, "حركة_النقدية_والبنوك", html)
-                                }
-                            } else null
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-                            CompactDateTimeField(cbFromDate, { cbFromDate = it }, "من تاريخ", includeTime = false, allowClear = true, modifier = Modifier.weight(1f))
-                            CompactDateTimeField(cbToDate, { cbToDate = it }, "إلى تاريخ", includeTime = false, allowClear = true, modifier = Modifier.weight(1f))
-                            Button(
-                                onClick = { vm.loadCashBankSummary(cbFromDate, cbToDate) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) { Text("تحديث") }
-                        }
-                        if (cb == null) {
-                            EmptySelectionHint("اضغط تحديث لعرض حركة النقدية والبنوك.")
-                        } else {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SummaryStatPill("إجمالي الوارد", fmtMoney(cb.totalInflow), CreditGreen, Modifier.weight(1f))
-                                SummaryStatPill("إجمالي المنصرف", fmtMoney(cb.totalOutflow), DebitCrimson, Modifier.weight(1f))
-                                SummaryStatPill("صافي السيولة", fmtMoney(cb.totalNetBalance), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                            }
-                            if (cb.accounts.isEmpty()) {
-                                EmptySelectionHint("لا توجد حسابات نقدية أو بنكية مسجلة.")
-                            } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(cb.accounts, key = { it.accountId }) { acc ->
-                                        ReportRowCard(
-                                            title = "${acc.accountCode} - ${acc.accountName}",
-                                            subtitle = "وارد: ${fmtMoney(acc.inflowTotal)} • منصرف: ${fmtMoney(acc.outflowTotal)}",
-                                            amount = "${fmtMoney(acc.netBalance)} ر.س",
-                                            badge = if (acc.netBalance >= 0) "موجب" else "مكشوف",
-                                            positive = acc.netBalance >= 0
-                                        )
-                                    }
-                                }
+                    if (report.rows.isEmpty()) {
+                        EmptySelectionHint("لا توجد ذمم مفتوحة حتى تاريخ ${report.asOfDate}.")
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            items(report.rows, key = { it.entityId }) { row ->
+                                ReportRowCard(
+                                    title = row.entityName,
+                                    subtitle = "0-30: ${fmtMoney(row.current0To30)} • 31-60: ${fmtMoney(row.days31To60)} • 61-90: ${fmtMoney(row.days61To90)} • +90: ${fmtMoney(row.over90Days)}",
+                                    amount = "${fmtMoney(row.totalOutstanding)} ر.س",
+                                    badge = if (row.over90Days > 0) "متأخر +90" else "قائم",
+                                    positive = row.over90Days <= 0.0
+                                )
                             }
                         }
                     }
                 }
             }
-
             else -> {
-                // Financial Reports: Trial Balance + Income Statement + Balance Sheet
-                val fin = state.financialReport
+                val cb = state.cashBankSummary
                 ReportHeaderBar(
-                    title = "التقارير المالية (ميزان المراجعة وقائمة الدخل)",
-                    onPrint = if (canPrint) {
+                    title = "ملخص حركة الصناديق والبنوك",
+                    onPrint = if (canPrint && cb != null) {
                         {
-                            val rows = (fin?.trialBalance ?: emptyList()).filter { it.isLeaf }.map {
-                                listOf(it.code, it.name, fmtMoney(it.debitTotal), fmtMoney(it.creditTotal), fmtMoney(it.balance))
-                            }
                             val html = PrintHelper.buildReportHtml(
-                                "ميزان المراجعة وقائمة الدخل",
-                                listOf("الرمز", "اسم الحساب", "مدين", "دائن", "الرصيد"),
-                                rows
+                                title = "تقرير حركة النقدية والبنوك",
+                                headers = listOf("الرمز", "الحساب", "الوارد", "المنصرف", "الرصيد الصافي"),
+                                rows = cb.accounts.map {
+                                    listOf(it.accountCode, it.accountName, fmtMoney(it.inflowTotal), fmtMoney(it.outflowTotal), fmtMoney(it.netBalance))
+                                },
+                                summaryPairs = listOf(
+                                    "إجمالي الوارد" to fmtMoney(cb.totalInflow),
+                                    "إجمالي المنصرف" to fmtMoney(cb.totalOutflow),
+                                    "صافي السيولة" to "${fmtMoney(cb.totalNetBalance)} ر.س"
+                                )
                             )
-                            PrintHelper.printHtml(context, "التقرير_المالي", html)
+                            PrintHelper.printHtml(context, "حركة_النقدية_والبنوك", html)
                         }
                     } else null
                 )
-                if (fin != null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                    CompactDateTimeField(cbFromDate, { cbFromDate = it }, "من تاريخ", includeTime = false, allowClear = true, modifier = Modifier.weight(1f))
+                    CompactDateTimeField(cbToDate, { cbToDate = it }, "إلى تاريخ", includeTime = false, allowClear = true, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = { vm.loadCashBankSummary(cbFromDate, cbToDate) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) { Text("تحديث") }
+                }
+                if (cb == null) {
+                    EmptySelectionHint("اضغط تحديث لعرض حركة النقدية والبنوك.")
+                } else {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("إجمالي الإيرادات", fmtMoney(fin.totalRevenue), CreditGreen, Modifier.weight(1f))
-                        SummaryStatPill("إجمالي المصاريف", fmtMoney(fin.totalExpense), DebitCrimson, Modifier.weight(1f))
-                        SummaryStatPill("صافي الربح", fmtMoney(fin.netProfit), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                        SummaryStatPill("إجمالي الوارد", fmtMoney(cb.totalInflow), CreditGreen, Modifier.weight(1f))
+                        SummaryStatPill("إجمالي المنصرف", fmtMoney(cb.totalOutflow), DebitCrimson, Modifier.weight(1f))
+                        SummaryStatPill("صافي السيولة", fmtMoney(cb.totalNetBalance), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("إجمالي الأصول", fmtMoney(fin.totalAssets), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                        SummaryStatPill("إجمالي الخصوم", fmtMoney(fin.totalLiabilities), DebitCrimson, Modifier.weight(1f))
-                        SummaryStatPill("حقوق الملكية", fmtMoney(fin.totalEquity), CreditGreen, Modifier.weight(1f))
-                    }
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(fin.trialBalance.filter { it.isLeaf }) { acc ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("${acc.code} - ${acc.name}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                        Text(
-                                            "رصيد: ${fmtMoney(acc.balance)}",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Text("مدين: ${fmtMoney(acc.debitTotal)}", style = MaterialTheme.typography.bodySmall, color = DebitCrimson, fontFamily = JetBrainsMonoFontFamily)
-                                        Text("دائن: ${fmtMoney(acc.creditTotal)}", style = MaterialTheme.typography.bodySmall, color = CreditGreen, fontFamily = JetBrainsMonoFontFamily)
-                                    }
-                                }
+                    if (cb.accounts.isEmpty()) {
+                        EmptySelectionHint("لا توجد حسابات نقدية أو بنكية مسجلة.")
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                            items(cb.accounts, key = { it.accountId }) { acc ->
+                                ReportRowCard(
+                                    title = "${acc.accountCode} - ${acc.accountName}",
+                                    subtitle = "وارد: ${fmtMoney(acc.inflowTotal)} • منصرف: ${fmtMoney(acc.outflowTotal)}",
+                                    amount = "${fmtMoney(acc.netBalance)} ر.س",
+                                    badge = if (acc.netBalance >= 0) "موجب" else "مكشوف",
+                                    positive = acc.netBalance >= 0
+                                )
                             }
                         }
                     }
@@ -410,7 +544,7 @@ fun ReportsScreen(state: AccountingUiState, vm: AccountingViewModel, activeSecti
 }
 
 @Composable
-private fun ReportHeaderBar(title: String, onPrint: (() -> Unit)?) {
+fun ReportHeaderBar(title: String, onPrint: (() -> Unit)?) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         if (onPrint != null) {
@@ -424,7 +558,7 @@ private fun ReportHeaderBar(title: String, onPrint: (() -> Unit)?) {
 }
 
 @Composable
-private fun ReportRowCard(title: String, subtitle: String, amount: String, badge: String, positive: Boolean) {
+fun ReportRowCard(title: String, subtitle: String, amount: String, badge: String, positive: Boolean) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -445,7 +579,7 @@ private fun ReportRowCard(title: String, subtitle: String, amount: String, badge
 }
 
 @Composable
-private fun SummaryStatPill(label: String, value: String, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
+fun SummaryStatPill(label: String, value: String, color: Color, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
@@ -453,8 +587,8 @@ private fun SummaryStatPill(label: String, value: String, color: androidx.compos
         border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
     ) {
         Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(label, style = MaterialTheme.typography.bodySmall)
-            Text(value, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = color)
+            Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+            Text(value, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = color, maxLines = 1)
         }
     }
 }

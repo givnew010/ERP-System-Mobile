@@ -26,6 +26,8 @@ import com.example.ui.hasPermission
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.MoneyMath
 import com.example.util.PrintHelper
+import com.example.util.TaxMath
+import java.util.Locale
 
 @Composable
 fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
@@ -728,6 +730,10 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var exchangeRateStr by remember { mutableStateOf("1.0") }
     var amountStr by remember { mutableStateOf("") }
     var taxStr by remember { mutableStateOf("0.0") }
+    val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
+    val defaultTaxCfg = remember(activeTaxConfigs) { activeTaxConfigs.firstOrNull { it.isDefault } ?: activeTaxConfigs.firstOrNull() }
+    var selectedTaxConfigId by remember { mutableStateOf<Int?>(defaultTaxCfg?.id) }
+    var isTaxInclusive by remember { mutableStateOf(defaultTaxCfg?.calculationMode == "INCLUSIVE") }
     var referenceNo by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
 
@@ -738,6 +744,9 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
         exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
+        val defTc = state.taxConfigs.filter { it.isActive }.let { list -> list.firstOrNull { it.isDefault } ?: list.firstOrNull() }
+        selectedTaxConfigId = defTc?.id
+        isTaxInclusive = defTc?.calculationMode == "INCLUSIVE"
         amountStr = ""; taxStr = "0.0"; referenceNo = ""; note = ""
     }
 
@@ -745,6 +754,8 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         editingId = e.id; expenseNo = e.no; date = e.date; expenseAccountId = e.expenseAccountId
         payeeName = e.payeeName ?: ""; paymentMode = e.paymentMode; cashAccountId = e.cashAccountId
         currencyId = e.currencyId; exchangeRateStr = e.exchangeRate.toString()
+        selectedTaxConfigId = e.taxConfigId
+        isTaxInclusive = e.isTaxInclusive == true
         amountStr = e.amount.toString(); taxStr = e.taxAmount.toString()
         referenceNo = e.referenceNo ?: ""; note = e.note ?: ""
     }
@@ -773,9 +784,21 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
     }
 
     val selCurrency = state.currencies.firstOrNull { it.id == currencyId }
+    val selTaxCfg = state.taxConfigs.firstOrNull { it.id == selectedTaxConfigId }
     val amt = amountStr.toDoubleOrNull() ?: 0.0
-    val tax = taxStr.toDoubleOrNull() ?: 0.0
-    val net = MoneyMath.add(amt, tax)
+    val manualTax = taxStr.toDoubleOrNull() ?: 0.0
+    val (taxableAmt, tax, net) = if (selTaxCfg != null) {
+        TaxMath.computeAmountTax(
+            amount = amt,
+            taxRate = selTaxCfg.rate,
+            isInclusive = isTaxInclusive,
+            isExempt = selTaxCfg.taxType.equals("EXEMPT", ignoreCase = true),
+            taxType = selTaxCfg.taxType,
+            decimals = selCurrency?.decimalPlaces ?: 2
+        )
+    } else {
+        Triple(amt, manualTax, MoneyMath.add(amt, manualTax))
+    }
     val rate = exchangeRateStr.toDoubleOrNull() ?: 1.0
     val baseNet = MoneyMath.toBase(net, rate)
 
@@ -810,6 +833,16 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         exchangeRate = rate,
                         amount = amt,
                         taxAmount = tax,
+                        taxableAmount = taxableAmt,
+                        netAmount = net,
+                        taxConfigId = selTaxCfg?.id,
+                        taxCode = selTaxCfg?.code,
+                        taxName = selTaxCfg?.name,
+                        taxRate = selTaxCfg?.rate,
+                        taxType = selTaxCfg?.taxType,
+                        taxCalculationMode = if (selTaxCfg != null) (if (isTaxInclusive) "INCLUSIVE" else "EXCLUSIVE") else null,
+                        isTaxInclusive = if (selTaxCfg != null) isTaxInclusive else null,
+                        isTaxExempt = selTaxCfg?.taxType?.equals("EXEMPT", ignoreCase = true),
                         referenceNo = referenceNo.trim().ifBlank { null },
                         note = note.trim().ifBlank { null }
                     )
@@ -847,6 +880,15 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         }
                     }
                 }
+                val viewTaxLabel = when {
+                    selected.isTaxExempt == true -> "معفى من الضريبة"
+                    !selected.taxName.isNullOrBlank() && selected.taxRate != null -> {
+                        val pct = String.format(Locale.US, "%.2f", selected.taxRate * 100.0).trimEnd('0').trimEnd('.')
+                        "${selected.taxName} ($pct%)"
+                    }
+                    else -> "الضريبة"
+                }
+                val viewPreTax = if (selected.taxableAmount > 0.0) selected.taxableAmount else selected.amount
                 DetailInfoCard(
                     listOf(
                         "رقم المصروف" to "#${selected.no}",
@@ -855,7 +897,8 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         "طريقة الإثبات" to if (selected.paymentMode == "UNPAID") "آجل (مصروفات مستحقة 2102)" else "مدفوع مباشرة",
                         "حساب الدفع" to selected.cashAccountName.ifBlank { "-" },
                         "المستفيد" to (selected.payeeName ?: "-"),
-                        "المبلغ والضريبة" to "${fmtMoney(selected.amount)} + ${fmtMoney(selected.taxAmount)} = ${fmtMoney(selected.netAmount)} ${selected.currencyCode}",
+                        "النظام الضريبي" to "$viewTaxLabel${if (selected.isTaxInclusive == true) " • شامل الضريبة" else ""}",
+                        "المبلغ والضريبة" to "${fmtMoney(viewPreTax)} + ${fmtMoney(selected.taxAmount)} = ${fmtMoney(selected.netAmount)} ${selected.currencyCode}",
                         "المقابل بالأساسية" to "${fmtMoney(selected.baseNetAmount)} ر.س (صرف ${fmtMoney(selected.exchangeRate)})",
                         "الحالة" to voucherStatusAr(selected.status),
                         "المرجع / البيان" to listOfNotNull(selected.referenceNo, selected.note).joinToString(" • ").ifBlank { "-" }
@@ -916,19 +959,73 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     modifier = Modifier.weight(0.75f)
                 )
             }
+            AppDropdown(
+                label = "النظام الضريبي للمصروف",
+                selectedText = selTaxCfg?.let {
+                    val pct = String.format(Locale.US, "%.2f", it.rate * 100.0).trimEnd('0').trimEnd('.')
+                    "${it.name} ($pct%)"
+                } ?: "إدخال يدوي للضريبة",
+                options = listOf<TaxConfigDto?>(null) + activeTaxConfigs,
+                optionLabel = { tc ->
+                    if (tc == null) "إدخال يدوي للضريبة"
+                    else {
+                        val pct = String.format(Locale.US, "%.2f", tc.rate * 100.0).trimEnd('0').trimEnd('.')
+                        "${tc.code} - ${tc.name} ($pct%)"
+                    }
+                },
+                onSelect = { tc ->
+                    selectedTaxConfigId = tc?.id
+                    if (tc != null) {
+                        isTaxInclusive = tc.calculationMode == "INCLUSIVE"
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("expense_tax_config_dropdown")
+            )
+            if (selTaxCfg != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("المبلغ المدخل شامل الضريبة", style = MaterialTheme.typography.bodySmall)
+                    Switch(
+                        checked = isTaxInclusive,
+                        onCheckedChange = { isTaxInclusive = it },
+                        modifier = Modifier.testTag("expense_tax_inclusive_switch")
+                    )
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                CompactTextField(amountStr, { amountStr = it }, "المبلغ قبل الضريبة *", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1f))
-                CompactTextField(taxStr, { taxStr = it }, "الضريبة", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(0.8f))
-                TextButton(
-                    onClick = {
-                        val calcTax = MoneyMath.computeTaxAndNet(amt).first
-                        taxStr = MoneyMath.bd(calcTax).toPlainString()
-                    },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) { Text("15%") }
+                CompactTextField(
+                    value = amountStr,
+                    onValueChange = { amountStr = it },
+                    label = if (selTaxCfg != null && isTaxInclusive) "المبلغ الإجمالي (شامل الضريبة) *" else "المبلغ قبل الضريبة *",
+                    keyboardType = KeyboardType.Decimal,
+                    modifier = Modifier.weight(1f)
+                )
+                if (selTaxCfg == null) {
+                    CompactTextField(
+                        value = taxStr,
+                        onValueChange = { taxStr = it },
+                        label = "مبلغ الضريبة اليدوي",
+                        keyboardType = KeyboardType.Decimal,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                } else {
+                    CompactTextField(
+                        value = fmtMoney(tax),
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = false,
+                        label = "الضريبة المحسوبة",
+                        modifier = Modifier.weight(0.9f)
+                    )
+                }
             }
             DetailInfoCard(
                 listOf(
+                    "الوعاء الخاضع للضريبة" to "${fmtMoney(taxableAmt)} ${selCurrency?.code ?: "SAR"}",
+                    "الضريبة" to "${fmtMoney(tax)} ${selCurrency?.code ?: "SAR"}",
                     "الصافي بالعملة" to "${fmtMoney(net)} ${selCurrency?.code ?: "SAR"}",
                     "المقابل بالأساسية" to "${fmtMoney(baseNet)} ر.س"
                 )
