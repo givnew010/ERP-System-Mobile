@@ -37,6 +37,25 @@ jobs:
       - name: Grant Gradle Permissions
         run: chmod +x ./gradlew
 
+      - name: Generate Debug Keystore
+        run: |
+          echo "Checking Debug Keystore..."
+
+          if [ ! -f "$GITHUB_WORKSPACE/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000
+          fi
+
+          echo "Verifying Debug Keystore..."
+          ls -lh "$GITHUB_WORKSPACE/debug.keystore"
+          
       - name: Prepare Environment File
         run: |
           if [ ! -f .env ]; then
