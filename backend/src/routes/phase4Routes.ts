@@ -434,7 +434,16 @@ phase4Routes.get('/reports/export', async (req, res) => {
       const r = await getTrialBalanceReport(fullFilter);
       title = 'ميزان المراجعة';
       headers = ['الرمز', 'الحساب', 'افتتاحي مدين', 'افتتاحي دائن', 'حركة مدين', 'حركة دائن', 'ختامي مدين', 'ختامي دائن'];
-      rows = r.rows.map((x) => [x.code, x.name, String(x.openingDebit), String(x.openingCredit), String(x.periodDebit), String(x.periodCredit), String(x.closingDebit), String(x.closingCredit)]);
+      rows = r.rows.map((x: any) => [
+        x.code,
+        x.name,
+        x.openingDebitDecimal ?? String(x.openingDebit),
+        x.openingCreditDecimal ?? String(x.openingCredit),
+        x.periodDebitDecimal ?? String(x.periodDebit),
+        x.periodCreditDecimal ?? String(x.periodCredit),
+        x.closingDebitDecimal ?? String(x.closingDebit),
+        x.closingCreditDecimal ?? String(x.closingCredit),
+      ]);
     } else if (reportType === 'sales') {
       const r = await getSalesReport(fullFilter);
       title = 'تقرير المبيعات';
@@ -454,7 +463,16 @@ phase4Routes.get('/reports/export', async (req, res) => {
       const r = await getTaxReport(fullFilter);
       title = 'التقرير الضريبي';
       headers = ['المستند', 'الرقم', 'التاريخ', 'الطرف', 'رمز الضريبة', 'النسبة %', 'الخاضع', 'الضريبة'];
-      rows = r.documents.map((x) => [x.sourceType, `#${x.documentNo}`, x.date, x.partnerOrPayee, x.taxCode, String((x.taxRate * 100).toFixed(2)), String(x.taxableAmount), String(x.taxAmount)]);
+      rows = r.documents.map((x: any) => [
+        x.sourceType,
+        `#${x.documentNo}`,
+        x.date,
+        x.partnerOrPayee,
+        x.taxCode,
+        String((x.taxRate * 100).toFixed(2)),
+        x.taxableAmountDecimal ?? String(x.taxableAmount),
+        x.taxAmountDecimal ?? String(x.taxAmount),
+      ]);
     } else if (reportType === 'tax-reconciliation') {
       const r = await getTaxReconciliationReport(fullFilter);
       title = 'مطابقة الضريبة الرباعية';
@@ -462,12 +480,12 @@ phase4Routes.get('/reports/export', async (req, res) => {
       rows = r.accountChecks.map((x: any) => [
         x.accountCode,
         x.accountName,
-        String(x.invoiceSnapshotTotal),
-        String(x.journalTaxLinesTotal),
-        String(x.glLedgerBalance),
-        String(x.reportTaxTotal),
-        String(x.glOpeningBalance ?? 0),
-        String(x.glClosingBalance ?? 0),
+        x.invoiceSnapshotTotalDecimal ?? String(x.invoiceSnapshotTotal),
+        x.journalTaxLinesTotalDecimal ?? String(x.journalTaxLinesTotal),
+        x.glLedgerBalanceDecimal ?? String(x.glLedgerBalance),
+        x.reportTaxTotalDecimal ?? String(x.reportTaxTotal),
+        x.glOpeningBalanceDecimal ?? String(x.glOpeningBalance ?? 0),
+        x.glClosingBalanceDecimal ?? String(x.glClosingBalance ?? 0),
         x.isReconciled ? 'نعم' : 'لا',
       ]);
     } else if (reportType === 'inventory') {

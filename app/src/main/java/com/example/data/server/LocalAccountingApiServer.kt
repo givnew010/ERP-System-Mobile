@@ -1406,7 +1406,10 @@ class LocalAccountingApiServer(
                 AppSection.REPORTS_FINANCIAL,
                 AppSection.REPORTS_AGING
             )
-            200 to listToJson(phase2.getAccounts())
+            val qBranch = queryParams["branchId"]?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull()
+            if (qBranch != null) auth.requireBranchMatch(qBranch)
+            val effectiveBranch = if (auth.canAccessAllBranches) qBranch else auth.entity.branchId
+            200 to listToJson(phase2.getAccounts(effectiveBranch))
         }
         method == "POST" && path == "/accounts" -> {
             auth.requireAction(AppSection.CHART_OF_ACCOUNTS, PermissionAction.ADD)
@@ -1416,7 +1419,12 @@ class LocalAccountingApiServer(
         method == "GET" && path.startsWith("/accounts/") && path.endsWith("/ledger") -> {
             auth.requireAnyView(AppSection.CHART_OF_ACCOUNTS, AppSection.REPORTS_FINANCIAL)
             val id = parsePositiveId(path.removePrefix("/accounts/").removeSuffix("/ledger"))
-            200 to toJson(phase2.getAccountLedger(id, queryParams["from"], queryParams["to"]))
+            val qBranch = queryParams["branchId"]?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull()
+            if (qBranch != null) auth.requireBranchMatch(qBranch)
+            val effectiveBranch = if (auth.canAccessAllBranches) qBranch else auth.entity.branchId
+            val fromParam = queryParams["from"] ?: queryParams["fromDate"]
+            val toParam = queryParams["to"] ?: queryParams["toDate"]
+            200 to toJson(phase2.getAccountLedger(id, fromParam, toParam, effectiveBranch))
         }
         method == "POST" && path.startsWith("/accounts/") && path.endsWith("/toggle-active") -> {
             auth.requireAction(AppSection.CHART_OF_ACCOUNTS, PermissionAction.EDIT)

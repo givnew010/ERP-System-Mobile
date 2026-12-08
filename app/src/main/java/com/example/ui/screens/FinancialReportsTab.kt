@@ -24,6 +24,7 @@ import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.util.ExportManager
 import com.example.util.ReportExportTable
+import java.math.BigDecimal
 import java.util.Locale
 
 @Composable
@@ -119,7 +120,7 @@ fun FinancialReportsTab(
                 selectedText = leafAccounts.firstOrNull { it.id == selectedAccountId }?.let { "${it.code} - ${it.name}" } ?: "اختر حساباً",
                 options = leafAccounts,
                 optionLabel = { "${it.code} - ${it.name}" },
-                optionSubLabel = { "${accountTypeAr(it.type)} • رصيد: ${fmtMoney(it.balance)}" },
+                optionSubLabel = { "${accountTypeAr(it.type)} • رصيد: ${fmtDecimal(it.balanceDecimal, it.balance)}" },
                 searchMatcher = { a, q -> a.code.contains(q, true) || a.name.contains(q, true) },
                 onSelect = { acc ->
                     selectedAccountId = acc.id
@@ -161,11 +162,11 @@ fun FinancialReportsTab(
                     EmptySelectionHint("اضغط تحديث لعرض ميزان المراجعة.")
                 } else {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("حركة مدين", fmtMoney(tb.totalPeriodDebit), DebitCrimson, Modifier.weight(1f))
-                        SummaryStatPill("حركة دائن", fmtMoney(tb.totalPeriodCredit), CreditGreen, Modifier.weight(1f))
+                        SummaryStatPill("حركة مدين", fmtDecimal(tb.totalPeriodDebitDecimal, tb.totalPeriodDebit), DebitCrimson, Modifier.weight(1f))
+                        SummaryStatPill("حركة دائن", fmtDecimal(tb.totalPeriodCreditDecimal, tb.totalPeriodCredit), CreditGreen, Modifier.weight(1f))
                         SummaryStatPill(
-                            if (tb.isBalanced) "متوازن" else "فرق ${fmtMoney(tb.difference)}",
-                            "${fmtMoney(tb.totalClosingDebit)} / ${fmtMoney(tb.totalClosingCredit)}",
+                            if (tb.isBalanced) "متوازن" else "فرق ${fmtDecimal(tb.differenceDecimal, tb.difference)}",
+                            "${fmtDecimal(tb.totalClosingDebitDecimal, tb.totalClosingDebit)} / ${fmtDecimal(tb.totalClosingCreditDecimal, tb.totalClosingCredit)}",
                             if (tb.isBalanced) CreditGreen else DebitCrimson,
                             Modifier.weight(1.1f)
                         )
@@ -191,12 +192,12 @@ fun FinancialReportsTab(
                                             Text("اضغط للأستاذ ◀", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                         }
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("افتتاحي: م ${fmtMoney(row.openingDebit)} / د ${fmtMoney(row.openingCredit)}", style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFontFamily)
-                                            Text("حركة: م ${fmtMoney(row.periodDebit)} / د ${fmtMoney(row.periodCredit)}", style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFontFamily)
+                                            Text("افتتاحي: م ${fmtDecimal(row.openingDebitDecimal, row.openingDebit)} / د ${fmtDecimal(row.openingCreditDecimal, row.openingCredit)}", style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFontFamily)
+                                            Text("حركة: م ${fmtDecimal(row.periodDebitDecimal, row.periodDebit)} / د ${fmtDecimal(row.periodCreditDecimal, row.periodCredit)}", style = MaterialTheme.typography.labelSmall, fontFamily = JetBrainsMonoFontFamily)
                                         }
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text("ختامي مدين: ${fmtMoney(row.closingDebit)}", color = DebitCrimson, style = MaterialTheme.typography.bodySmall, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold)
-                                            Text("ختامي دائن: ${fmtMoney(row.closingCredit)}", color = CreditGreen, style = MaterialTheme.typography.bodySmall, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold)
+                                            Text("ختامي مدين: ${fmtDecimal(row.closingDebitDecimal, row.closingDebit)}", color = DebitCrimson, style = MaterialTheme.typography.bodySmall, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold)
+                                            Text("ختامي دائن: ${fmtDecimal(row.closingCreditDecimal, row.closingCredit)}", color = CreditGreen, style = MaterialTheme.typography.bodySmall, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -212,16 +213,18 @@ fun FinancialReportsTab(
                     EmptySelectionHint("اختر حساباً لعرض دفتر الأستاذ العام.")
                 } else {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("الافتتاحي", fmtMoney(gl.openingBalance), InfoBlue, Modifier.weight(1f))
-                        SummaryStatPill("مدين", fmtMoney(gl.totalDebit), DebitCrimson, Modifier.weight(1f))
-                        SummaryStatPill("دائن", fmtMoney(gl.totalCredit), CreditGreen, Modifier.weight(1f))
-                        SummaryStatPill("الختامي", fmtMoney(gl.closingBalance), EmeraldPrimary, Modifier.weight(1f))
+                        SummaryStatPill("الافتتاحي", fmtDecimal(gl.openingBalanceDecimal, gl.openingBalance), InfoBlue, Modifier.weight(1f))
+                        SummaryStatPill("مدين", fmtDecimal(gl.totalDebitDecimal, gl.totalDebit), DebitCrimson, Modifier.weight(1f))
+                        SummaryStatPill("دائن", fmtDecimal(gl.totalCreditDecimal, gl.totalCredit), CreditGreen, Modifier.weight(1f))
+                        SummaryStatPill("الختامي", fmtDecimal(gl.closingBalanceDecimal, gl.closingBalance), EmeraldPrimary, Modifier.weight(1f))
                     }
                     if (gl.rows.isEmpty()) {
                         EmptySelectionHint("لا توجد قيود مرحلة لهذا الحساب في النطاق المحدد.")
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                             items(gl.rows, key = { it.lineId }) { r ->
+                                val rowDebitBd = bdOrZero(r.debitDecimal, r.debit)
+                                val rowCreditBd = bdOrZero(r.creditDecimal, r.credit)
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.surface,
@@ -238,9 +241,9 @@ fun FinancialReportsTab(
                                             )
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
-                                            if (r.debit > 0) Text("+مدين ${fmtMoney(r.debit)}", color = DebitCrimson, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                                            if (r.credit > 0) Text("-دائن ${fmtMoney(r.credit)}", color = CreditGreen, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                                            Text("رصيد: ${fmtMoney(r.runningBalance)}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                                            if (rowDebitBd > BigDecimal.ZERO) Text("+مدين ${fmtDecimal(r.debitDecimal, r.debit)}", color = DebitCrimson, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                            if (rowCreditBd > BigDecimal.ZERO) Text("-دائن ${fmtDecimal(r.creditDecimal, r.credit)}", color = CreditGreen, fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                            Text("رصيد: ${fmtDecimal(r.runningBalanceDecimal, r.runningBalance)}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                 }

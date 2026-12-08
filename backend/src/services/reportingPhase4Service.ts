@@ -19,6 +19,14 @@ import {
   getTransfersDto,
 } from './inventoryPhase3Service';
 import { comparePeriodAmounts } from './taxPhase4Service';
+import {
+  BackendBranchResolver,
+  formatExactDec,
+  isExactZeroDec,
+  isZeroRounded2Dec,
+  round2Dec,
+  toBaseDecExact,
+} from './branchResolution';
 
 export interface ReportFilterInput {
   fromDate?: string | null;
@@ -109,18 +117,11 @@ function isZeroMoney(val: number): boolean {
   return dec(val).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).eq(0);
 }
 
-function isZeroDec(val: Prisma.Decimal): boolean {
-  return val.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).eq(0);
-}
-
-function round2Dec(val: Prisma.Decimal): number {
-  return val.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-}
-
-function toBaseDec(amount: number | string | Prisma.Decimal | null | undefined, fxRate: number | string | Prisma.Decimal | null | undefined): Prisma.Decimal {
-  const rateNum = Number(fxRate ?? 1);
-  const rate = !Number.isFinite(rateNum) || rateNum <= 0 ? new Prisma.Decimal(1) : dec(fxRate ?? 1);
-  return dec(amount ?? 0).mul(rate).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+function toBaseDec(
+  amount: number | string | Prisma.Decimal | null | undefined,
+  fxRate: number | string | Prisma.Decimal | null | undefined
+): Prisma.Decimal {
+  return toBaseDecExact(amount, fxRate);
 }
 
 function effectiveTaxableForeign(
@@ -146,16 +147,24 @@ function effectiveTaxableForeignDec(
   return net.lt(0) ? new Prisma.Decimal(0) : net;
 }
 
-async function resolveAllowedWarehouses(branchId: number | null, warehouseId: number | null) {
-  const warehouses = await prisma.warehouse.findMany();
-  const whById = new Map(warehouses.map((w) => [w.id, w]));
+async function resolveAllowedWarehouses(
+  branchId: number | null,
+  warehouseId: number | null,
+  preloadedResolver?: BackendBranchResolver
+) {
+  const resolver = preloadedResolver ?? (await BackendBranchResolver.load(prisma));
+  const whById = resolver.warehouses;
   let allowedIds: Set<number> | null = null;
   if (warehouseId) {
     allowedIds = new Set([warehouseId]);
   } else if (branchId) {
-    allowedIds = new Set(warehouses.filter((w) => (w.branchId ?? 1) === branchId).map((w) => w.id));
+    allowedIds = new Set(
+      Array.from(whById.values())
+        .filter((w) => w.branchId === branchId)
+        .map((w) => w.id)
+    );
   }
-  return { whById, allowedIds };
+  return { whById, allowedIds, resolver };
 }
 
 function matchesBranchDoc(
@@ -167,25 +176,48 @@ function matchesBranchDoc(
 ): boolean {
   if (warehouseId && docWarehouseId && docWarehouseId !== warehouseId) return false;
   if (!branchId) return true;
-  const resolved = docBranchId ?? (docWarehouseId ? whById.get(docWarehouseId)?.branchId : null) ?? 1;
+  const resolved = docBranchId ?? (docWarehouseId != null ? whById.get(docWarehouseId)?.branchId ?? null : null);
   return resolved === branchId;
 }
 
 // ==================== 1. TRIAL BALANCE ====================
 
-export async function getTrialBalanceReport(rawFilter: ReportFilterInput) {
-  const filter = await normalizeFilter(rawFilter);
+interface TbExactAccTotals {
+  openDebit: Prisma.Decimal;
+  openCredit: Prisma.Decimal;
+  periodDebit: Prisma.Decimal;
+  periodCredit: Prisma.Decimal;
+  closeDebit: Prisma.Decimal;
+  closeCredit: Prisma.Decimal;
+}
+
+async function computeTrialBalanceInternal(
+  filter: Awaited<ReturnType<typeof normalizeFilter>>,
+  preloadedResolver?: BackendBranchResolver
+) {
   const accounts = await prisma.account.findMany({
     where: { isLeaf: true },
     orderBy: { code: 'asc' },
   });
 
+  const resolver = filter.branchId ? (preloadedResolver ?? (await BackendBranchResolver.load(prisma))) : null;
+
   const lines = await prisma.journalLine.findMany({
     where: {
-      ...(filter.branchId ? { OR: [{ branchId: filter.branchId }, { journalEntry: { branchId: filter.branchId } }] } : {}),
       journalEntry: { status: { in: ['posted', 'reversed'] } },
     },
-    include: { journalEntry: { select: { id: true, date: true } } },
+    include: {
+      journalEntry: {
+        select: {
+          id: true,
+          date: true,
+          sourceType: true,
+          sourceId: true,
+          branchId: true,
+          reversalOfId: true,
+        },
+      },
+    },
   });
 
   const openD = new Map<number, Prisma.Decimal>();
@@ -194,6 +226,10 @@ export async function getTrialBalanceReport(rawFilter: ReportFilterInput) {
   const perC = new Map<number, Prisma.Decimal>();
 
   for (const l of lines) {
+    if (filter.branchId && resolver) {
+      const lineRes = resolver.resolveJournalLine(l, l.journalEntry);
+      if (lineRes.effectiveBranchId !== filter.branchId) continue;
+    }
     const dt = formatDateIso(l.journalEntry.date);
     const d = dec(l.debit);
     const c = dec(l.credit);
@@ -207,6 +243,7 @@ export async function getTrialBalanceReport(rawFilter: ReportFilterInput) {
   }
 
   const rows: any[] = [];
+  const exactByAccountId = new Map<number, TbExactAccTotals>();
   let totOpenD = new Prisma.Decimal(0);
   let totOpenC = new Prisma.Decimal(0);
   let totPerD = new Prisma.Decimal(0);
@@ -221,26 +258,35 @@ export async function getTrialBalanceReport(rawFilter: ReportFilterInput) {
       if (!acc.name.toLowerCase().includes(q) && !acc.code.toLowerCase().includes(q)) continue;
     }
 
-    const oNet = (openD.get(acc.id) ?? new Prisma.Decimal(0))
-      .sub(openC.get(acc.id) ?? new Prisma.Decimal(0))
-      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const oNet = (openD.get(acc.id) ?? new Prisma.Decimal(0)).sub(
+      openC.get(acc.id) ?? new Prisma.Decimal(0)
+    );
     const openingDebit = oNet.gte(0) ? oNet : new Prisma.Decimal(0);
     const openingCredit = oNet.lt(0) ? oNet.abs() : new Prisma.Decimal(0);
 
-    const periodDebit = (perD.get(acc.id) ?? new Prisma.Decimal(0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const periodCredit = (perC.get(acc.id) ?? new Prisma.Decimal(0)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const periodDebit = perD.get(acc.id) ?? new Prisma.Decimal(0);
+    const periodCredit = perC.get(acc.id) ?? new Prisma.Decimal(0);
 
-    const closeNet = oNet.add(periodDebit).sub(periodCredit).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const closeNet = oNet.add(periodDebit).sub(periodCredit);
     const closingDebit = closeNet.gte(0) ? closeNet : new Prisma.Decimal(0);
     const closingCredit = closeNet.lt(0) ? closeNet.abs() : new Prisma.Decimal(0);
 
+    exactByAccountId.set(acc.id, {
+      openDebit: openingDebit,
+      openCredit: openingCredit,
+      periodDebit,
+      periodCredit,
+      closeDebit: closingDebit,
+      closeCredit: closingCredit,
+    });
+
     const allZero =
-      openingDebit.eq(0) &&
-      openingCredit.eq(0) &&
-      periodDebit.eq(0) &&
-      periodCredit.eq(0) &&
-      closingDebit.eq(0) &&
-      closingCredit.eq(0);
+      isExactZeroDec(openingDebit) &&
+      isExactZeroDec(openingCredit) &&
+      isExactZeroDec(periodDebit) &&
+      isExactZeroDec(periodCredit) &&
+      isExactZeroDec(closingDebit) &&
+      isExactZeroDec(closingCredit);
     if (allZero && !filter.includeZeroBalances) continue;
 
     totOpenD = totOpenD.add(openingDebit);
@@ -256,34 +302,53 @@ export async function getTrialBalanceReport(rawFilter: ReportFilterInput) {
       name: acc.name,
       type: acc.type,
       normalBalance: acc.normalBalance,
-      openingDebit: openingDebit.toNumber(),
-      openingCredit: openingCredit.toNumber(),
-      periodDebit: periodDebit.toNumber(),
-      periodCredit: periodCredit.toNumber(),
-      closingDebit: closingDebit.toNumber(),
-      closingCredit: closingCredit.toNumber(),
+      openingDebit: round2Dec(openingDebit),
+      openingCredit: round2Dec(openingCredit),
+      periodDebit: round2Dec(periodDebit),
+      periodCredit: round2Dec(periodCredit),
+      closingDebit: round2Dec(closingDebit),
+      closingCredit: round2Dec(closingCredit),
+      openingDebitDecimal: formatExactDec(openingDebit),
+      openingCreditDecimal: formatExactDec(openingCredit),
+      periodDebitDecimal: formatExactDec(periodDebit),
+      periodCreditDecimal: formatExactDec(periodCredit),
+      closingDebitDecimal: formatExactDec(closingDebit),
+      closingCreditDecimal: formatExactDec(closingCredit),
     });
   }
 
-  const cD = totCloseD.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const cC = totCloseC.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const diff = cD.sub(cC).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const diffExact = totCloseD.sub(totCloseC);
 
   return {
-    fromDate: filter.fromDate,
-    toDate: filter.toDate,
-    branchId: filter.branchId,
-    accountId: filter.accountId,
-    rows,
-    totalOpeningDebit: totOpenD.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    totalOpeningCredit: totOpenC.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    totalPeriodDebit: totPerD.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    totalPeriodCredit: totPerC.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    totalClosingDebit: cD.toNumber(),
-    totalClosingCredit: cC.toNumber(),
-    difference: diff.toNumber(),
-    isBalanced: diff.eq(0),
+    dto: {
+      fromDate: filter.fromDate,
+      toDate: filter.toDate,
+      branchId: filter.branchId,
+      accountId: filter.accountId,
+      rows,
+      totalOpeningDebit: round2Dec(totOpenD),
+      totalOpeningCredit: round2Dec(totOpenC),
+      totalPeriodDebit: round2Dec(totPerD),
+      totalPeriodCredit: round2Dec(totPerC),
+      totalClosingDebit: round2Dec(totCloseD),
+      totalClosingCredit: round2Dec(totCloseC),
+      difference: round2Dec(diffExact),
+      isBalanced: isExactZeroDec(diffExact),
+      totalOpeningDebitDecimal: formatExactDec(totOpenD),
+      totalOpeningCreditDecimal: formatExactDec(totOpenC),
+      totalPeriodDebitDecimal: formatExactDec(totPerD),
+      totalPeriodCreditDecimal: formatExactDec(totPerC),
+      totalClosingDebitDecimal: formatExactDec(totCloseD),
+      totalClosingCreditDecimal: formatExactDec(totCloseC),
+      differenceDecimal: formatExactDec(diffExact),
+    },
+    exactByAccountId,
   };
+}
+
+export async function getTrialBalanceReport(rawFilter: ReportFilterInput) {
+  const filter = await normalizeFilter(rawFilter);
+  return (await computeTrialBalanceInternal(filter)).dto;
 }
 
 // ==================== 2. GENERAL LEDGER ====================
@@ -301,32 +366,36 @@ export async function getGeneralLedgerReport(rawFilter: ReportFilterInput) {
     throw new DomainError(404, 'الحساب المحدد غير موجود');
   }
 
+  const resolver = await BackendBranchResolver.load(prisma);
+
   const lines = await prisma.journalLine.findMany({
     where: {
       accountId: acc.id,
-      ...(filter.branchId ? { OR: [{ branchId: filter.branchId }, { journalEntry: { branchId: filter.branchId } }] } : {}),
       journalEntry: { status: { in: ['posted', 'reversed'] } },
     },
     include: { journalEntry: true },
     orderBy: [{ journalEntry: { date: 'asc' } }, { journalEntry: { id: 'asc' } }, { id: 'asc' }],
   });
 
+  const scopedLines = filter.branchId
+    ? lines.filter((l) => resolver.resolveJournalLine(l, l.journalEntry).effectiveBranchId === filter.branchId)
+    : lines;
+
   let opening = new Prisma.Decimal(0);
-  for (const l of lines) {
+  for (const l of scopedLines) {
     const dt = formatDateIso(l.journalEntry.date);
     if (filter.fromDate && dt < filter.fromDate) {
       const delta = acc.normalBalance === 'DEBIT' ? dec(l.debit).sub(dec(l.credit)) : dec(l.credit).sub(dec(l.debit));
       opening = opening.add(delta);
     }
   }
-  opening = opening.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
   let running = opening;
   let totalDebit = new Prisma.Decimal(0);
   let totalCredit = new Prisma.Decimal(0);
   const periodRows: any[] = [];
 
-  for (const l of lines) {
+  for (const l of scopedLines) {
     const je = l.journalEntry;
     const dt = formatDateIso(je.date);
     if (filter.fromDate && dt < filter.fromDate) continue;
@@ -341,12 +410,13 @@ export async function getGeneralLedgerReport(rawFilter: ReportFilterInput) {
       if (!hit) continue;
     }
 
-    const d = dec(l.debit).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const c = dec(l.credit).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const d = dec(l.debit);
+    const c = dec(l.credit);
     totalDebit = totalDebit.add(d);
     totalCredit = totalCredit.add(c);
     const delta = acc.normalBalance === 'DEBIT' ? d.sub(c) : c.sub(d);
-    running = running.add(delta).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    running = running.add(delta);
+    const resolvedBranch = resolver.resolveJournalLine(l, je).effectiveBranchId;
 
     periodRows.push({
       lineId: l.id,
@@ -358,12 +428,15 @@ export async function getGeneralLedgerReport(rawFilter: ReportFilterInput) {
       sourceType: je.sourceType ?? 'MANUAL',
       sourceId: je.sourceId ?? 0,
       invoiceNo: l.invoiceNo ?? null,
-      branchId: je.branchId ?? l.branchId ?? null,
-      debit: d.toNumber(),
-      credit: c.toNumber(),
-      runningBalance: running.toNumber(),
+      branchId: resolvedBranch ?? je.branchId ?? l.branchId ?? null,
+      debit: round2Dec(d),
+      credit: round2Dec(c),
+      runningBalance: round2Dec(running),
       createdBy: je.createdBy ?? null,
       note: l.note ?? null,
+      debitDecimal: formatExactDec(d),
+      creditDecimal: formatExactDec(c),
+      runningBalanceDecimal: formatExactDec(running),
     });
   }
 
@@ -380,20 +453,27 @@ export async function getGeneralLedgerReport(rawFilter: ReportFilterInput) {
       isSystem: acc.isSystem,
       isLeaf: acc.isLeaf,
       isActive: acc.isActive,
-      debitTotal: totalDebit.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-      creditTotal: totalCredit.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-      balance: running.toNumber(),
+      debitTotal: round2Dec(totalDebit),
+      creditTotal: round2Dec(totalCredit),
+      balance: round2Dec(running),
+      debitTotalDecimal: formatExactDec(totalDebit),
+      creditTotalDecimal: formatExactDec(totalCredit),
+      balanceDecimal: formatExactDec(running),
     },
     fromDate: filter.fromDate,
     toDate: filter.toDate,
-    openingBalance: opening.toNumber(),
-    totalDebit: totalDebit.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    totalCredit: totalCredit.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    closingBalance: running.toNumber(),
+    openingBalance: round2Dec(opening),
+    totalDebit: round2Dec(totalDebit),
+    totalCredit: round2Dec(totalCredit),
+    closingBalance: round2Dec(running),
     totalRows: periodRows.length,
     page: filter.page,
     pageSize: filter.pageSize,
     rows: paginate(periodRows, filter.page, filter.pageSize),
+    openingBalanceDecimal: formatExactDec(opening),
+    totalDebitDecimal: formatExactDec(totalDebit),
+    totalCreditDecimal: formatExactDec(totalCredit),
+    closingBalanceDecimal: formatExactDec(running),
   };
 }
 
@@ -415,22 +495,29 @@ async function computePnLWindow(
   if (fromDate) dateFilter.gte = toUtcDateOnly(fromDate);
   if (toDate) dateFilter.lte = toUtcDateOnly(toDate);
 
+  const resolver = branchId ? await BackendBranchResolver.load(prisma) : null;
   const lines = await prisma.journalLine.findMany({
     where: {
       accountId: { in: accounts.map((a) => a.id) },
-      ...(branchId ? { OR: [{ branchId }, { journalEntry: { branchId } }] } : {}),
       journalEntry: {
         status: { in: ['posted', 'reversed'] },
         NOT: { sourceType: 'YEAR_CLOSING' },
         ...(fromDate || toDate ? { date: dateFilter } : {}),
       },
     },
-    select: { accountId: true, debit: true, credit: true },
+    include: {
+      journalEntry: {
+        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+      },
+    },
   });
 
   const dMap = new Map<number, Prisma.Decimal>();
   const cMap = new Map<number, Prisma.Decimal>();
   for (const l of lines) {
+    if (branchId && resolver && resolver.resolveJournalLine(l, l.journalEntry).effectiveBranchId !== branchId) {
+      continue;
+    }
     dMap.set(l.accountId, (dMap.get(l.accountId) ?? new Prisma.Decimal(0)).add(dec(l.debit)));
     cMap.set(l.accountId, (cMap.get(l.accountId) ?? new Prisma.Decimal(0)).add(dec(l.credit)));
   }
@@ -617,20 +704,27 @@ export async function getBalanceSheetReport(rawFilter: ReportFilterInput) {
     orderBy: { code: 'asc' },
   });
 
+  const resolver = filter.branchId ? await BackendBranchResolver.load(prisma) : null;
   const lines = await prisma.journalLine.findMany({
     where: {
-      ...(filter.branchId ? { OR: [{ branchId: filter.branchId }, { journalEntry: { branchId: filter.branchId } }] } : {}),
       journalEntry: {
         status: { in: ['posted', 'reversed'] },
         date: { lte: asOfDt },
       },
     },
-    select: { accountId: true, debit: true, credit: true },
+    include: {
+      journalEntry: {
+        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+      },
+    },
   });
 
   const dMap = new Map<number, Prisma.Decimal>();
   const cMap = new Map<number, Prisma.Decimal>();
   for (const l of lines) {
+    if (filter.branchId && resolver && resolver.resolveJournalLine(l, l.journalEntry).effectiveBranchId !== filter.branchId) {
+      continue;
+    }
     dMap.set(l.accountId, (dMap.get(l.accountId) ?? new Prisma.Decimal(0)).add(dec(l.debit)));
     cMap.set(l.accountId, (cMap.get(l.accountId) ?? new Prisma.Decimal(0)).add(dec(l.credit)));
   }
@@ -738,10 +832,10 @@ export async function getCashFlowReport(rawFilter: ReportFilterInput) {
       .map((a) => a.id)
   );
 
+  const resolver = filter.branchId ? await BackendBranchResolver.load(prisma) : null;
   const jes = await prisma.journalEntry.findMany({
     where: {
       status: { in: ['posted', 'reversed'] },
-      ...(filter.branchId ? { branchId: filter.branchId } : {}),
     },
     include: { lines: true },
   });
@@ -758,7 +852,10 @@ export async function getCashFlowReport(rawFilter: ReportFilterInput) {
 
   for (const je of jes) {
     const dt = formatDateIso(je.date);
-    const cashLines = je.lines.filter((l) => cashAccountIds.has(l.accountId));
+    const branchScopedLines = filter.branchId && resolver
+      ? je.lines.filter((l) => resolver.resolveJournalLine(l, je).effectiveBranchId === filter.branchId)
+      : je.lines;
+    const cashLines = branchScopedLines.filter((l) => cashAccountIds.has(l.accountId));
     if (cashLines.length === 0) continue;
 
     const cashDelta = cashLines.reduce((s, l) => s.add(dec(l.debit)).sub(dec(l.credit)), new Prisma.Decimal(0));
@@ -969,8 +1066,8 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     const rets = retsBySale.get(inv.id) ?? [];
     const retB = roundMoney(rets.reduce((s, r) => s + (Number(r.baseNetAmount ?? 0) > 0 ? Number(r.baseNetAmount) : toBaseAmount(r.netAmount, Number(r.exchangeRate ?? 1) || 1)), 0));
     const netAfterRet = roundMoney(netB - retB);
-    const brId = inv.branchId ?? (inv.warehouseId ? whById.get(inv.warehouseId)?.branchId : null) ?? 1;
-    const brName = branches.get(brId) ?? 'الفرع الرئيسي';
+    const brId = inv.branchId ?? (inv.warehouseId != null ? whById.get(inv.warehouseId)?.branchId ?? null : null);
+    const brName = brId != null ? (branches.get(brId) ?? 'غير محدد') : 'غير محدد';
 
     totGross = roundMoney(totGross + grossB);
     totDisc = roundMoney(totDisc + discB);
@@ -1010,7 +1107,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     };
     getAcc(byDate, dt, dt).add(1, 0, grossB, discB, retB, taxB, netAfterRet, paidB, outB);
     getAcc(byCustomer, String(inv.customerId ?? 0), custName).add(1, 0, grossB, discB, retB, taxB, netAfterRet, paidB, outB);
-    getAcc(byBranch, String(brId), brName).add(1, 0, grossB, discB, retB, taxB, netAfterRet, paidB, outB);
+    getAcc(byBranch, String(brId ?? 0), brName).add(1, 0, grossB, discB, retB, taxB, netAfterRet, paidB, outB);
     const mLabel = inv.paymentType === 'cash' ? 'نقداً' : inv.paymentType === 'transfer' ? 'تحويل بنكي' : 'آجل';
     getAcc(byMethod, inv.paymentType, mLabel).add(1, 0, grossB, discB, retB, taxB, netAfterRet, paidB, outB);
 
@@ -1157,8 +1254,8 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     const rets = retsByPurch.get(inv.id) ?? [];
     const retB = roundMoney(rets.reduce((s, r) => s + (Number(r.baseNetAmount ?? 0) > 0 ? Number(r.baseNetAmount) : toBaseAmount(r.netAmount, Number(r.exchangeRate ?? 1) || 1)), 0));
     const netAfterRet = roundMoney(netB - retB);
-    const brId = inv.branchId ?? whById.get(inv.warehouseId)?.branchId ?? 1;
-    const brName = branches.get(brId) ?? 'الفرع الرئيسي';
+    const brId = inv.branchId ?? whById.get(inv.warehouseId)?.branchId ?? null;
+    const brName = brId != null ? (branches.get(brId) ?? 'غير محدد') : 'غير محدد';
 
     totGross = roundMoney(totGross + grossB);
     totDisc = roundMoney(totDisc + discB);
@@ -1265,7 +1362,7 @@ export async function getPartnerStatementReport(
 ) {
   const filter = await normalizeFilter(rawFilter);
   const kind = partnerTypeRaw.toLowerCase() === 'supplier' ? 'supplier' : 'customer';
-  const { whById } = await resolveAllowedWarehouses(filter.branchId, null);
+  const { whById, resolver } = await resolveAllowedWarehouses(filter.branchId, null);
 
   interface RawLine {
     date: string;
@@ -1338,12 +1435,12 @@ export async function getPartnerStatementReport(
       }
     }
     for (const v of receipts) {
-      if (filter.branchId && (v.branchId ?? 1) !== filter.branchId) continue;
+      if (filter.branchId && v.branchId !== filter.branchId) continue;
       allLines.push({ date: formatDateIso(v.date), order: 3, sourceType: 'RECEIPT_VOUCHER', sourceId: v.id, documentNo: v.no, referenceNo: v.referenceNo ?? null, description: `سند قبض #${v.no}${v.note ? ` - ${v.note}` : ''}`, debit: 0, credit: roundMoney(v.baseAmount) });
     }
     for (const jl of manualJLines) {
       const je = jl.journalEntry;
-      if (filter.branchId && (je.branchId ?? 1) !== filter.branchId) continue;
+      if (filter.branchId && resolver.resolveJournalLine(jl, je).effectiveBranchId !== filter.branchId) continue;
       allLines.push({ date: formatDateIso(je.date), order: 4, sourceType: je.sourceType ?? 'MANUAL', sourceId: je.sourceId ?? je.id, documentNo: je.entryNo ?? je.id, referenceNo: je.referenceNo ?? null, description: je.description ?? '', debit: roundMoney(jl.debit), credit: roundMoney(jl.credit) });
     }
   } else {
@@ -1400,12 +1497,12 @@ export async function getPartnerStatementReport(
       }
     }
     for (const v of payments) {
-      if (filter.branchId && (v.branchId ?? 1) !== filter.branchId) continue;
+      if (filter.branchId && v.branchId !== filter.branchId) continue;
       allLines.push({ date: formatDateIso(v.date), order: 3, sourceType: 'PAYMENT_VOUCHER', sourceId: v.id, documentNo: v.no, referenceNo: v.referenceNo ?? null, description: `سند صرف #${v.no}${v.note ? ` - ${v.note}` : ''}`, debit: roundMoney(v.baseAmount), credit: 0 });
     }
     for (const jl of manualJLines) {
       const je = jl.journalEntry;
-      if (filter.branchId && (je.branchId ?? 1) !== filter.branchId) continue;
+      if (filter.branchId && resolver.resolveJournalLine(jl, je).effectiveBranchId !== filter.branchId) continue;
       allLines.push({ date: formatDateIso(je.date), order: 4, sourceType: je.sourceType ?? 'MANUAL', sourceId: je.sourceId ?? je.id, documentNo: je.entryNo ?? je.id, referenceNo: je.referenceNo ?? null, description: je.description ?? '', debit: roundMoney(jl.debit), credit: roundMoney(jl.credit) });
     }
   }
@@ -1705,6 +1802,109 @@ export async function getInventoryReport(rawFilter: ReportFilterInput) {
 
 // ==================== 11. TAX REPORT & 4-WAY RECONCILIATION ====================
 
+interface DiscoveredTaxAccountsTs {
+  defaultOutId: number | null;
+  defaultInId: number | null;
+  outTaxAccountIds: Set<number>;
+  inTaxAccountIds: Set<number>;
+  linkedTaxAccountIds: Set<number>;
+  extraTaxAccountIds: Set<number>;
+  allTaxAccountIds: number[];
+}
+
+function discoverTaxAccountsTs(
+  allAccounts: Array<{
+    id: number;
+    code: string;
+    name: string;
+    normalBalance: string;
+    isLeaf: boolean;
+    isActive: boolean;
+    parentId: number | null;
+    systemKey?: string | null;
+  }>,
+  allTaxConfigs: Array<{ salesAccountId: number | null; purchaseAccountId: number | null }>,
+  sysOutAccountId: number | null,
+  sysInAccountId: number | null
+): DiscoveredTaxAccountsTs {
+  const accountsById = new Map(allAccounts.map((a) => [a.id, a]));
+  const defaultOutId = sysOutAccountId ?? allAccounts.find((a) => a.code === '6101')?.id ?? null;
+  const defaultInId = sysInAccountId ?? allAccounts.find((a) => a.code === '6102')?.id ?? null;
+
+  const outIds = new Set<number>();
+  const inIds = new Set<number>();
+  const linkedIds = new Set<number>();
+  if (defaultOutId != null) {
+    outIds.add(defaultOutId);
+    linkedIds.add(defaultOutId);
+  }
+  if (defaultInId != null) {
+    inIds.add(defaultInId);
+    linkedIds.add(defaultInId);
+  }
+  for (const tc of allTaxConfigs) {
+    if (tc.salesAccountId != null) {
+      outIds.add(tc.salesAccountId);
+      linkedIds.add(tc.salesAccountId);
+    }
+    if (tc.purchaseAccountId != null) {
+      inIds.add(tc.purchaseAccountId);
+      linkedIds.add(tc.purchaseAccountId);
+    }
+  }
+
+  const childrenByParent = new Map<number, typeof allAccounts>();
+  for (const acc of allAccounts) {
+    if (acc.parentId != null) {
+      const list = childrenByParent.get(acc.parentId);
+      if (list) list.push(acc);
+      else childrenByParent.set(acc.parentId, [acc]);
+    }
+  }
+  const taxTreeIds = new Set<number>();
+  const queue: number[] = allAccounts
+    .filter((a) => a.code === '6000' || a.code === '6100')
+    .map((a) => a.id);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (!taxTreeIds.has(cur)) {
+      taxTreeIds.add(cur);
+      for (const ch of childrenByParent.get(cur) ?? []) {
+        queue.push(ch.id);
+      }
+    }
+  }
+
+  const extraIds = new Set<number>();
+  for (const acc of allAccounts) {
+    const isTaxHierarchy =
+      acc.isLeaf &&
+      (taxTreeIds.has(acc.id) ||
+        acc.code.startsWith('61') ||
+        acc.systemKey === 'TAX_OUTPUT' ||
+        acc.systemKey === 'TAX_INPUT');
+    if (isTaxHierarchy && !linkedIds.has(acc.id)) {
+      extraIds.add(acc.id);
+      if (acc.normalBalance === 'CREDIT') outIds.add(acc.id);
+      else inIds.add(acc.id);
+    }
+  }
+
+  const allTaxAccountIds = Array.from(new Set([...outIds, ...inIds])).sort((a, b) =>
+    (accountsById.get(a)?.code ?? String(a)).localeCompare(accountsById.get(b)?.code ?? String(b))
+  );
+
+  return {
+    defaultOutId,
+    defaultInId,
+    outTaxAccountIds: outIds,
+    inTaxAccountIds: inIds,
+    linkedTaxAccountIds: linkedIds,
+    extraTaxAccountIds: extraIds,
+    allTaxAccountIds,
+  };
+}
+
 function resolveTaxAccountStrictTs(
   taxConfigId: number | null | undefined,
   isSalesOutput: boolean,
@@ -1713,17 +1913,24 @@ function resolveTaxAccountStrictTs(
   defaultOutId: number | null,
   defaultInId: number | null
 ): number | null {
-  const configuredId = taxConfigId != null
-    ? (isSalesOutput ? taxConfigsById.get(taxConfigId)?.salesAccountId : taxConfigsById.get(taxConfigId)?.purchaseAccountId) ?? null
-    : null;
+  const configuredId =
+    taxConfigId != null
+      ? (isSalesOutput
+          ? taxConfigsById.get(taxConfigId)?.salesAccountId
+          : taxConfigsById.get(taxConfigId)?.purchaseAccountId) ?? null
+      : null;
   if (configuredId != null) {
     const acc = accountsById.get(configuredId);
-    if (acc && acc.isActive && acc.isLeaf) return acc.id;
+    // Preserve historical mapping on posted documents even if the account was later deactivated
+    if (acc && acc.isLeaf) return acc.id;
   }
   return isSalesOutput ? defaultOutId : defaultInId;
 }
 
-function isFullMonthRange(fromDate: string | null, toDate: string | null): Array<{ year: number; month: number }> | null {
+function isFullMonthRange(
+  fromDate: string | null,
+  toDate: string | null
+): Array<{ year: number; month: number }> | null {
   if (!fromDate || !toDate) return null;
   if (!fromDate.endsWith('-01')) return null;
   const [fy, fm] = fromDate.split('-').map(Number);
@@ -1746,65 +1953,77 @@ function isFullMonthRange(fromDate: string | null, toDate: string | null): Array
   return months;
 }
 
-export async function getTaxReport(rawFilter: ReportFilterInput) {
-  const filter = await normalizeFilter(rawFilter);
-  const { whById } = await resolveAllowedWarehouses(filter.branchId, filter.warehouseId);
+async function computeTaxReportInternal(
+  filter: Awaited<ReturnType<typeof normalizeFilter>>,
+  preloadedResolver?: BackendBranchResolver
+) {
+  const { whById, resolver } = await resolveAllowedWarehouses(
+    filter.branchId,
+    filter.warehouseId,
+    preloadedResolver
+  );
   const dateFilter: any = {};
   if (filter.fromDate) dateFilter.gte = toUtcDateOnly(filter.fromDate);
   if (filter.toDate) dateFilter.lte = toUtcDateOnly(filter.toDate);
 
-  const [taxConfigs, allAccounts, sysOutMap, sysInMap, sales, sRets, purchs, pRets, exps] = await Promise.all([
-    prisma.taxConfig.findMany(),
-    prisma.account.findMany(),
-    prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.TAX_OUTPUT } }),
-    prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.TAX_INPUT } }),
-    prisma.invoiceSales.findMany({
-      where: {
-        status: 'posted',
-        ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
-        ...(filter.customerId ? { customerId: filter.customerId } : {}),
-      },
-      include: { customer: true, items: true },
-    }),
-    prisma.salesReturn.findMany({
-      where: {
-        status: 'posted',
-        ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
-        ...(filter.customerId ? { customerId: filter.customerId } : {}),
-      },
-      include: { customer: true, items: true },
-    }),
-    prisma.invoicePurchase.findMany({
-      where: {
-        status: 'posted',
-        ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
-        ...(filter.supplierId ? { supplierId: filter.supplierId } : {}),
-      },
-      include: { supplier: true, items: true },
-    }),
-    prisma.purchaseReturn.findMany({
-      where: {
-        status: 'posted',
-        ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
-        ...(filter.supplierId ? { supplierId: filter.supplierId } : {}),
-      },
-      include: { supplier: true, items: true },
-    }),
-    filter.customerId || filter.supplierId
-      ? Promise.resolve([])
-      : prisma.expense.findMany({
-          where: {
-            status: 'posted',
-            ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
-            ...(filter.branchId ? { branchId: filter.branchId } : {}),
-          },
-        }),
-  ]);
+  const [taxConfigs, allAccounts, sysOutMap, sysInMap, sales, sRets, purchs, pRets, exps] =
+    await Promise.all([
+      prisma.taxConfig.findMany(),
+      prisma.account.findMany(),
+      prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.TAX_OUTPUT } }),
+      prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.TAX_INPUT } }),
+      prisma.invoiceSales.findMany({
+        where: {
+          status: 'posted',
+          ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
+          ...(filter.customerId ? { customerId: filter.customerId } : {}),
+        },
+        include: { customer: true, items: true },
+      }),
+      prisma.salesReturn.findMany({
+        where: {
+          status: 'posted',
+          ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
+          ...(filter.customerId ? { customerId: filter.customerId } : {}),
+        },
+        include: { customer: true, items: true },
+      }),
+      prisma.invoicePurchase.findMany({
+        where: {
+          status: 'posted',
+          ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
+          ...(filter.supplierId ? { supplierId: filter.supplierId } : {}),
+        },
+        include: { supplier: true, items: true },
+      }),
+      prisma.purchaseReturn.findMany({
+        where: {
+          status: 'posted',
+          ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
+          ...(filter.supplierId ? { supplierId: filter.supplierId } : {}),
+        },
+        include: { supplier: true, items: true },
+      }),
+      filter.customerId || filter.supplierId
+        ? Promise.resolve([])
+        : prisma.expense.findMany({
+            where: {
+              status: 'posted',
+              ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
+            },
+          }),
+    ]);
 
   const tcById = new Map(taxConfigs.map((t) => [t.id, t]));
   const accountsById = new Map(allAccounts.map((a) => [a.id, a]));
-  const defaultOutId = sysOutMap?.accountId ?? allAccounts.find((a) => a.code === '6101')?.id ?? null;
-  const defaultInId = sysInMap?.accountId ?? allAccounts.find((a) => a.code === '6102')?.id ?? null;
+  const discovered = discoverTaxAccountsTs(
+    allAccounts as any[],
+    taxConfigs,
+    sysOutMap?.accountId ?? null,
+    sysInMap?.accountId ?? null
+  );
+  const defaultOutId = discovered.defaultOutId;
+  const defaultInId = discovered.defaultInId;
 
   const byRate = new Map<
     string,
@@ -1932,14 +2151,16 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
   let zeroPurchTot = new Prisma.Decimal(0);
 
   for (const inv of sales) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById)) continue;
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById))
+      continue;
     const fx = inv.exchangeRate ?? 1;
     const dt = formatDateIso(inv.date);
-    const taxableB = toBaseDec(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
-    const taxB = toBaseDec(inv.taxAmount, fx);
-    const netB = Number(inv.baseNetAmount ?? 0) > 0
-      ? dec(inv.baseNetAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-      : toBaseDec(inv.netAmount, fx);
+    const taxableB = toBaseDecExact(
+      effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive),
+      fx
+    );
+    const taxB = toBaseDecExact(inv.taxAmount, fx);
+    const netB = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
     const rate = Number(inv.taxRate ?? 0.15);
     const tCode = inv.taxCode || (inv.isTaxExempt ? 'EXEMPT' : rate === 0 ? 'ZERO' : 'VAT15');
     const tType = inv.taxType || (inv.isTaxExempt ? 'EXEMPT' : rate === 0 ? 'ZERO_RATED' : 'VAT');
@@ -1947,17 +2168,28 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     salesTaxableTot = salesTaxableTot.add(taxableB);
     taxCollectedGross = taxCollectedGross.add(taxB);
 
-    const headerOutAccId = resolveTaxAccountStrictTs(inv.taxConfigId, true, tcById, accountsById, defaultOutId, defaultInId);
+    const headerOutAccId = resolveTaxAccountStrictTs(
+      inv.taxConfigId,
+      true,
+      tcById,
+      accountsById,
+      defaultOutId,
+      defaultInId
+    );
     const items = inv.items ?? [];
-    if (items.length > 0 && items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)) {
+    if (
+      items.length > 0 &&
+      items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)
+    ) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
       for (const it of items) {
-        const lineForeignTaxable = dec(it.taxableAmount ?? 0).gt(0) || it.isTaxInclusive
-          ? dec(it.taxableAmount ?? 0)
-          : Prisma.Decimal.max(0, dec(it.quantity).mul(dec(it.price)).sub(dec(it.discount ?? 0)));
-        const lt = toBaseDec(lineForeignTaxable, fx);
-        const lTax = toBaseDec(it.taxAmount ?? 0, fx);
+        const lineForeignTaxable =
+          dec(it.taxableAmount ?? 0).gt(0) || it.isTaxInclusive
+            ? dec(it.taxableAmount ?? 0)
+            : Prisma.Decimal.max(0, dec(it.quantity).mul(dec(it.price)).sub(dec(it.discount ?? 0)));
+        const lt = toBaseDecExact(lineForeignTaxable, fx);
+        const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
         const lRate = Number(it.taxRate ?? rate);
         const lCode = it.taxCode || tCode;
@@ -1965,20 +2197,49 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? inv.taxName ?? lCode;
         if (it.isTaxExempt || lType === 'EXEMPT') exemptSalesTot = exemptSalesTot.add(lt);
         else if (lType === 'ZERO_RATED' || lRate === 0) zeroSalesTot = zeroSalesTot.add(lt);
-        addBreakdown(dt, lCode, lName, lType, lRate, lt, lTax, new Prisma.Decimal(0), new Prisma.Decimal(0), !seen.has(lCode));
+        addBreakdown(
+          dt,
+          lCode,
+          lName,
+          lType,
+          lRate,
+          lt,
+          lTax,
+          new Prisma.Decimal(0),
+          new Prisma.Decimal(0),
+          !seen.has(lCode)
+        );
         seen.add(lCode);
-        const itemOutAcc = resolveTaxAccountStrictTs(it.taxConfigId ?? inv.taxConfigId, true, tcById, accountsById, defaultOutId, defaultInId);
-        if (!isZeroDec(lTax)) addAccountBreakdown(itemOutAcc, true, lTax, new Prisma.Decimal(0));
+        const itemOutAcc = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? inv.taxConfigId,
+          true,
+          tcById,
+          accountsById,
+          defaultOutId,
+          defaultInId
+        );
+        if (!isExactZeroDec(lTax)) addAccountBreakdown(itemOutAcc, true, lTax, new Prisma.Decimal(0));
       }
       const roundingDelta = taxB.sub(sumItemTax);
-      if (!isZeroDec(roundingDelta)) {
+      if (!isExactZeroDec(roundingDelta)) {
         addAccountBreakdown(headerOutAccId, true, roundingDelta, new Prisma.Decimal(0));
       }
     } else {
       if (inv.isTaxExempt || tType === 'EXEMPT') exemptSalesTot = exemptSalesTot.add(taxableB);
       else if (tType === 'ZERO_RATED' || rate === 0) zeroSalesTot = zeroSalesTot.add(taxableB);
-      addBreakdown(dt, tCode, inv.taxName || tCode, tType, rate, taxableB, taxB, new Prisma.Decimal(0), new Prisma.Decimal(0), true);
-      if (!isZeroDec(taxB)) addAccountBreakdown(headerOutAccId, true, taxB, new Prisma.Decimal(0));
+      addBreakdown(
+        dt,
+        tCode,
+        inv.taxName || tCode,
+        tType,
+        rate,
+        taxableB,
+        taxB,
+        new Prisma.Decimal(0),
+        new Prisma.Decimal(0),
+        true
+      );
+      if (!isExactZeroDec(taxB)) addAccountBreakdown(headerOutAccId, true, taxB, new Prisma.Decimal(0));
     }
 
     docRows.push({
@@ -1995,19 +2256,25 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
       taxableAmount: round2Dec(taxableB),
       taxAmount: round2Dec(taxB),
       netAmount: round2Dec(netB),
-      taxDirection: inv.isTaxExempt ? 'EXEMPT' : isZeroDec(taxB) ? 'ZERO' : 'OUTPUT',
+      taxDirection: inv.isTaxExempt ? 'EXEMPT' : isExactZeroDec(taxB) ? 'ZERO' : 'OUTPUT',
+      taxableAmountDecimal: formatExactDec(taxableB),
+      taxAmountDecimal: formatExactDec(taxB),
+      netAmountDecimal: formatExactDec(netB),
     });
   }
 
   for (const ret of sRets) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, ret.branchId, ret.warehouseId, whById)) continue;
+    const retBranch =
+      resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?? resolver.getSalesBranch(ret.saleId);
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, retBranch, ret.warehouseId, whById)) continue;
     const fx = ret.exchangeRate ?? 1;
     const dt = formatDateIso(ret.date);
-    const taxableB = toBaseDec(Number(ret.taxableAmount ?? 0) > 0 || ret.isTaxInclusive ? ret.taxableAmount : ret.total, fx);
-    const taxB = toBaseDec(ret.taxAmount, fx);
-    const netB = Number(ret.baseNetAmount ?? 0) > 0
-      ? dec(ret.baseNetAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-      : toBaseDec(ret.netAmount, fx);
+    const taxableB = toBaseDecExact(
+      Number(ret.taxableAmount ?? 0) > 0 || ret.isTaxInclusive ? ret.taxableAmount : ret.total,
+      fx
+    );
+    const taxB = toBaseDecExact(ret.taxAmount, fx);
+    const netB = Number(ret.baseNetAmount ?? 0) > 0 ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
     const rate = Number(ret.taxRate ?? 0.15);
     const tCode = ret.taxCode || 'VAT15';
     const tType = ret.taxType || 'VAT';
@@ -2015,14 +2282,24 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     salesRetTaxableTot = salesRetTaxableTot.add(taxableB);
     salesRetTaxReduction = salesRetTaxReduction.add(taxB);
 
-    const headerOutAccId = resolveTaxAccountStrictTs(ret.taxConfigId, true, tcById, accountsById, defaultOutId, defaultInId);
+    const headerOutAccId = resolveTaxAccountStrictTs(
+      ret.taxConfigId,
+      true,
+      tcById,
+      accountsById,
+      defaultOutId,
+      defaultInId
+    );
     const items = ret.items ?? [];
     if (items.length > 0 && items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0)) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
       for (const it of items) {
-        const lt = toBaseDec(Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? it.taxableAmount : it.total, fx);
-        const lTax = toBaseDec(it.taxAmount ?? 0, fx);
+        const lt = toBaseDecExact(
+          Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? it.taxableAmount : it.total,
+          fx
+        );
+        const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
         const lRate = Number(it.taxRate ?? rate);
         const lCode = it.taxCode || tCode;
@@ -2030,20 +2307,52 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? ret.taxName ?? lCode;
         if (it.isTaxExempt || lType === 'EXEMPT') exemptSalesTot = exemptSalesTot.sub(lt);
         else if (lType === 'ZERO_RATED' || lRate === 0) zeroSalesTot = zeroSalesTot.sub(lt);
-        addBreakdown(dt, lCode, lName, lType, lRate, lt.neg(), lTax.neg(), new Prisma.Decimal(0), new Prisma.Decimal(0), !seen.has(lCode));
+        addBreakdown(
+          dt,
+          lCode,
+          lName,
+          lType,
+          lRate,
+          lt.neg(),
+          lTax.neg(),
+          new Prisma.Decimal(0),
+          new Prisma.Decimal(0),
+          !seen.has(lCode)
+        );
         seen.add(lCode);
-        const itemOutAcc = resolveTaxAccountStrictTs(it.taxConfigId ?? ret.taxConfigId, true, tcById, accountsById, defaultOutId, defaultInId);
-        if (!isZeroDec(lTax)) addAccountBreakdown(itemOutAcc, true, new Prisma.Decimal(0), lTax);
+        const itemOutAcc = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? ret.taxConfigId,
+          true,
+          tcById,
+          accountsById,
+          defaultOutId,
+          defaultInId
+        );
+        if (!isExactZeroDec(lTax)) addAccountBreakdown(itemOutAcc, true, new Prisma.Decimal(0), lTax);
       }
       const roundingDelta = taxB.sub(sumItemTax);
-      if (!isZeroDec(roundingDelta)) {
+      if (!isExactZeroDec(roundingDelta)) {
         addAccountBreakdown(headerOutAccId, true, new Prisma.Decimal(0), roundingDelta);
       }
     } else {
-      addBreakdown(dt, tCode, ret.taxName || tCode, tType, rate, taxableB.neg(), taxB.neg(), new Prisma.Decimal(0), new Prisma.Decimal(0), true);
-      if (!isZeroDec(taxB)) addAccountBreakdown(headerOutAccId, true, new Prisma.Decimal(0), taxB);
+      addBreakdown(
+        dt,
+        tCode,
+        ret.taxName || tCode,
+        tType,
+        rate,
+        taxableB.neg(),
+        taxB.neg(),
+        new Prisma.Decimal(0),
+        new Prisma.Decimal(0),
+        true
+      );
+      if (!isExactZeroDec(taxB)) addAccountBreakdown(headerOutAccId, true, new Prisma.Decimal(0), taxB);
     }
 
+    const negTaxable = taxableB.neg();
+    const negTax = taxB.neg();
+    const negNet = netB.neg();
     docRows.push({
       sourceType: 'SALES_RETURN',
       sourceId: ret.id,
@@ -2055,22 +2364,27 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
       taxRate: rate,
       isTaxInclusive: ret.isTaxInclusive,
       isTaxExempt: ret.isTaxExempt,
-      taxableAmount: round2Dec(taxableB.neg()),
-      taxAmount: round2Dec(taxB.neg()),
-      netAmount: round2Dec(netB.neg()),
+      taxableAmount: round2Dec(negTaxable),
+      taxAmount: round2Dec(negTax),
+      netAmount: round2Dec(negNet),
       taxDirection: 'OUTPUT',
+      taxableAmountDecimal: formatExactDec(negTaxable),
+      taxAmountDecimal: formatExactDec(negTax),
+      netAmountDecimal: formatExactDec(negNet),
     });
   }
 
   for (const inv of purchs) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById)) continue;
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById))
+      continue;
     const fx = inv.exchangeRate ?? 1;
     const dt = formatDateIso(inv.date);
-    const taxableB = toBaseDec(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
-    const taxB = toBaseDec(inv.taxAmount, fx);
-    const netB = Number(inv.baseNetAmount ?? 0) > 0
-      ? dec(inv.baseNetAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-      : toBaseDec(inv.netAmount, fx);
+    const taxableB = toBaseDecExact(
+      effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive),
+      fx
+    );
+    const taxB = toBaseDecExact(inv.taxAmount, fx);
+    const netB = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
     const rate = Number(inv.taxRate ?? 0.15);
     const tCode = inv.taxCode || 'VAT15';
     const tType = inv.taxType || 'VAT';
@@ -2078,17 +2392,28 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     purchTaxableTot = purchTaxableTot.add(taxableB);
     purchInputTaxGross = purchInputTaxGross.add(taxB);
 
-    const headerInAccId = resolveTaxAccountStrictTs(inv.taxConfigId, false, tcById, accountsById, defaultOutId, defaultInId);
+    const headerInAccId = resolveTaxAccountStrictTs(
+      inv.taxConfigId,
+      false,
+      tcById,
+      accountsById,
+      defaultOutId,
+      defaultInId
+    );
     const items = inv.items ?? [];
-    if (items.length > 0 && items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)) {
+    if (
+      items.length > 0 &&
+      items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)
+    ) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
       for (const it of items) {
-        const lineForeignTaxable = dec(it.taxableAmount ?? 0).gt(0) || it.isTaxInclusive
-          ? dec(it.taxableAmount ?? 0)
-          : Prisma.Decimal.max(0, dec(it.quantity).mul(dec(it.price)).sub(dec(it.discount ?? 0)));
-        const lt = toBaseDec(lineForeignTaxable, fx);
-        const lTax = toBaseDec(it.taxAmount ?? 0, fx);
+        const lineForeignTaxable =
+          dec(it.taxableAmount ?? 0).gt(0) || it.isTaxInclusive
+            ? dec(it.taxableAmount ?? 0)
+            : Prisma.Decimal.max(0, dec(it.quantity).mul(dec(it.price)).sub(dec(it.discount ?? 0)));
+        const lt = toBaseDecExact(lineForeignTaxable, fx);
+        const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
         const lRate = Number(it.taxRate ?? rate);
         const lCode = it.taxCode || tCode;
@@ -2096,20 +2421,49 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? inv.taxName ?? lCode;
         if (it.isTaxExempt || lType === 'EXEMPT') exemptPurchTot = exemptPurchTot.add(lt);
         else if (lType === 'ZERO_RATED' || lRate === 0) zeroPurchTot = zeroPurchTot.add(lt);
-        addBreakdown(dt, lCode, lName, lType, lRate, new Prisma.Decimal(0), new Prisma.Decimal(0), lt, lTax, !seen.has(lCode));
+        addBreakdown(
+          dt,
+          lCode,
+          lName,
+          lType,
+          lRate,
+          new Prisma.Decimal(0),
+          new Prisma.Decimal(0),
+          lt,
+          lTax,
+          !seen.has(lCode)
+        );
         seen.add(lCode);
-        const itemInAcc = resolveTaxAccountStrictTs(it.taxConfigId ?? inv.taxConfigId, false, tcById, accountsById, defaultOutId, defaultInId);
-        if (!isZeroDec(lTax)) addAccountBreakdown(itemInAcc, false, lTax, new Prisma.Decimal(0));
+        const itemInAcc = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? inv.taxConfigId,
+          false,
+          tcById,
+          accountsById,
+          defaultOutId,
+          defaultInId
+        );
+        if (!isExactZeroDec(lTax)) addAccountBreakdown(itemInAcc, false, lTax, new Prisma.Decimal(0));
       }
       const roundingDelta = taxB.sub(sumItemTax);
-      if (!isZeroDec(roundingDelta)) {
+      if (!isExactZeroDec(roundingDelta)) {
         addAccountBreakdown(headerInAccId, false, roundingDelta, new Prisma.Decimal(0));
       }
     } else {
       if (inv.isTaxExempt || tType === 'EXEMPT') exemptPurchTot = exemptPurchTot.add(taxableB);
       else if (tType === 'ZERO_RATED' || rate === 0) zeroPurchTot = zeroPurchTot.add(taxableB);
-      addBreakdown(dt, tCode, inv.taxName || tCode, tType, rate, new Prisma.Decimal(0), new Prisma.Decimal(0), taxableB, taxB, true);
-      if (!isZeroDec(taxB)) addAccountBreakdown(headerInAccId, false, taxB, new Prisma.Decimal(0));
+      addBreakdown(
+        dt,
+        tCode,
+        inv.taxName || tCode,
+        tType,
+        rate,
+        new Prisma.Decimal(0),
+        new Prisma.Decimal(0),
+        taxableB,
+        taxB,
+        true
+      );
+      if (!isExactZeroDec(taxB)) addAccountBreakdown(headerInAccId, false, taxB, new Prisma.Decimal(0));
     }
 
     docRows.push({
@@ -2126,19 +2480,25 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
       taxableAmount: round2Dec(taxableB),
       taxAmount: round2Dec(taxB),
       netAmount: round2Dec(netB),
-      taxDirection: inv.isTaxExempt ? 'EXEMPT' : isZeroDec(taxB) ? 'ZERO' : 'INPUT',
+      taxDirection: inv.isTaxExempt ? 'EXEMPT' : isExactZeroDec(taxB) ? 'ZERO' : 'INPUT',
+      taxableAmountDecimal: formatExactDec(taxableB),
+      taxAmountDecimal: formatExactDec(taxB),
+      netAmountDecimal: formatExactDec(netB),
     });
   }
 
   for (const ret of pRets) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, ret.branchId, ret.warehouseId, whById)) continue;
+    const retBranch =
+      resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?? resolver.getPurchaseBranch(ret.purchaseId);
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, retBranch, ret.warehouseId, whById)) continue;
     const fx = ret.exchangeRate ?? 1;
     const dt = formatDateIso(ret.date);
-    const taxableB = toBaseDec(Number(ret.taxableAmount ?? 0) > 0 || ret.isTaxInclusive ? ret.taxableAmount : ret.total, fx);
-    const taxB = toBaseDec(ret.taxAmount, fx);
-    const netB = Number(ret.baseNetAmount ?? 0) > 0
-      ? dec(ret.baseNetAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-      : toBaseDec(ret.netAmount, fx);
+    const taxableB = toBaseDecExact(
+      Number(ret.taxableAmount ?? 0) > 0 || ret.isTaxInclusive ? ret.taxableAmount : ret.total,
+      fx
+    );
+    const taxB = toBaseDecExact(ret.taxAmount, fx);
+    const netB = Number(ret.baseNetAmount ?? 0) > 0 ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
     const rate = Number(ret.taxRate ?? 0.15);
     const tCode = ret.taxCode || 'VAT15';
     const tType = ret.taxType || 'VAT';
@@ -2146,33 +2506,75 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     purchRetTaxableTot = purchRetTaxableTot.add(taxableB);
     purchRetTaxReduction = purchRetTaxReduction.add(taxB);
 
-    const headerInAccId = resolveTaxAccountStrictTs(ret.taxConfigId, false, tcById, accountsById, defaultOutId, defaultInId);
+    const headerInAccId = resolveTaxAccountStrictTs(
+      ret.taxConfigId,
+      false,
+      tcById,
+      accountsById,
+      defaultOutId,
+      defaultInId
+    );
     const items = ret.items ?? [];
     if (items.length > 0 && items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0)) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
       for (const it of items) {
-        const lt = toBaseDec(Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? it.taxableAmount : it.total, fx);
-        const lTax = toBaseDec(it.taxAmount ?? 0, fx);
+        const lt = toBaseDecExact(
+          Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? it.taxableAmount : it.total,
+          fx
+        );
+        const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
         const lRate = Number(it.taxRate ?? rate);
         const lCode = it.taxCode || tCode;
         const lType = it.taxType || tType;
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? ret.taxName ?? lCode;
-        addBreakdown(dt, lCode, lName, lType, lRate, new Prisma.Decimal(0), new Prisma.Decimal(0), lt.neg(), lTax.neg(), !seen.has(lCode));
+        addBreakdown(
+          dt,
+          lCode,
+          lName,
+          lType,
+          lRate,
+          new Prisma.Decimal(0),
+          new Prisma.Decimal(0),
+          lt.neg(),
+          lTax.neg(),
+          !seen.has(lCode)
+        );
         seen.add(lCode);
-        const itemInAcc = resolveTaxAccountStrictTs(it.taxConfigId ?? ret.taxConfigId, false, tcById, accountsById, defaultOutId, defaultInId);
-        if (!isZeroDec(lTax)) addAccountBreakdown(itemInAcc, false, new Prisma.Decimal(0), lTax);
+        const itemInAcc = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? ret.taxConfigId,
+          false,
+          tcById,
+          accountsById,
+          defaultOutId,
+          defaultInId
+        );
+        if (!isExactZeroDec(lTax)) addAccountBreakdown(itemInAcc, false, new Prisma.Decimal(0), lTax);
       }
       const roundingDelta = taxB.sub(sumItemTax);
-      if (!isZeroDec(roundingDelta)) {
+      if (!isExactZeroDec(roundingDelta)) {
         addAccountBreakdown(headerInAccId, false, new Prisma.Decimal(0), roundingDelta);
       }
     } else {
-      addBreakdown(dt, tCode, ret.taxName || tCode, tType, rate, new Prisma.Decimal(0), new Prisma.Decimal(0), taxableB.neg(), taxB.neg(), true);
-      if (!isZeroDec(taxB)) addAccountBreakdown(headerInAccId, false, new Prisma.Decimal(0), taxB);
+      addBreakdown(
+        dt,
+        tCode,
+        ret.taxName || tCode,
+        tType,
+        rate,
+        new Prisma.Decimal(0),
+        new Prisma.Decimal(0),
+        taxableB.neg(),
+        taxB.neg(),
+        true
+      );
+      if (!isExactZeroDec(taxB)) addAccountBreakdown(headerInAccId, false, new Prisma.Decimal(0), taxB);
     }
 
+    const negTaxable = taxableB.neg();
+    const negTax = taxB.neg();
+    const negNet = netB.neg();
     docRows.push({
       sourceType: 'PURCHASE_RETURN',
       sourceId: ret.id,
@@ -2184,33 +2586,56 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
       taxRate: rate,
       isTaxInclusive: ret.isTaxInclusive,
       isTaxExempt: ret.isTaxExempt,
-      taxableAmount: round2Dec(taxableB.neg()),
-      taxAmount: round2Dec(taxB.neg()),
-      netAmount: round2Dec(netB.neg()),
+      taxableAmount: round2Dec(negTaxable),
+      taxAmount: round2Dec(negTax),
+      netAmount: round2Dec(negNet),
       taxDirection: 'INPUT',
+      taxableAmountDecimal: formatExactDec(negTaxable),
+      taxAmountDecimal: formatExactDec(negTax),
+      netAmountDecimal: formatExactDec(negNet),
     });
   }
 
   for (const exp of exps) {
+    if (!matchesBranchDoc(filter.branchId, null, exp.branchId, null, whById)) continue;
     const fx = exp.exchangeRate ?? 1;
     const dt = formatDateIso(exp.date);
-    const taxableB = toBaseDec(Number(exp.taxableAmount ?? 0) > 0 || exp.isTaxInclusive ? exp.taxableAmount : exp.amount, fx);
-    const taxB = toBaseDec(exp.taxAmount, fx);
-    const netB = Number(exp.baseNetAmount ?? 0) > 0
-      ? dec(exp.baseNetAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
-      : toBaseDec(exp.netAmount, fx);
+    const taxableB = toBaseDecExact(
+      Number(exp.taxableAmount ?? 0) > 0 || exp.isTaxInclusive ? exp.taxableAmount : exp.amount,
+      fx
+    );
+    const taxB = toBaseDecExact(exp.taxAmount, fx);
+    const netB = Number(exp.baseNetAmount ?? 0) > 0 ? dec(exp.baseNetAmount) : toBaseDecExact(exp.netAmount, fx);
     const rate = Number(exp.taxRate ?? 0);
-    const tCode = exp.taxCode || (!isZeroDec(taxB) ? 'VAT15' : 'ZERO');
-    const tType = exp.taxType || (!isZeroDec(taxB) ? 'VAT' : 'ZERO_RATED');
+    const tCode = exp.taxCode || (!isExactZeroDec(taxB) ? 'VAT15' : 'ZERO');
+    const tType = exp.taxType || (!isExactZeroDec(taxB) ? 'VAT' : 'ZERO_RATED');
 
     expenseTaxableTot = expenseTaxableTot.add(taxableB);
     expenseInputTax = expenseInputTax.add(taxB);
     if (exp.isTaxExempt || tType === 'EXEMPT') exemptPurchTot = exemptPurchTot.add(taxableB);
     else if (tType === 'ZERO_RATED' || rate === 0) zeroPurchTot = zeroPurchTot.add(taxableB);
 
-    addBreakdown(dt, tCode, exp.taxName || tCode, tType, rate, new Prisma.Decimal(0), new Prisma.Decimal(0), taxableB, taxB, true);
-    if (!isZeroDec(taxB)) {
-      const expInAccId = resolveTaxAccountStrictTs(exp.taxConfigId, false, tcById, accountsById, defaultOutId, defaultInId);
+    addBreakdown(
+      dt,
+      tCode,
+      exp.taxName || tCode,
+      tType,
+      rate,
+      new Prisma.Decimal(0),
+      new Prisma.Decimal(0),
+      taxableB,
+      taxB,
+      true
+    );
+    if (!isExactZeroDec(taxB)) {
+      const expInAccId = resolveTaxAccountStrictTs(
+        exp.taxConfigId,
+        false,
+        tcById,
+        accountsById,
+        defaultOutId,
+        defaultInId
+      );
       addAccountBreakdown(expInAccId, false, taxB, new Prisma.Decimal(0));
     }
 
@@ -2228,31 +2653,28 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
       taxableAmount: round2Dec(taxableB),
       taxAmount: round2Dec(taxB),
       netAmount: round2Dec(netB),
-      taxDirection: exp.isTaxExempt ? 'EXEMPT' : isZeroDec(taxB) ? 'ZERO' : 'INPUT',
+      taxDirection: exp.isTaxExempt ? 'EXEMPT' : isExactZeroDec(taxB) ? 'ZERO' : 'INPUT',
+      taxableAmountDecimal: formatExactDec(taxableB),
+      taxAmountDecimal: formatExactDec(taxB),
+      netAmountDecimal: formatExactDec(netB),
     });
   }
 
-  // Discover all tax accounts (SystemAccountMap + TaxConfig + unlinked 6000/6100/61xx leaf accounts)
-  const outAccIds = new Set<number>([...(defaultOutId ? [defaultOutId] : []), ...taxConfigs.map((t) => t.salesAccountId).filter((x): x is number => x !== null)]);
-  const inAccIds = new Set<number>([...(defaultInId ? [defaultInId] : []), ...taxConfigs.map((t) => t.purchaseAccountId).filter((x): x is number => x !== null)]);
-  const taxParentIds = new Set(allAccounts.filter((a) => a.code === '6000' || a.code === '6100').map((a) => a.id));
-  for (const acc of allAccounts) {
-    if (acc.isLeaf && ((acc.parentId != null && taxParentIds.has(acc.parentId)) || acc.code.startsWith('61'))) {
-      if (!outAccIds.has(acc.id) && !inAccIds.has(acc.id)) {
-        if (acc.normalBalance === 'CREDIT') outAccIds.add(acc.id);
-        else inAccIds.add(acc.id);
-      }
-    }
-  }
+  const outAccIds = discovered.outTaxAccountIds;
+  const inAccIds = discovered.inTaxAccountIds;
 
   const excludedTaxSources = new Set([
-    'INVOICE_SALES', 'SALES_INVOICE', 'SALES_RETURN',
-    'INVOICE_PURCHASE', 'PURCHASE_INVOICE', 'PURCHASE_RETURN', 'EXPENSE',
+    'INVOICE_SALES',
+    'SALES_INVOICE',
+    'SALES_RETURN',
+    'INVOICE_PURCHASE',
+    'PURCHASE_INVOICE',
+    'PURCHASE_RETURN',
+    'EXPENSE',
   ]);
   const manualLines = await prisma.journalLine.findMany({
     where: {
-      accountId: { in: Array.from(new Set([...outAccIds, ...inAccIds])) },
-      ...(filter.branchId ? { OR: [{ branchId: filter.branchId }, { journalEntry: { branchId: filter.branchId } }] } : {}),
+      accountId: { in: discovered.allTaxAccountIds },
       journalEntry: {
         status: { in: ['posted', 'reversed'] },
         sourceType: { notIn: Array.from(excludedTaxSources) },
@@ -2263,32 +2685,63 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
       accountId: true,
       debit: true,
       credit: true,
-      journalEntry: { select: { sourceType: true, reversalOfId: true } },
+      branchId: true,
+      journalEntryId: true,
+      journalEntry: {
+        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+      },
     },
   });
 
-  const revOrigIds = Array.from(
+  const revJesById = new Map<number, { sourceType: string | null; reversalOfId: number | null }>();
+  let frontierIds = Array.from(
     new Set(
       manualLines
         .filter((ml) => ml.journalEntry.sourceType === 'REVERSAL' && ml.journalEntry.reversalOfId != null)
-        .map((ml) => ml.journalEntry.reversalOfId as number),
-    ),
+        .map((ml) => ml.journalEntry.reversalOfId as number)
+    )
   );
-  const revOrigSourceById = new Map<number, string>();
-  if (revOrigIds.length > 0) {
+  for (let hop = 0; hop < 5 && frontierIds.length > 0; hop++) {
+    const missingIds = frontierIds.filter((id) => !revJesById.has(id));
+    if (missingIds.length === 0) break;
     const origJes = await prisma.journalEntry.findMany({
-      where: { id: { in: revOrigIds } },
-      select: { id: true, sourceType: true },
+      where: { id: { in: missingIds } },
+      select: { id: true, sourceType: true, reversalOfId: true },
     });
-    for (const o of origJes) revOrigSourceById.set(o.id, o.sourceType ?? '');
+    const nextFrontier: number[] = [];
+    for (const o of origJes) {
+      revJesById.set(o.id, { sourceType: o.sourceType ?? null, reversalOfId: o.reversalOfId ?? null });
+      if (o.sourceType === 'REVERSAL' && o.reversalOfId != null && !revJesById.has(o.reversalOfId)) {
+        nextFrontier.push(o.reversalOfId);
+      }
+    }
+    frontierIds = nextFrontier;
   }
+
+  const resolveRootRevSource = (startJeId: number, firstOrigId: number): string => {
+    let currId: number | null = firstOrigId;
+    const visited = new Set<number>([startJeId]);
+    for (let hop = 0; hop <= 5 && currId != null; hop++) {
+      if (visited.has(currId)) break;
+      visited.add(currId);
+      const node = revJesById.get(currId);
+      if (!node) return '';
+      if (node.sourceType !== 'REVERSAL') return node.sourceType ?? '';
+      currId = node.reversalOfId;
+    }
+    return '';
+  };
 
   let manualTaxAdjustments = new Prisma.Decimal(0);
   for (const ml of manualLines) {
+    if (filter.branchId != null) {
+      const lineRes = resolver.resolveJournalLine(ml, ml.journalEntry);
+      if (lineRes.effectiveBranchId !== filter.branchId) continue;
+    }
     if (
       ml.journalEntry.sourceType === 'REVERSAL' &&
       ml.journalEntry.reversalOfId != null &&
-      excludedTaxSources.has(revOrigSourceById.get(ml.journalEntry.reversalOfId) ?? '')
+      excludedTaxSources.has(resolveRootRevSource(ml.journalEntry.id, ml.journalEntry.reversalOfId))
     ) {
       continue;
     }
@@ -2297,7 +2750,8 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     const inOut = outAccIds.has(ml.accountId);
     const inIn = inAccIds.has(ml.accountId);
     if (!inOut && !inIn) continue;
-    const isOutputAccount = (inOut && !inIn) ? true : (inIn && !inOut) ? false : acc.normalBalance === 'CREDIT';
+    const isOutputAccount =
+      inOut && !inIn ? true : inIn && !inOut ? false : acc.normalBalance === 'CREDIT';
     const creditMinusDebit = dec(ml.credit).sub(dec(ml.debit));
     const debitMinusCredit = dec(ml.debit).sub(dec(ml.credit));
     const signedInAccountDir = isOutputAccount ? creditMinusDebit : debitMinusCredit;
@@ -2326,18 +2780,28 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
   const netRecoverableInputTax = purchInputTaxGross.sub(purchRetTaxReduction).add(expenseInputTax);
   const netTaxPayable = netOutputTax.sub(netRecoverableInputTax).add(manualTaxAdjustments);
 
+  const netSubledgerTaxByAccount = new Map<number, Prisma.Decimal>();
+  for (const [accId, accVal] of byAccount.entries()) {
+    netSubledgerTaxByAccount.set(accId, accVal.grossTax.sub(accVal.returnReduction));
+  }
+
   const filteredDocs = docRows
     .filter((r) => {
       if (filter.search) {
         const q = filter.search.toLowerCase();
-        if (!r.partnerOrPayee.toLowerCase().includes(q) && !String(r.documentNo).includes(q) && !r.taxCode.toLowerCase().includes(q)) return false;
+        if (
+          !r.partnerOrPayee.toLowerCase().includes(q) &&
+          !String(r.documentNo).includes(q) &&
+          !r.taxCode.toLowerCase().includes(q)
+        )
+          return false;
       }
       if (filter.taxConfigId && tcById.get(filter.taxConfigId)?.code !== r.taxCode) return false;
       return true;
     })
     .sort((a, b) => b.date.localeCompare(a.date) || b.documentNo - a.documentNo);
 
-  return {
+  const dto = {
     fromDate: filter.fromDate,
     toDate: filter.toDate,
     branchId: filter.branchId,
@@ -2361,29 +2825,65 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     exemptPurchasesTotal: round2Dec(exemptPurchTot),
     zeroRatedPurchasesTotal: round2Dec(zeroPurchTot),
     manualTaxAdjustments: round2Dec(manualTaxAdjustments),
+    salesTaxableAmountDecimal: formatExactDec(salesTaxableTot),
+    salesReturnsTaxableAmountDecimal: formatExactDec(salesRetTaxableTot),
+    netSalesTaxableAmountDecimal: formatExactDec(netSalesTaxableAmount),
+    taxCollectedGrossDecimal: formatExactDec(taxCollectedGross),
+    salesReturnTaxReductionDecimal: formatExactDec(salesRetTaxReduction),
+    netOutputTaxDecimal: formatExactDec(netOutputTax),
+    purchaseTaxableAmountDecimal: formatExactDec(purchTaxableTot),
+    purchaseReturnsTaxableAmountDecimal: formatExactDec(purchRetTaxableTot),
+    expenseTaxableAmountDecimal: formatExactDec(expenseTaxableTot),
+    netInputTaxableAmountDecimal: formatExactDec(netInputTaxableAmount),
+    purchaseInputTaxGrossDecimal: formatExactDec(purchInputTaxGross),
+    purchaseReturnTaxReductionDecimal: formatExactDec(purchRetTaxReduction),
+    expenseInputTaxDecimal: formatExactDec(expenseInputTax),
+    netRecoverableInputTaxDecimal: formatExactDec(netRecoverableInputTax),
+    netTaxPayableDecimal: formatExactDec(netTaxPayable),
+    exemptSalesTotalDecimal: formatExactDec(exemptSalesTot),
+    zeroRatedSalesTotalDecimal: formatExactDec(zeroSalesTot),
+    exemptPurchasesTotalDecimal: formatExactDec(exemptPurchTot),
+    zeroRatedPurchasesTotalDecimal: formatExactDec(zeroPurchTot),
+    manualTaxAdjustmentsDecimal: formatExactDec(manualTaxAdjustments),
     byRate: Array.from(byRate.values())
-      .map((r) => ({
-        taxCode: r.taxCode,
-        taxName: r.taxName,
-        taxType: r.taxType,
-        taxRate: r.taxRate,
-        documentCount: r.count,
-        salesTaxableAmount: round2Dec(r.salesTaxable),
-        outputTaxAmount: round2Dec(r.outputTax),
-        purchaseTaxableAmount: round2Dec(r.purchTaxable),
-        inputTaxAmount: round2Dec(r.inputTax),
-        netTaxAmount: round2Dec(r.outputTax.sub(r.inputTax)),
-      }))
+      .map((r) => {
+        const netT = r.outputTax.sub(r.inputTax);
+        return {
+          taxCode: r.taxCode,
+          taxName: r.taxName,
+          taxType: r.taxType,
+          taxRate: r.taxRate,
+          documentCount: r.count,
+          salesTaxableAmount: round2Dec(r.salesTaxable),
+          outputTaxAmount: round2Dec(r.outputTax),
+          purchaseTaxableAmount: round2Dec(r.purchTaxable),
+          inputTaxAmount: round2Dec(r.inputTax),
+          netTaxAmount: round2Dec(netT),
+          salesTaxableAmountDecimal: formatExactDec(r.salesTaxable),
+          outputTaxAmountDecimal: formatExactDec(r.outputTax),
+          purchaseTaxableAmountDecimal: formatExactDec(r.purchTaxable),
+          inputTaxAmountDecimal: formatExactDec(r.inputTax),
+          netTaxAmountDecimal: formatExactDec(netT),
+        };
+      })
       .sort((a, b) => b.taxRate - a.taxRate),
     byPeriod: Array.from(byPeriod.values())
-      .map((p) => ({
-        periodLabel: p.periodLabel,
-        salesTaxable: round2Dec(p.salesTaxable),
-        outputTax: round2Dec(p.outputTax),
-        purchaseTaxable: round2Dec(p.purchTaxable),
-        inputTax: round2Dec(p.inputTax),
-        netTaxPayable: round2Dec(p.outputTax.sub(p.inputTax)),
-      }))
+      .map((p) => {
+        const netT = p.outputTax.sub(p.inputTax);
+        return {
+          periodLabel: p.periodLabel,
+          salesTaxable: round2Dec(p.salesTaxable),
+          outputTax: round2Dec(p.outputTax),
+          purchaseTaxable: round2Dec(p.purchTaxable),
+          inputTax: round2Dec(p.inputTax),
+          netTaxPayable: round2Dec(netT),
+          salesTaxableDecimal: formatExactDec(p.salesTaxable),
+          outputTaxDecimal: formatExactDec(p.outputTax),
+          purchaseTaxableDecimal: formatExactDec(p.purchTaxable),
+          inputTaxDecimal: formatExactDec(p.inputTax),
+          netTaxPayableDecimal: formatExactDec(netT),
+        };
+      })
       .sort((a, b) => a.periodLabel.localeCompare(b.periodLabel)),
     byAccount: Array.from(byAccount.values())
       .map((a) => {
@@ -2399,6 +2899,11 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
           netSubledgerTax: round2Dec(netSub),
           manualAdjustments: round2Dec(a.manualAdj),
           netAccountTax: round2Dec(netAcc),
+          grossTaxAmountDecimal: formatExactDec(a.grossTax),
+          returnTaxReductionDecimal: formatExactDec(a.returnReduction),
+          netSubledgerTaxDecimal: formatExactDec(netSub),
+          manualAdjustmentsDecimal: formatExactDec(a.manualAdj),
+          netAccountTaxDecimal: formatExactDec(netAcc),
         };
       })
       .sort((a, b) => a.accountCode.localeCompare(b.accountCode)),
@@ -2407,12 +2912,27 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
     pageSize: filter.pageSize,
     documents: paginate(filteredDocs, filter.page, filter.pageSize),
   };
+
+  return {
+    dto,
+    netOutputTaxExact: netOutputTax,
+    netRecoverableInputTaxExact: netRecoverableInputTax,
+    netTaxPayableExact: netTaxPayable,
+    manualTaxAdjExact: manualTaxAdjustments,
+    netSubledgerTaxByAccount,
+  };
+}
+
+export async function getTaxReport(rawFilter: ReportFilterInput) {
+  const filter = await normalizeFilter(rawFilter);
+  return (await computeTaxReportInternal(filter)).dto;
 }
 
 export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   const filter = await normalizeFilter(rawFilter);
-  const { whById } = await resolveAllowedWarehouses(filter.branchId, filter.warehouseId);
-  const taxReport = await getTaxReport({ ...filter, page: 1, pageSize: 500 });
+  const { whById, resolver } = await resolveAllowedWarehouses(filter.branchId, filter.warehouseId);
+  const taxInternal = await computeTaxReportInternal({ ...filter, page: 1, pageSize: 500 }, resolver);
+  const taxReport = taxInternal.dto;
 
   const [taxConfigs, sysOutMap, sysInMap, allAccounts] = await Promise.all([
     prisma.taxConfig.findMany(),
@@ -2422,15 +2942,23 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   ]);
   const accById = new Map(allAccounts.map((a) => [a.id, a]));
   const tcById = new Map(taxConfigs.map((t) => [t.id, t]));
-  const defaultOutId = sysOutMap?.accountId ?? allAccounts.find((a) => a.code === '6101')?.id ?? null;
-  const defaultInId = sysInMap?.accountId ?? allAccounts.find((a) => a.code === '6102')?.id ?? null;
-
-  const outAccIds = new Set<number>([...(defaultOutId ? [defaultOutId] : []), ...taxConfigs.map((t) => t.salesAccountId).filter((x): x is number => x !== null)]);
-  const inAccIds = new Set<number>([...(defaultInId ? [defaultInId] : []), ...taxConfigs.map((t) => t.purchaseAccountId).filter((x): x is number => x !== null)]);
+  const discovered = discoverTaxAccountsTs(
+    allAccounts as any[],
+    taxConfigs,
+    sysOutMap?.accountId ?? null,
+    sysInMap?.accountId ?? null
+  );
+  const defaultOutId = discovered.defaultOutId;
+  const defaultInId = discovered.defaultInId;
+  const outAccIds = discovered.outTaxAccountIds;
+  const inAccIds = discovered.inTaxAccountIds;
+  const extraTaxAccountIds = discovered.extraTaxAccountIds;
+  const allTaxAccIds = discovered.allTaxAccountIds;
+  const allTaxIdSet = new Set(allTaxAccIds);
 
   const discrepancies: any[] = [];
 
-  // Configuration health checks
+  // Configuration health checks (active configs referencing missing/inactive/non-leaf accounts)
   for (const tc of taxConfigs) {
     if (!tc.isActive) continue;
     if (tc.salesAccountId != null) {
@@ -2446,6 +2974,9 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
           expectedAmount: 0,
           recordedAmount: 0,
           difference: 0,
+          expectedAmountDecimal: '0.00',
+          recordedAmountDecimal: '0.00',
+          differenceDecimal: '0.00',
         });
       }
     }
@@ -2462,6 +2993,9 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
           expectedAmount: 0,
           recordedAmount: 0,
           difference: 0,
+          expectedAmountDecimal: '0.00',
+          recordedAmountDecimal: '0.00',
+          differenceDecimal: '0.00',
         });
       }
     }
@@ -2479,37 +3013,37 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: 0,
         recordedAmount: 0,
         difference: 0,
+        expectedAmountDecimal: '0.00',
+        recordedAmountDecimal: '0.00',
+        differenceDecimal: '0.00',
       });
     }
   }
-
-  // Discover unlinked leaf tax accounts (6000/6100/61xx)
-  const taxParentIds = new Set(allAccounts.filter((a) => a.code === '6000' || a.code === '6100').map((a) => a.id));
-  const extraTaxAccountIds = new Set<number>();
-  for (const acc of allAccounts) {
-    if (acc.isLeaf && ((acc.parentId != null && taxParentIds.has(acc.parentId)) || acc.code.startsWith('61'))) {
-      if (!outAccIds.has(acc.id) && !inAccIds.has(acc.id)) {
-        extraTaxAccountIds.add(acc.id);
-        if (acc.normalBalance === 'CREDIT') outAccIds.add(acc.id);
-        else inAccIds.add(acc.id);
-      }
-    }
-  }
-  const allTaxAccIds = Array.from(new Set([...outAccIds, ...inAccIds])).sort((a, b) =>
-    (accById.get(a)?.code ?? String(a)).localeCompare(accById.get(b)?.code ?? String(b))
-  );
-  const allTaxIdSet = new Set(allTaxAccIds);
 
   const dateFilter: any = {};
   if (filter.fromDate) dateFilter.gte = toUtcDateOnly(filter.fromDate);
   if (filter.toDate) dateFilter.lte = toUtcDateOnly(filter.toDate);
 
   const [sales, sRets, purchs, pRets, exps, allNonDraftJes] = await Promise.all([
-    prisma.invoiceSales.findMany({ where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) }, include: { items: true } }),
-    prisma.salesReturn.findMany({ where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) }, include: { items: true } }),
-    prisma.invoicePurchase.findMany({ where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) }, include: { items: true } }),
-    prisma.purchaseReturn.findMany({ where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) }, include: { items: true } }),
-    prisma.expense.findMany({ where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}), ...(filter.branchId ? { branchId: filter.branchId } : {}) } }),
+    prisma.invoiceSales.findMany({
+      where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) },
+      include: { items: true },
+    }),
+    prisma.salesReturn.findMany({
+      where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) },
+      include: { items: true },
+    }),
+    prisma.invoicePurchase.findMany({
+      where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) },
+      include: { items: true },
+    }),
+    prisma.purchaseReturn.findMany({
+      where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) },
+      include: { items: true },
+    }),
+    prisma.expense.findMany({
+      where: { status: 'posted', ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}) },
+    }),
     prisma.journalEntry.findMany({
       where: { status: { in: ['posted', 'reversed'] } },
       include: { lines: true },
@@ -2518,12 +3052,13 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
 
   const snapByAcc = new Map<number, Prisma.Decimal>();
   const addSnap = (accId: number | null, amt: Prisma.Decimal) => {
-    if (accId == null || isZeroDec(amt)) return;
+    if (accId == null || isExactZeroDec(amt)) return;
     snapByAcc.set(accId, (snapByAcc.get(accId) ?? new Prisma.Decimal(0)).add(amt));
   };
 
   const allJesById = new Map(allNonDraftJes.map((j) => [j.id, j]));
-  const jeBySrc = new Map<string, Array<typeof allNonDraftJes[number]>>();
+  const jeBranchResAll = resolver.resolveJournalEntries(allNonDraftJes);
+  const jeBySrc = new Map<string, Array<(typeof allNonDraftJes)[number]>>();
   for (const je of allNonDraftJes) {
     if (je.sourceType && je.sourceId != null) {
       const k = `${je.sourceType}:${je.sourceId}`;
@@ -2533,15 +3068,36 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     }
   }
 
+  const flaggedUnresolvableJeIds = new Set<number>();
+
   const checkDocBranchAndDate = (
     sourceType: string,
     sourceId: number,
     docNo: number,
     docDate: string,
-    docBranch: number,
-    jes: Array<typeof allNonDraftJes[number]>
+    docBranch: number | null,
+    jes: Array<(typeof allNonDraftJes)[number]>
   ) => {
+    if (docBranch == null && filter.branchId == null) {
+      discrepancies.push({
+        severity: 'WARNING',
+        sourceType: 'UNRESOLVABLE_BRANCH',
+        sourceId,
+        documentNo: docNo,
+        date: docDate,
+        description: `تعذر تحديد فرع المستند (${sourceType} #${docNo}) لغياب بيانات الفرع والمستودع`,
+        expectedAmount: 0,
+        recordedAmount: 0,
+        difference: 0,
+        expectedAmountDecimal: '0.00',
+        recordedAmountDecimal: '0.00',
+        differenceDecimal: '0.00',
+      });
+    }
     if (jes.length > 1) {
+      const expDec = new Prisma.Decimal(1);
+      const recDec = new Prisma.Decimal(jes.length);
+      const diffDec = recDec.sub(expDec);
       discrepancies.push({
         severity: 'ERROR',
         sourceType,
@@ -2552,6 +3108,9 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: 1,
         recordedAmount: jes.length,
         difference: jes.length - 1,
+        expectedAmountDecimal: formatExactDec(expDec),
+        recordedAmountDecimal: formatExactDec(recDec),
+        differenceDecimal: formatExactDec(diffDec),
       });
     }
     for (const je of jes) {
@@ -2567,21 +3126,46 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
           expectedAmount: 0,
           recordedAmount: 0,
           difference: 0,
+          expectedAmountDecimal: '0.00',
+          recordedAmountDecimal: '0.00',
+          differenceDecimal: '0.00',
         });
       }
-      const lineBranch = je.lines.find((l) => l.branchId != null)?.branchId ?? null;
-      const jeBr = je.branchId ?? lineBranch ?? 1;
-      if (filter.branchId != null && jeBr !== docBranch) {
+      const jeRes = jeBranchResAll.get(je.id) ?? resolver.resolveJournalEntry(je);
+      const jeBr = jeRes.effectiveBranchId;
+      if (jeRes.hasHeaderVsDocConflict || (docBranch != null && jeBr != null && jeBr !== docBranch)) {
+        const expectedBr = docBranch ?? jeRes.docBranchId ?? 0;
+        const recBr = jeRes.headerBranchId ?? jeBr ?? 0;
+        const diffBr = expectedBr - recBr;
         discrepancies.push({
           severity: 'ERROR',
           sourceType,
           sourceId,
           documentNo: docNo,
           date: docDate,
-          description: `فرع القيد (${jeBr}) يختلف عن فرع المستند (${docBranch}) للمستند #${docNo}`,
-          expectedAmount: docBranch,
-          recordedAmount: jeBr,
-          difference: docBranch - jeBr,
+          description: `فرع القيد (${recBr}) يختلف عن فرع المستند (${expectedBr}) للمستند #${docNo}`,
+          expectedAmount: expectedBr,
+          recordedAmount: recBr,
+          difference: diffBr,
+          expectedAmountDecimal: formatExactDec(expectedBr),
+          recordedAmountDecimal: formatExactDec(recBr),
+          differenceDecimal: formatExactDec(diffBr),
+        });
+      } else if (jeRes.isUnresolvable && filter.branchId == null) {
+        flaggedUnresolvableJeIds.add(je.id);
+        discrepancies.push({
+          severity: 'WARNING',
+          sourceType: 'UNRESOLVABLE_BRANCH',
+          sourceId: je.id,
+          documentNo: je.entryNo ?? je.id,
+          date: jeDate,
+          description: `تعذر تحديد فرع القيد #${je.entryNo ?? je.id} للمستند (${sourceType} #${docNo})`,
+          expectedAmount: 0,
+          recordedAmount: 0,
+          difference: 0,
+          expectedAmountDecimal: '0.00',
+          recordedAmountDecimal: '0.00',
+          differenceDecimal: '0.00',
         });
       }
     }
@@ -2595,23 +3179,38 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
 
   // 1. Source document snapshots + doc-vs-JE validation
   for (const inv of sales) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById)) continue;
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById))
+      continue;
     postedSalesIdsInScope.add(inv.id);
-    const docBranch = inv.branchId ?? (inv.warehouseId ? whById.get(inv.warehouseId)?.branchId : null) ?? 1;
+    const docBranch = resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId);
     const fx = inv.exchangeRate ?? 1;
-    const baseTax = toBaseDec(inv.taxAmount, fx);
-    const headerAcc = resolveTaxAccountStrictTs(inv.taxConfigId, true, tcById, accById, defaultOutId, defaultInId);
+    const baseTax = toBaseDecExact(inv.taxAmount, fx);
+    const headerAcc = resolveTaxAccountStrictTs(
+      inv.taxConfigId,
+      true,
+      tcById,
+      accById,
+      defaultOutId,
+      defaultInId
+    );
     const items = inv.items ?? [];
     if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
-        const lt = toBaseDec(it.taxAmount ?? 0, fx);
+        const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumLt = sumLt.add(lt);
-        const accId = resolveTaxAccountStrictTs(it.taxConfigId ?? inv.taxConfigId, true, tcById, accById, defaultOutId, defaultInId);
+        const accId = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? inv.taxConfigId,
+          true,
+          tcById,
+          accById,
+          defaultOutId,
+          defaultInId
+        );
         addSnap(accId, lt);
       }
       const d = baseTax.sub(sumLt);
-      if (!isZeroDec(d)) addSnap(headerAcc, d);
+      if (!isExactZeroDec(d)) addSnap(headerAcc, d);
     } else {
       addSnap(headerAcc, baseTax);
     }
@@ -2628,7 +3227,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       }
     }
     const diff = baseTax.sub(jeTax);
-    if (!isZeroDec(diff)) {
+    if (!isZeroRounded2Dec(diff)) {
       discrepancies.push({
         severity: 'ERROR',
         sourceType: 'SALES_INVOICE',
@@ -2639,34 +3238,60 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: round2Dec(baseTax),
         recordedAmount: round2Dec(jeTax),
         difference: round2Dec(diff),
+        expectedAmountDecimal: formatExactDec(baseTax),
+        recordedAmountDecimal: formatExactDec(jeTax),
+        differenceDecimal: formatExactDec(diff),
       });
     }
   }
 
   for (const ret of sRets) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, ret.branchId, ret.warehouseId, whById)) continue;
+    const docBranch =
+      resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?? resolver.getSalesBranch(ret.saleId);
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, docBranch, ret.warehouseId, whById))
+      continue;
     postedSalesRetIdsInScope.add(ret.id);
-    const docBranch = ret.branchId ?? (ret.warehouseId ? whById.get(ret.warehouseId)?.branchId : null) ?? 1;
     const fx = ret.exchangeRate ?? 1;
-    const baseTax = toBaseDec(ret.taxAmount, fx);
-    const headerAcc = resolveTaxAccountStrictTs(ret.taxConfigId, true, tcById, accById, defaultOutId, defaultInId);
+    const baseTax = toBaseDecExact(ret.taxAmount, fx);
+    const headerAcc = resolveTaxAccountStrictTs(
+      ret.taxConfigId,
+      true,
+      tcById,
+      accById,
+      defaultOutId,
+      defaultInId
+    );
     const items = ret.items ?? [];
     if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
-        const lt = toBaseDec(it.taxAmount ?? 0, fx);
+        const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumLt = sumLt.add(lt);
-        const accId = resolveTaxAccountStrictTs(it.taxConfigId ?? ret.taxConfigId, true, tcById, accById, defaultOutId, defaultInId);
+        const accId = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? ret.taxConfigId,
+          true,
+          tcById,
+          accById,
+          defaultOutId,
+          defaultInId
+        );
         addSnap(accId, lt.neg());
       }
       const d = baseTax.sub(sumLt);
-      if (!isZeroDec(d)) addSnap(headerAcc, d.neg());
+      if (!isExactZeroDec(d)) addSnap(headerAcc, d.neg());
     } else {
       addSnap(headerAcc, baseTax.neg());
     }
 
     const jes = (jeBySrc.get(`SALES_RETURN:${ret.id}`) ?? []).filter((j) => j.status === 'posted');
-    checkDocBranchAndDate('SALES_RETURN', ret.id, ret.invoiceNo ?? ret.id, formatDateIso(ret.date), docBranch, jes);
+    checkDocBranchAndDate(
+      'SALES_RETURN',
+      ret.id,
+      ret.invoiceNo ?? ret.id,
+      formatDateIso(ret.date),
+      docBranch,
+      jes
+    );
     let jeTax = new Prisma.Decimal(0);
     for (const je of jes) {
       for (const l of je.lines) {
@@ -2674,7 +3299,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       }
     }
     const diff = baseTax.sub(jeTax);
-    if (!isZeroDec(diff)) {
+    if (!isZeroRounded2Dec(diff)) {
       discrepancies.push({
         severity: 'ERROR',
         sourceType: 'SALES_RETURN',
@@ -2685,28 +3310,46 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: round2Dec(baseTax),
         recordedAmount: round2Dec(jeTax),
         difference: round2Dec(diff),
+        expectedAmountDecimal: formatExactDec(baseTax),
+        recordedAmountDecimal: formatExactDec(jeTax),
+        differenceDecimal: formatExactDec(diff),
       });
     }
   }
 
   for (const inv of purchs) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById)) continue;
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, inv.branchId, inv.warehouseId, whById))
+      continue;
     postedPurchIdsInScope.add(inv.id);
-    const docBranch = inv.branchId ?? (inv.warehouseId ? whById.get(inv.warehouseId)?.branchId : null) ?? 1;
+    const docBranch = resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId);
     const fx = inv.exchangeRate ?? 1;
-    const baseTax = toBaseDec(inv.taxAmount, fx);
-    const headerAcc = resolveTaxAccountStrictTs(inv.taxConfigId, false, tcById, accById, defaultOutId, defaultInId);
+    const baseTax = toBaseDecExact(inv.taxAmount, fx);
+    const headerAcc = resolveTaxAccountStrictTs(
+      inv.taxConfigId,
+      false,
+      tcById,
+      accById,
+      defaultOutId,
+      defaultInId
+    );
     const items = inv.items ?? [];
     if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
-        const lt = toBaseDec(it.taxAmount ?? 0, fx);
+        const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumLt = sumLt.add(lt);
-        const accId = resolveTaxAccountStrictTs(it.taxConfigId ?? inv.taxConfigId, false, tcById, accById, defaultOutId, defaultInId);
+        const accId = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? inv.taxConfigId,
+          false,
+          tcById,
+          accById,
+          defaultOutId,
+          defaultInId
+        );
         addSnap(accId, lt);
       }
       const d = baseTax.sub(sumLt);
-      if (!isZeroDec(d)) addSnap(headerAcc, d);
+      if (!isExactZeroDec(d)) addSnap(headerAcc, d);
     } else {
       addSnap(headerAcc, baseTax);
     }
@@ -2715,7 +3358,14 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       ...(jeBySrc.get(`INVOICE_PURCHASE:${inv.id}`) ?? []),
       ...(jeBySrc.get(`PURCHASE_INVOICE:${inv.id}`) ?? []),
     ].filter((j) => j.status === 'posted');
-    checkDocBranchAndDate('PURCHASE_INVOICE', inv.id, inv.invoiceNo ?? inv.id, formatDateIso(inv.date), docBranch, jes);
+    checkDocBranchAndDate(
+      'PURCHASE_INVOICE',
+      inv.id,
+      inv.invoiceNo ?? inv.id,
+      formatDateIso(inv.date),
+      docBranch,
+      jes
+    );
     let jeTax = new Prisma.Decimal(0);
     for (const je of jes) {
       for (const l of je.lines) {
@@ -2723,7 +3373,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       }
     }
     const diff = baseTax.sub(jeTax);
-    if (!isZeroDec(diff)) {
+    if (!isZeroRounded2Dec(diff)) {
       discrepancies.push({
         severity: 'ERROR',
         sourceType: 'PURCHASE_INVOICE',
@@ -2734,34 +3384,60 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: round2Dec(baseTax),
         recordedAmount: round2Dec(jeTax),
         difference: round2Dec(diff),
+        expectedAmountDecimal: formatExactDec(baseTax),
+        recordedAmountDecimal: formatExactDec(jeTax),
+        differenceDecimal: formatExactDec(diff),
       });
     }
   }
 
   for (const ret of pRets) {
-    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, ret.branchId, ret.warehouseId, whById)) continue;
+    const docBranch =
+      resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?? resolver.getPurchaseBranch(ret.purchaseId);
+    if (!matchesBranchDoc(filter.branchId, filter.warehouseId, docBranch, ret.warehouseId, whById))
+      continue;
     postedPurchRetIdsInScope.add(ret.id);
-    const docBranch = ret.branchId ?? (ret.warehouseId ? whById.get(ret.warehouseId)?.branchId : null) ?? 1;
     const fx = ret.exchangeRate ?? 1;
-    const baseTax = toBaseDec(ret.taxAmount, fx);
-    const headerAcc = resolveTaxAccountStrictTs(ret.taxConfigId, false, tcById, accById, defaultOutId, defaultInId);
+    const baseTax = toBaseDecExact(ret.taxAmount, fx);
+    const headerAcc = resolveTaxAccountStrictTs(
+      ret.taxConfigId,
+      false,
+      tcById,
+      accById,
+      defaultOutId,
+      defaultInId
+    );
     const items = ret.items ?? [];
     if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
-        const lt = toBaseDec(it.taxAmount ?? 0, fx);
+        const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumLt = sumLt.add(lt);
-        const accId = resolveTaxAccountStrictTs(it.taxConfigId ?? ret.taxConfigId, false, tcById, accById, defaultOutId, defaultInId);
+        const accId = resolveTaxAccountStrictTs(
+          it.taxConfigId ?? ret.taxConfigId,
+          false,
+          tcById,
+          accById,
+          defaultOutId,
+          defaultInId
+        );
         addSnap(accId, lt.neg());
       }
       const d = baseTax.sub(sumLt);
-      if (!isZeroDec(d)) addSnap(headerAcc, d.neg());
+      if (!isExactZeroDec(d)) addSnap(headerAcc, d.neg());
     } else {
       addSnap(headerAcc, baseTax.neg());
     }
 
     const jes = (jeBySrc.get(`PURCHASE_RETURN:${ret.id}`) ?? []).filter((j) => j.status === 'posted');
-    checkDocBranchAndDate('PURCHASE_RETURN', ret.id, ret.invoiceNo ?? ret.id, formatDateIso(ret.date), docBranch, jes);
+    checkDocBranchAndDate(
+      'PURCHASE_RETURN',
+      ret.id,
+      ret.invoiceNo ?? ret.id,
+      formatDateIso(ret.date),
+      docBranch,
+      jes
+    );
     let jeTax = new Prisma.Decimal(0);
     for (const je of jes) {
       for (const l of je.lines) {
@@ -2769,7 +3445,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       }
     }
     const diff = baseTax.sub(jeTax);
-    if (!isZeroDec(diff)) {
+    if (!isZeroRounded2Dec(diff)) {
       discrepancies.push({
         severity: 'ERROR',
         sourceType: 'PURCHASE_RETURN',
@@ -2780,18 +3456,29 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: round2Dec(baseTax),
         recordedAmount: round2Dec(jeTax),
         difference: round2Dec(diff),
+        expectedAmountDecimal: formatExactDec(baseTax),
+        recordedAmountDecimal: formatExactDec(jeTax),
+        differenceDecimal: formatExactDec(diff),
       });
     }
   }
 
   for (const exp of exps) {
+    if (!matchesBranchDoc(filter.branchId, null, exp.branchId, null, whById)) continue;
     postedExpIdsInScope.add(exp.id);
-    const docBranch = exp.branchId ?? 1;
-    const baseTax = toBaseDec(exp.taxAmount, exp.exchangeRate ?? 1);
-    const accId = resolveTaxAccountStrictTs(exp.taxConfigId, false, tcById, accById, defaultOutId, defaultInId);
+    const docBranch = exp.branchId ?? null;
+    const baseTax = toBaseDecExact(exp.taxAmount, exp.exchangeRate ?? 1);
+    const accId = resolveTaxAccountStrictTs(
+      exp.taxConfigId,
+      false,
+      tcById,
+      accById,
+      defaultOutId,
+      defaultInId
+    );
     addSnap(accId, baseTax);
 
-    const candidateJes = new Map<number, typeof allNonDraftJes[number]>();
+    const candidateJes = new Map<number, (typeof allNonDraftJes)[number]>();
     if (exp.journalEntryId != null) {
       const linked = allJesById.get(exp.journalEntryId);
       if (linked) candidateJes.set(linked.id, linked);
@@ -2806,7 +3493,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       }
     }
     const diff = baseTax.sub(jeTax);
-    if (!isZeroDec(diff)) {
+    if (!isZeroRounded2Dec(diff)) {
       discrepancies.push({
         severity: 'ERROR',
         sourceType: 'EXPENSE',
@@ -2817,11 +3504,14 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: round2Dec(baseTax),
         recordedAmount: round2Dec(jeTax),
         difference: round2Dec(diff),
+        expectedAmountDecimal: formatExactDec(baseTax),
+        recordedAmountDecimal: formatExactDec(jeTax),
+        differenceDecimal: formatExactDec(diff),
       });
     }
   }
 
-  // 2. Period Tax Journal Lines & Manual/Reversal/Orphan Inspection
+  // 2. Period Tax Journal Lines & Manual/Reversal/Orphan/Branch Conflict Inspection
   const periodJes = allNonDraftJes.filter((je) => {
     const dt = formatDateIso(je.date);
     if (filter.fromDate && dt < filter.fromDate) return false;
@@ -2830,35 +3520,100 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   });
 
   const subledgerTaxSources = new Set([
-    'INVOICE_SALES', 'SALES_INVOICE', 'SALES_RETURN',
-    'INVOICE_PURCHASE', 'PURCHASE_INVOICE', 'PURCHASE_RETURN', 'EXPENSE',
+    'INVOICE_SALES',
+    'SALES_INVOICE',
+    'SALES_RETURN',
+    'INVOICE_PURCHASE',
+    'PURCHASE_INVOICE',
+    'PURCHASE_RETURN',
+    'EXPENSE',
   ]);
   const automatedTaxSources = new Set([...subledgerTaxSources, 'REVERSAL']);
   const manualAdjByAcc = new Map<number, Prisma.Decimal>();
   const jeDebitByAcc = new Map<number, Prisma.Decimal>();
   const jeCreditByAcc = new Map<number, Prisma.Decimal>();
+  const flaggedConflictJeIds = new Set<number>();
 
   for (const je of periodJes) {
-    const matchingLines = je.lines.filter(
-      (l) => !filter.branchId || l.branchId === filter.branchId || je.branchId === filter.branchId
-    );
-    const taxTouchLines = matchingLines.filter((l) => allTaxIdSet.has(l.accountId));
-    if (taxTouchLines.length === 0) continue;
+    const dt = formatDateIso(je.date);
+    const jeRes = jeBranchResAll.get(je.id) ?? resolver.resolveJournalEntry(je);
+    const scopedTaxLines: typeof je.lines = [];
 
-    for (const l of taxTouchLines) {
+    for (const l of je.lines) {
+      if (!allTaxIdSet.has(l.accountId)) continue;
+      const lineRes = resolver.resolveJournalLine(l, je);
+      const relevantToFilter =
+        filter.branchId == null ||
+        lineRes.effectiveBranchId === filter.branchId ||
+        l.branchId === filter.branchId ||
+        jeRes.headerBranchId === filter.branchId ||
+        jeRes.docBranchId === filter.branchId;
+
+      if ((lineRes.hasHeaderVsLineConflict || lineRes.hasLineVsDocConflict) && relevantToFilter) {
+        if (!flaggedConflictJeIds.has(je.id)) {
+          flaggedConflictJeIds.add(je.id);
+          const expectedBr = jeRes.headerBranchId ?? jeRes.docBranchId ?? 0;
+          const recBr = l.branchId ?? 0;
+          const diffBr = expectedBr - recBr;
+          discrepancies.push({
+            severity: 'ERROR',
+            sourceType: 'BRANCH_CONFLICT',
+            sourceId: je.id,
+            documentNo: je.entryNo ?? je.id,
+            date: dt,
+            description: `تعارض فرع سطر القيد (${recBr}) مع فرع الرأس/المستند (${expectedBr}) في القيد #${je.entryNo ?? je.id}`,
+            expectedAmount: expectedBr,
+            recordedAmount: recBr,
+            difference: diffBr,
+            expectedAmountDecimal: formatExactDec(expectedBr),
+            recordedAmountDecimal: formatExactDec(recBr),
+            differenceDecimal: formatExactDec(diffBr),
+          });
+        }
+      }
+
+      if (filter.branchId != null && lineRes.effectiveBranchId !== filter.branchId) {
+        continue;
+      }
+      scopedTaxLines.push(l);
+    }
+
+    if (scopedTaxLines.length === 0) continue;
+
+    if (filter.branchId == null && jeRes.isUnresolvable && !flaggedUnresolvableJeIds.has(je.id)) {
+      flaggedUnresolvableJeIds.add(je.id);
+      let grossMove = new Prisma.Decimal(0);
+      for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
+      discrepancies.push({
+        severity: 'WARNING',
+        sourceType: 'UNRESOLVABLE_BRANCH',
+        sourceId: je.id,
+        documentNo: je.entryNo ?? je.id,
+        date: dt,
+        description: `قيد ضريبي #${je.entryNo ?? je.id} بدون فرع محدد (غير قابل للتحديد)`,
+        expectedAmount: 0,
+        recordedAmount: round2Dec(grossMove),
+        difference: round2Dec(grossMove),
+        expectedAmountDecimal: '0.00',
+        recordedAmountDecimal: formatExactDec(grossMove),
+        differenceDecimal: formatExactDec(grossMove),
+      });
+    }
+
+    for (const l of scopedTaxLines) {
       jeDebitByAcc.set(l.accountId, (jeDebitByAcc.get(l.accountId) ?? new Prisma.Decimal(0)).add(dec(l.debit)));
       jeCreditByAcc.set(l.accountId, (jeCreditByAcc.get(l.accountId) ?? new Prisma.Decimal(0)).add(dec(l.credit)));
     }
 
     const src = je.sourceType ?? 'MANUAL';
-    const dt = formatDateIso(je.date);
     if (!automatedTaxSources.has(src)) {
       let grossMove = new Prisma.Decimal(0);
-      for (const l of taxTouchLines) {
+      for (const l of scopedTaxLines) {
         grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
         const acc = accById.get(l.accountId);
         if (!acc) continue;
-        const signed = acc.normalBalance === 'CREDIT' ? dec(l.credit).sub(dec(l.debit)) : dec(l.debit).sub(dec(l.credit));
+        const signed =
+          acc.normalBalance === 'CREDIT' ? dec(l.credit).sub(dec(l.debit)) : dec(l.debit).sub(dec(l.credit));
         manualAdjByAcc.set(l.accountId, (manualAdjByAcc.get(l.accountId) ?? new Prisma.Decimal(0)).add(signed));
       }
       discrepancies.push({
@@ -2871,16 +3626,28 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: 0,
         recordedAmount: round2Dec(grossMove),
         difference: round2Dec(grossMove),
+        expectedAmountDecimal: '0.00',
+        recordedAmountDecimal: formatExactDec(grossMove),
+        differenceDecimal: formatExactDec(grossMove),
       });
     } else if (src === 'REVERSAL') {
-      const orig = je.reversalOfId != null ? allJesById.get(je.reversalOfId) : undefined;
-      if (!orig || !subledgerTaxSources.has(orig.sourceType ?? '')) {
+      let rootOrig = je.reversalOfId != null ? allJesById.get(je.reversalOfId) : undefined;
+      const visitedRev = new Set<number>([je.id]);
+      let hop = 0;
+      while (rootOrig && rootOrig.sourceType === 'REVERSAL' && rootOrig.reversalOfId != null && hop < 5) {
+        if (visitedRev.has(rootOrig.id)) break;
+        visitedRev.add(rootOrig.id);
+        rootOrig = allJesById.get(rootOrig.reversalOfId);
+        hop++;
+      }
+      if (!rootOrig || !subledgerTaxSources.has(rootOrig.sourceType ?? '')) {
         let grossMove = new Prisma.Decimal(0);
-        for (const l of taxTouchLines) {
+        for (const l of scopedTaxLines) {
           grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
           const acc = accById.get(l.accountId);
           if (!acc) continue;
-          const signed = acc.normalBalance === 'CREDIT' ? dec(l.credit).sub(dec(l.debit)) : dec(l.debit).sub(dec(l.credit));
+          const signed =
+            acc.normalBalance === 'CREDIT' ? dec(l.credit).sub(dec(l.debit)) : dec(l.debit).sub(dec(l.credit));
           manualAdjByAcc.set(l.accountId, (manualAdjByAcc.get(l.accountId) ?? new Prisma.Decimal(0)).add(signed));
         }
         discrepancies.push({
@@ -2893,35 +3660,45 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
           expectedAmount: 0,
           recordedAmount: round2Dec(grossMove),
           difference: round2Dec(grossMove),
+          expectedAmountDecimal: '0.00',
+          recordedAmountDecimal: formatExactDec(grossMove),
+          differenceDecimal: formatExactDec(grossMove),
         });
       } else {
-        const origDt = formatDateIso(orig.date);
+        const origDt = formatDateIso(rootOrig.date);
         if ((filter.fromDate && origDt < filter.fromDate) || (filter.toDate && origDt > filter.toDate)) {
           let grossMove = new Prisma.Decimal(0);
-          for (const l of taxTouchLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
+          for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
           discrepancies.push({
             severity: 'WARNING',
             sourceType: 'REVERSAL_CROSS_PERIOD',
             sourceId: je.id,
             documentNo: je.entryNo ?? je.id,
             date: dt,
-            description: `قيد عكس مستند ضريبي (${orig.sourceType}) مرحّل في فترة سابقة (${origDt})`,
+            description: `قيد عكس مستند ضريبي (${rootOrig.sourceType}) مرحّل في فترة سابقة (${origDt})`,
             expectedAmount: 0,
             recordedAmount: round2Dec(grossMove),
             difference: round2Dec(grossMove),
+            expectedAmountDecimal: '0.00',
+            recordedAmountDecimal: formatExactDec(grossMove),
+            differenceDecimal: formatExactDec(grossMove),
           });
         }
       }
     } else if (je.status === 'posted') {
       let inScope = true;
-      if (src === 'INVOICE_SALES' || src === 'SALES_INVOICE') inScope = je.sourceId != null && postedSalesIdsInScope.has(je.sourceId);
-      else if (src === 'SALES_RETURN') inScope = je.sourceId != null && postedSalesRetIdsInScope.has(je.sourceId);
-      else if (src === 'INVOICE_PURCHASE' || src === 'PURCHASE_INVOICE') inScope = je.sourceId != null && postedPurchIdsInScope.has(je.sourceId);
-      else if (src === 'PURCHASE_RETURN') inScope = je.sourceId != null && postedPurchRetIdsInScope.has(je.sourceId);
+      if (src === 'INVOICE_SALES' || src === 'SALES_INVOICE')
+        inScope = je.sourceId != null && postedSalesIdsInScope.has(je.sourceId);
+      else if (src === 'SALES_RETURN')
+        inScope = je.sourceId != null && postedSalesRetIdsInScope.has(je.sourceId);
+      else if (src === 'INVOICE_PURCHASE' || src === 'PURCHASE_INVOICE')
+        inScope = je.sourceId != null && postedPurchIdsInScope.has(je.sourceId);
+      else if (src === 'PURCHASE_RETURN')
+        inScope = je.sourceId != null && postedPurchRetIdsInScope.has(je.sourceId);
       else if (src === 'EXPENSE') inScope = je.sourceId != null && postedExpIdsInScope.has(je.sourceId);
       if (!inScope) {
         let grossMove = new Prisma.Decimal(0);
-        for (const l of taxTouchLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
+        for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
         discrepancies.push({
           severity: 'ERROR',
           sourceType: src,
@@ -2932,25 +3709,37 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
           expectedAmount: 0,
           recordedAmount: round2Dec(grossMove),
           difference: round2Dec(grossMove),
+          expectedAmountDecimal: '0.00',
+          recordedAmountDecimal: formatExactDec(grossMove),
+          differenceDecimal: formatExactDec(grossMove),
         });
       }
     }
   }
 
-  // 3. Independent General Ledger Engine (Trial Balance computation + GlBalance cross-check)
-  const tbReport = await getTrialBalanceReport({
-    ...filter,
-    accountId: null,
-    search: null,
-    includeZeroBalances: true,
-    page: 1,
-    pageSize: 500,
-  });
-  const tbByAccId = new Map<number, (typeof tbReport.rows)[number]>(tbReport.rows.map((r) => [r.accountId, r]));
+  // 3. Independent General Ledger Engine via exact Trial Balance internals + GlBalance cross-check
+  const tbInternal = await computeTrialBalanceInternal(
+    {
+      ...filter,
+      accountId: null,
+      search: null,
+      includeZeroBalances: true,
+      page: 1,
+      pageSize: 500,
+    },
+    resolver
+  );
+  const tbExactByAccId = tbInternal.exactByAccountId;
 
   const glBalanceByAcc = new Map<number, Prisma.Decimal>();
   const monthRanges = isFullMonthRange(filter.fromDate, filter.toDate);
-  if (monthRanges && monthRanges.length > 0 && !filter.branchId && !filter.warehouseId && typeof (prisma as any).glBalance?.findMany === 'function') {
+  if (
+    monthRanges &&
+    monthRanges.length > 0 &&
+    !filter.branchId &&
+    !filter.warehouseId &&
+    typeof (prisma as any).glBalance?.findMany === 'function'
+  ) {
     const monthKeySet = new Set(monthRanges.map((m) => `${m.year}-${m.month}`));
     const glTableRows = await prisma.glBalance.findMany({
       where: {
@@ -2962,15 +3751,16 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       if (!monthKeySet.has(`${row.year}-${row.month}`)) continue;
       const acc = accById.get(row.accountId);
       if (!acc) continue;
-      const mov = acc.normalBalance === 'CREDIT'
-        ? dec(row.credit).sub(dec(row.debit))
-        : dec(row.debit).sub(dec(row.credit));
+      const mov =
+        acc.normalBalance === 'CREDIT'
+          ? dec(row.credit).sub(dec(row.debit))
+          : dec(row.debit).sub(dec(row.credit));
       glBalanceByAcc.set(row.accountId, (glBalanceByAcc.get(row.accountId) ?? new Prisma.Decimal(0)).add(mov));
     }
   }
 
-  // 4. Independent Tax Report per-account totals (no snapVal fallback!)
-  const reportByAccId = new Map<number, (typeof taxReport.byAccount)[number]>(taxReport.byAccount.map((a) => [a.accountId, a]));
+  // 4. Independent Tax Report exact per-account totals (no snapVal fallback!)
+  const reportExactByAccId = taxInternal.netSubledgerTaxByAccount;
 
   const accountChecks: any[] = [];
   let outSnapTot = new Prisma.Decimal(0);
@@ -2985,31 +3775,62 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   for (const accId of allTaxAccIds) {
     const acc = accById.get(accId);
     if (!acc) continue;
-    const isOutput = outAccIds.has(accId) && !inAccIds.has(accId) ? true : inAccIds.has(accId) && !outAccIds.has(accId) ? false : acc.normalBalance === 'CREDIT';
+    const isOutput =
+      outAccIds.has(accId) && !inAccIds.has(accId)
+        ? true
+        : inAccIds.has(accId) && !outAccIds.has(accId)
+        ? false
+        : acc.normalBalance === 'CREDIT';
 
     const snapVal = snapByAcc.get(accId) ?? new Prisma.Decimal(0);
 
     const jeD = jeDebitByAcc.get(accId) ?? new Prisma.Decimal(0);
     const jeC = jeCreditByAcc.get(accId) ?? new Prisma.Decimal(0);
     const jeSigned = acc.normalBalance === 'CREDIT' ? jeC.sub(jeD) : jeD.sub(jeC);
+    const jeGrossPeriod = jeD.add(jeC);
 
-    const tbRow = tbByAccId.get(accId);
-    const glOpen = tbRow
-      ? (acc.normalBalance === 'CREDIT' ? dec(tbRow.openingCredit).sub(dec(tbRow.openingDebit)) : dec(tbRow.openingDebit).sub(dec(tbRow.openingCredit)))
+    const tbExact = tbExactByAccId.get(accId);
+    const glOpen = tbExact
+      ? acc.normalBalance === 'CREDIT'
+        ? tbExact.openCredit.sub(tbExact.openDebit)
+        : tbExact.openDebit.sub(tbExact.openCredit)
       : new Prisma.Decimal(0);
-    const glSigned = tbRow
-      ? (acc.normalBalance === 'CREDIT' ? dec(tbRow.periodCredit).sub(dec(tbRow.periodDebit)) : dec(tbRow.periodDebit).sub(dec(tbRow.periodCredit)))
+    const glSigned = tbExact
+      ? acc.normalBalance === 'CREDIT'
+        ? tbExact.periodCredit.sub(tbExact.periodDebit)
+        : tbExact.periodDebit.sub(tbExact.periodCredit)
       : new Prisma.Decimal(0);
-    const glClose = tbRow
-      ? (acc.normalBalance === 'CREDIT' ? dec(tbRow.closingCredit).sub(dec(tbRow.closingDebit)) : dec(tbRow.closingDebit).sub(dec(tbRow.closingCredit)))
+    const glClose = tbExact
+      ? acc.normalBalance === 'CREDIT'
+        ? tbExact.closeCredit.sub(tbExact.closeDebit)
+        : tbExact.closeDebit.sub(tbExact.closeCredit)
       : new Prisma.Decimal(0);
+    const glGrossPeriod = tbExact ? tbExact.periodDebit.add(tbExact.periodCredit) : new Prisma.Decimal(0);
+    const glGrossOpen = tbExact ? tbExact.openDebit.add(tbExact.openCredit) : new Prisma.Decimal(0);
 
     const glTableVal = glBalanceByAcc.get(accId) ?? null;
 
-    if (extraTaxAccountIds.has(accId) && isZeroDec(snapVal) && isZeroDec(jeSigned) && isZeroDec(glSigned) && isZeroDec(glOpen) && isZeroDec(glClose)) {
+    const isUntouchedExtra =
+      isExactZeroDec(snapVal) &&
+      isExactZeroDec(jeGrossPeriod) &&
+      isExactZeroDec(glGrossPeriod) &&
+      isExactZeroDec(glGrossOpen) &&
+      isExactZeroDec(glOpen) &&
+      isExactZeroDec(glClose);
+
+    if (extraTaxAccountIds.has(accId) && isUntouchedExtra) {
       continue;
     }
-    if (extraTaxAccountIds.has(accId) && (!isZeroDec(jeSigned) || !isZeroDec(glSigned))) {
+    if (
+      extraTaxAccountIds.has(accId) &&
+      (!isExactZeroDec(jeGrossPeriod) ||
+        !isExactZeroDec(glGrossPeriod) ||
+        !isExactZeroDec(glOpen) ||
+        !isExactZeroDec(glClose))
+    ) {
+      const recMovement = !isExactZeroDec(glSigned)
+        ? glSigned
+        : Prisma.Decimal.max(glGrossPeriod, jeGrossPeriod);
       discrepancies.push({
         severity: 'WARNING',
         sourceType: 'TAX_ACCOUNT_UNLINKED',
@@ -3018,12 +3839,26 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         date: '',
         description: `حركة على حساب ضريبي (${acc.code} - ${acc.name}) غير مربوط بأي إعداد ضريبي`,
         expectedAmount: 0,
-        recordedAmount: round2Dec(glSigned),
-        difference: round2Dec(glSigned),
+        recordedAmount: round2Dec(recMovement),
+        difference: round2Dec(recMovement),
+        expectedAmountDecimal: '0.00',
+        recordedAmountDecimal: formatExactDec(recMovement),
+        differenceDecimal: formatExactDec(recMovement),
       });
     }
 
-    if (glTableVal !== null && !isZeroDec(glSigned.sub(glTableVal))) {
+    const isCompletelyUnusedInactive =
+      !acc.isActive &&
+      isExactZeroDec(snapVal) &&
+      isExactZeroDec(jeGrossPeriod) &&
+      isExactZeroDec(glGrossPeriod) &&
+      isExactZeroDec(glOpen) &&
+      isExactZeroDec(glClose);
+    if (isCompletelyUnusedInactive) {
+      continue;
+    }
+
+    if (glTableVal !== null && !isExactZeroDec(glSigned.sub(glTableVal))) {
       const drift = glSigned.sub(glTableVal);
       discrepancies.push({
         severity: 'ERROR',
@@ -3035,11 +3870,13 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         expectedAmount: round2Dec(glSigned),
         recordedAmount: round2Dec(glTableVal),
         difference: round2Dec(drift),
+        expectedAmountDecimal: formatExactDec(glSigned),
+        recordedAmountDecimal: formatExactDec(glTableVal),
+        differenceDecimal: formatExactDec(drift),
       });
     }
 
-    const repRow = reportByAccId.get(accId);
-    const reportSide = repRow ? dec(repRow.netSubledgerTax) : new Prisma.Decimal(0);
+    const reportSide = reportExactByAccId.get(accId) ?? new Prisma.Decimal(0);
     const manualAdj = manualAdjByAcc.get(accId) ?? new Prisma.Decimal(0);
 
     if (isOutput) {
@@ -3059,7 +3896,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     const sVsJ = snapVal.sub(jeSigned);
     const jVsG = jeSigned.sub(glSigned);
     const gVsR = glSigned.sub(reportSide);
-    const rowReconciled = isZeroDec(sVsJ) && isZeroDec(jVsG) && isZeroDec(gVsR);
+    const rowReconciled = isZeroRounded2Dec(sVsJ) && isExactZeroDec(jVsG) && isZeroRounded2Dec(gVsR);
 
     accountChecks.push({
       accountId: acc.id,
@@ -3079,20 +3916,31 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       glClosingBalance: round2Dec(glClose),
       manualAdjustmentsTotal: round2Dec(manualAdj),
       glBalanceTableAmount: glTableVal !== null ? round2Dec(glTableVal) : null,
+      invoiceSnapshotTotalDecimal: formatExactDec(snapVal),
+      journalTaxLinesTotalDecimal: formatExactDec(jeSigned),
+      glLedgerBalanceDecimal: formatExactDec(glSigned),
+      reportTaxTotalDecimal: formatExactDec(reportSide),
+      invoiceVsJournalDiffDecimal: formatExactDec(sVsJ),
+      journalVsGlDiffDecimal: formatExactDec(jVsG),
+      glVsReportDiffDecimal: formatExactDec(gVsR),
+      glOpeningBalanceDecimal: formatExactDec(glOpen),
+      glClosingBalanceDecimal: formatExactDec(glClose),
+      manualAdjustmentsTotalDecimal: formatExactDec(manualAdj),
+      glBalanceTableAmountDecimal: glTableVal !== null ? formatExactDec(glTableVal) : null,
     });
   }
 
   const netSnapPayable = outSnapTot.sub(inSnapTot);
   const netJePayable = outJeTot.sub(inJeTot);
   const netGlPayable = outGlTot.sub(inGlTot);
-  const netRepPayable = dec(taxReport.netTaxPayable);
+  const netRepPayable = taxInternal.netTaxPayableExact;
 
   const isFullyReconciled =
     discrepancies.every((d) => d.severity !== 'ERROR') &&
     accountChecks.every((c) => c.isReconciled) &&
-    isZeroDec(netSnapPayable.sub(netJePayable)) &&
-    isZeroDec(netJePayable.sub(netGlPayable)) &&
-    isZeroDec(netGlPayable.sub(netRepPayable));
+    isZeroRounded2Dec(netSnapPayable.sub(netJePayable)) &&
+    isExactZeroDec(netJePayable.sub(netGlPayable)) &&
+    isZeroRounded2Dec(netGlPayable.sub(netRepPayable));
 
   return {
     fromDate: filter.fromDate,
@@ -3116,6 +3964,21 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     manualTaxAdjustments: taxReport.manualTaxAdjustments,
     glOpeningNetPayable: round2Dec(glOpenPayable),
     glClosingNetPayable: round2Dec(glClosePayable),
+    outputTaxSnapshotTotalDecimal: formatExactDec(outSnapTot),
+    outputTaxJournalTotalDecimal: formatExactDec(outJeTot),
+    outputTaxGlBalanceDecimal: formatExactDec(outGlTot),
+    outputTaxReportTotalDecimal: taxReport.netOutputTaxDecimal,
+    inputTaxSnapshotTotalDecimal: formatExactDec(inSnapTot),
+    inputTaxJournalTotalDecimal: formatExactDec(inJeTot),
+    inputTaxGlBalanceDecimal: formatExactDec(inGlTot),
+    inputTaxReportTotalDecimal: taxReport.netRecoverableInputTaxDecimal,
+    netSnapshotPayableDecimal: formatExactDec(netSnapPayable),
+    netJournalPayableDecimal: formatExactDec(netJePayable),
+    netGlPayableDecimal: formatExactDec(netGlPayable),
+    netReportPayableDecimal: taxReport.netTaxPayableDecimal,
+    manualTaxAdjustmentsDecimal: taxReport.manualTaxAdjustmentsDecimal,
+    glOpeningNetPayableDecimal: formatExactDec(glOpenPayable),
+    glClosingNetPayableDecimal: formatExactDec(glClosePayable),
   };
 }
 

@@ -17,6 +17,11 @@ import {
   toUtcDateOnly,
   updateGlBalanceForEntry,
 } from './accountingService';
+import {
+  BackendBranchResolver,
+  formatExactDec,
+  round2Dec,
+} from './branchResolution';
 
 function computeDepth(acc: Account, byId: Map<number, Account>): number {
   let depth = 0;
@@ -68,13 +73,21 @@ export async function getAccountsTree(branchId?: number | null) {
   const postedLines = await prisma.journalLine.findMany({
     where: {
       journalEntry: { status: { in: ['posted', 'reversed'] } },
-      ...(branchId ? { branchId } : {}),
     },
-    select: { accountId: true, debit: true, credit: true },
+    include: {
+      journalEntry: {
+        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+      },
+    },
   });
 
+  const resolver = branchId ? await BackendBranchResolver.load(prisma) : null;
   const totals = new Map<number, { debit: Prisma.Decimal; credit: Prisma.Decimal }>();
   for (const l of postedLines) {
+    if (branchId && resolver) {
+      const lineRes = resolver.resolveJournalLine(l, l.journalEntry);
+      if (lineRes.effectiveBranchId !== branchId) continue;
+    }
     const cur = totals.get(l.accountId) ?? {
       debit: new Prisma.Decimal(0),
       credit: new Prisma.Decimal(0),
@@ -87,12 +100,12 @@ export async function getAccountsTree(branchId?: number | null) {
   const ordered = sortAccountsHierarchically(accounts);
   return ordered.map((acc) => {
     const t = totals.get(acc.id);
-    const d = roundMoney(t?.debit ?? 0);
-    const c = roundMoney(t?.credit ?? 0);
-    const bal =
+    const debitBd = t?.debit ?? new Prisma.Decimal(0);
+    const creditBd = t?.credit ?? new Prisma.Decimal(0);
+    const balBd =
       acc.normalBalance === NormalBalance.DEBIT
-        ? roundMoney(d - c)
-        : roundMoney(c - d);
+        ? debitBd.sub(creditBd)
+        : creditBd.sub(debitBd);
     const sysMap = (acc as Account & { systemAccountMap?: { key: SystemAccountKey } | null }).systemAccountMap;
     return {
       id: acc.id,
@@ -107,9 +120,12 @@ export async function getAccountsTree(branchId?: number | null) {
       isLeaf: acc.isLeaf,
       isActive: acc.isActive,
       level: computeDepth(acc, byId),
-      debitTotal: d,
-      creditTotal: c,
-      balance: bal,
+      debitTotal: round2Dec(debitBd),
+      creditTotal: round2Dec(creditBd),
+      balance: round2Dec(balBd),
+      debitTotalDecimal: formatExactDec(debitBd),
+      creditTotalDecimal: formatExactDec(creditBd),
+      balanceDecimal: formatExactDec(balBd),
     };
   });
 }
@@ -276,41 +292,45 @@ export async function getAccountLedger(
     where: {
       accountId,
       journalEntry: { status: { in: ['posted', 'reversed'] } },
-      ...(branchId ? { branchId } : {}),
     },
     include: { journalEntry: true },
     orderBy: [{ journalEntry: { date: 'asc' } }, { journalEntryId: 'asc' }, { id: 'asc' }],
   });
 
+  const resolver = branchId ? await BackendBranchResolver.load(prisma) : null;
   const fromStr = fromDate?.trim() || null;
   const toStr = toDate?.trim() || null;
 
-  let opening = 0;
-  let running = 0;
-  let totalDebit = 0;
-  let totalCredit = 0;
+  let opening = new Prisma.Decimal(0);
+  let running = new Prisma.Decimal(0);
+  let totalDebit = new Prisma.Decimal(0);
+  let totalCredit = new Prisma.Decimal(0);
   const lines: Array<Record<string, unknown>> = [];
 
   for (const l of rawLines) {
     const je = l.journalEntry;
+    if (branchId && resolver) {
+      const lineRes = resolver.resolveJournalLine(l, je);
+      if (lineRes.effectiveBranchId !== branchId) continue;
+    }
     const dStr = formatDateIso(je.date);
-    const debit = roundMoney(l.debit);
-    const credit = roundMoney(l.credit);
+    const debitBd = dec(l.debit);
+    const creditBd = dec(l.credit);
     const delta =
       accDto.normalBalance === 'DEBIT'
-        ? roundMoney(debit - credit)
-        : roundMoney(credit - debit);
+        ? debitBd.sub(creditBd)
+        : creditBd.sub(debitBd);
 
     if (fromStr && dStr < fromStr) {
-      opening = roundMoney(opening + delta);
+      opening = opening.add(delta);
       running = opening;
       continue;
     }
     if (toStr && dStr > toStr) continue;
 
-    running = roundMoney(running + delta);
-    totalDebit = roundMoney(totalDebit + debit);
-    totalCredit = roundMoney(totalCredit + credit);
+    running = running.add(delta);
+    totalDebit = totalDebit.add(debitBd);
+    totalCredit = totalCredit.add(creditBd);
 
     lines.push({
       lineId: l.id,
@@ -320,24 +340,31 @@ export async function getAccountLedger(
       description: je.description ?? '',
       sourceType: je.sourceType ?? 'MANUAL',
       status: je.status,
-      debit,
-      credit,
-      runningBalance: running,
+      debit: round2Dec(debitBd),
+      credit: round2Dec(creditBd),
+      runningBalance: round2Dec(running),
       currencyId: l.currencyId ?? 1,
       exchangeRate: Number(l.exchangeRate ?? 1),
-      foreignDebit: roundMoney(l.foreignDebit),
-      foreignCredit: roundMoney(l.foreignCredit),
+      foreignDebit: round2Dec(dec(l.foreignDebit)),
+      foreignCredit: round2Dec(dec(l.foreignCredit)),
       note: l.note,
+      debitDecimal: formatExactDec(debitBd),
+      creditDecimal: formatExactDec(creditBd),
+      runningBalanceDecimal: formatExactDec(running),
     });
   }
 
   return {
     account: accDto,
-    openingBalance: opening,
-    totalDebit,
-    totalCredit,
-    closingBalance: running,
+    openingBalance: round2Dec(opening),
+    totalDebit: round2Dec(totalDebit),
+    totalCredit: round2Dec(totalCredit),
+    closingBalance: round2Dec(running),
     lines,
+    openingBalanceDecimal: formatExactDec(opening),
+    totalDebitDecimal: formatExactDec(totalDebit),
+    totalCreditDecimal: formatExactDec(totalCredit),
+    closingBalanceDecimal: formatExactDec(running),
   };
 }
 
@@ -1620,32 +1647,42 @@ export async function getCashBankSummary(
   if (fromDt) dateFilter.gte = fromDt;
   if (toDt) dateFilter.lte = toDt;
 
+  const resolver = branchId ? await BackendBranchResolver.load(prisma) : null;
   const accounts = await Promise.all(
     cashBankAccounts.map(async (acc) => {
       const lines = await prisma.journalLine.findMany({
         where: {
           accountId: acc.id,
-          ...(branchId ? { branchId } : {}),
           journalEntry: {
             status: { in: ['posted', 'reversed'] },
             ...(fromDt || toDt ? { date: dateFilter } : {}),
           },
         },
-        select: { debit: true, credit: true },
+        include: {
+          journalEntry: {
+            select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+          },
+        },
       });
-      const inflowTotal = roundMoney(
-        lines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0))
-      );
-      const outflowTotal = roundMoney(
-        lines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0))
-      );
+      let inDec = new Prisma.Decimal(0);
+      let outDec = new Prisma.Decimal(0);
+      for (const l of lines) {
+        if (branchId && resolver) {
+          const lineRes = resolver.resolveJournalLine(l, l.journalEntry);
+          if (lineRes.effectiveBranchId !== branchId) continue;
+        }
+        inDec = inDec.add(dec(l.debit));
+        outDec = outDec.add(dec(l.credit));
+      }
+      const inflowTotal = round2Dec(inDec);
+      const outflowTotal = round2Dec(outDec);
       return {
         accountId: acc.id,
         accountCode: acc.code,
         accountName: acc.name,
         inflowTotal,
         outflowTotal,
-        netBalance: roundMoney(inflowTotal - outflowTotal),
+        netBalance: round2Dec(inDec.sub(outDec)),
       };
     })
   );

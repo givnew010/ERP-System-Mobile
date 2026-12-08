@@ -2,7 +2,13 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Prisma } from '@prisma/client';
 import { prisma, dec } from '../src/services/accountingService';
-import { getTaxReport, getTaxReconciliationReport } from '../src/services/reportingPhase4Service';
+import { getAccountLedger, getAccountsTree } from '../src/services/accountingPhase2Service';
+import {
+  getGeneralLedgerReport,
+  getTaxReconciliationReport,
+  getTaxReport,
+  getTrialBalanceReport,
+} from '../src/services/reportingPhase4Service';
 
 interface MockTaxState {
   accounts: any[];
@@ -86,6 +92,10 @@ function installPrismaTaxMock() {
       state.accounts
         .filter((a) => matchesWhereSimple(a, args?.where))
         .map((a) => ({ ...a })),
+    findUnique: async (args: any) => {
+      const found = state.accounts.find((a) => matchesWhereSimple(a, args?.where));
+      return found ? { ...found } : null;
+    },
   };
   p.systemAccountMap = {
     findUnique: async (args: any) =>
@@ -148,6 +158,10 @@ function installPrismaTaxMock() {
     findMany: async (args?: any) =>
       state.glBalances.filter((g) => matchesWhereSimple(g, args?.where)),
   };
+  p.receiptVoucher = { findMany: async () => [] };
+  p.paymentVoucher = { findMany: async () => [] };
+  p.inventoryAdjustment = { findMany: async () => [] };
+  p.warehouseTransfer = { findMany: async () => [] };
 }
 
 function seedBase() {
@@ -426,4 +440,158 @@ test('External Mode: branch isolation, cross-period reversal, and snapshot misma
   assert.equal(reconB2Corrupt.isFullyReconciled, false);
   assert.ok(reconB2Corrupt.discrepancies.some((d: any) => d.severity === 'ERROR' && d.sourceType === 'SALES_INVOICE'));
   assert.equal(reconB2Corrupt.accountChecks.find((c: any) => c.accountCode === '6101').invoiceVsJournalDiff, 8);
+});
+
+test('External Mode: empty period, inactive historical tax config, and zero-net TAX_ACCOUNT_UNLINKED', async () => {
+  // 1. Empty period returns "0.00" strings and clean reconciliation
+  const emptyTax = await getTaxReport({ fromDate: '2026-12-01', toDate: '2026-12-31' });
+  const emptyRecon = await getTaxReconciliationReport({ fromDate: '2026-12-01', toDate: '2026-12-31' });
+  assert.equal(emptyTax.netOutputTaxDecimal, '0.00');
+  assert.equal(emptyTax.netRecoverableInputTaxDecimal, '0.00');
+  assert.equal(emptyTax.netTaxPayableDecimal, '0.00');
+  assert.equal(emptyRecon.isFullyReconciled, true);
+  assert.equal(emptyRecon.discrepancies.length, 0);
+
+  // 2. Inactive historical account 6105 & inactive TaxConfig still reconcile
+  state.accounts.push(
+    { id: 14, code: '6105', name: 'ضريبة مخرجات تاريخية', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: false, parentId: 2 },
+    { id: 15, code: '6199', name: 'حساب ضريبي غير مربوط', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: 2 },
+  );
+  state.taxConfigs.push({
+    id: 3, code: 'VATHIST', name: 'ضريبة تاريخية', rate: dec('0.05'), taxType: 'VAT', isDefault: false, isActive: false, salesAccountId: 14, purchaseAccountId: null,
+  });
+  state.invoiceSales.push({
+    id: 30, no: 301, date: new Date('2026-04-05T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
+    exchangeRate: dec(1), totalAmount: dec(500), discountTotal: dec(0), taxableAmount: dec(500), taxAmount: dec('25.00'), netAmount: dec('525.00'), baseNetAmount: dec('525.00'),
+    taxConfigId: 3, taxCode: 'VATHIST', taxRate: dec('0.05'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+  });
+  state.journalEntries.push(
+    { id: 30, entryNo: 30, date: new Date('2026-04-05T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 30, branchId: 1, status: 'posted', reversalOfId: null },
+    // Zero-net debit==credit (10 vs 10) on unlinked tax account 6199
+    { id: 31, entryNo: 31, date: new Date('2026-04-12T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: 1, status: 'posted', reversalOfId: null, description: 'حركة صفرية غير مربوطة' },
+  );
+  state.journalLines.push(
+    { id: 30, journalEntryId: 30, accountId: 14, debit: dec(0), credit: dec('25.00'), branchId: 1 },
+    { id: 31, journalEntryId: 31, accountId: 15, debit: dec('10.00'), credit: dec(0), branchId: 1 },
+    { id: 32, journalEntryId: 31, accountId: 15, debit: dec(0), credit: dec('10.00'), branchId: 1 },
+  );
+
+  const aprilRecon = await getTaxReconciliationReport({ fromDate: '2026-04-01', toDate: '2026-04-30' });
+  const histCheck = aprilRecon.accountChecks.find((c: any) => c.accountCode === '6105');
+  assert.equal(histCheck.invoiceSnapshotTotalDecimal, '25.00');
+  assert.equal(histCheck.glLedgerBalanceDecimal, '25.00');
+  assert.equal(histCheck.reportTaxTotalDecimal, '25.00');
+  assert.equal(histCheck.isReconciled, true);
+  assert.ok(
+    aprilRecon.discrepancies.some((d: any) => d.sourceType === 'TAX_ACCOUNT_UNLINKED' && d.severity === 'WARNING' && d.sourceId === 15),
+    'Zero-net debit == credit on unlinked tax account MUST emit TAX_ACCOUNT_UNLINKED warning'
+  );
+});
+
+test('External Mode: sub-cent precision across Trial Balance, GL, Account Ledger, and Tax', async () => {
+  state.accounts.push({ id: 20, code: '4101', name: 'إيرادات المبيعات', type: 'REVENUE', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null });
+  state.journalEntries.push(
+    { id: 40, entryNo: 40, date: new Date('2026-05-10T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: 1, status: 'posted', reversalOfId: null, description: 'عشرة أسطر 0.004' },
+    { id: 41, entryNo: 41, date: new Date('2026-05-11T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: 1, status: 'posted', reversalOfId: null, description: 'تقريب 0.005' },
+  );
+  let nextLineId = 40;
+  for (let i = 0; i < 10; i++) {
+    state.journalLines.push(
+      { id: nextLineId++, journalEntryId: 40, accountId: 1, debit: dec('0.004'), credit: dec(0), branchId: 1, currencyId: 1, exchangeRate: dec('0.004'), foreignDebit: dec(1), foreignCredit: dec(0), note: null },
+      { id: nextLineId++, journalEntryId: 40, accountId: 20, debit: dec(0), credit: dec('0.004'), branchId: 1, currencyId: 1, exchangeRate: dec('0.004'), foreignDebit: dec(0), foreignCredit: dec(1), note: null },
+    );
+  }
+  state.journalLines.push(
+    { id: nextLineId++, journalEntryId: 41, accountId: 1, debit: dec('0.005'), credit: dec(0), branchId: 1, currencyId: 1, exchangeRate: dec(1), foreignDebit: dec('0.005'), foreignCredit: dec(0), note: null },
+    { id: nextLineId++, journalEntryId: 41, accountId: 10, debit: dec(0), credit: dec('0.005'), branchId: 1, currencyId: 1, exchangeRate: dec(1), foreignDebit: dec(0), foreignCredit: dec('0.005'), note: null },
+  );
+
+  const tb = await getTrialBalanceReport({ fromDate: '2026-05-01', toDate: '2026-05-31', branchId: 1 });
+  assert.equal(tb.isBalanced, true);
+  assert.equal(tb.differenceDecimal, '0.00');
+  const cashRow = tb.rows.find((r: any) => r.accountId === 1);
+  assert.equal(cashRow.periodDebitDecimal, '0.045');
+
+  const gl = await getGeneralLedgerReport({ accountId: 1, fromDate: '2026-05-01', toDate: '2026-05-31', branchId: 1 });
+  assert.equal(gl.totalDebitDecimal, '0.045');
+  assert.equal(gl.closingBalanceDecimal, '0.045');
+
+  const ledger = await getAccountLedger(1, '2026-05-01', '2026-05-31', 1);
+  assert.equal(ledger.totalDebitDecimal, '0.045');
+  assert.equal(ledger.closingBalanceDecimal, '0.045');
+
+  const recon = await getTaxReconciliationReport({ fromDate: '2026-05-01', toDate: '2026-05-31', branchId: 1 });
+  assert.equal(recon.outputTaxGlBalanceDecimal, '0.005');
+  assert.equal(recon.outputTaxGlBalance, 0.01); // HALF_UP
+});
+
+test('External Mode: header-vs-line BRANCH_CONFLICT, UNRESOLVABLE_BRANCH, recursive REVERSAL chain, and Leg 4 failure', async () => {
+  // Unresolvable JE (branchId = null, source MANUAL) -> NEVER defaults to branch 1!
+  state.journalEntries.push(
+    { id: 50, entryNo: 50, date: new Date('2026-09-05T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: null, status: 'posted', reversalOfId: null, description: 'بلا فرع' },
+  );
+  state.journalLines.push(
+    { id: 50, journalEntryId: 50, accountId: 10, debit: dec(0), credit: dec('20.00'), branchId: null },
+  );
+
+  const unfiltered = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30' });
+  assert.ok(unfiltered.discrepancies.some((d: any) => d.sourceType === 'UNRESOLVABLE_BRANCH' && d.severity === 'WARNING'));
+
+  const b1Only = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30', branchId: 1 });
+  assert.equal(b1Only.outputTaxGlBalanceDecimal, '0.00');
+  assert.equal(b1Only.discrepancies.some((d: any) => d.sourceType === 'UNRESOLVABLE_BRANCH'), false);
+
+  // Branch 2 sale + depth-2 REVERSAL chain + header-vs-line conflict on another entry (no single-branch leakage!)
+  state.invoiceSales.push({
+    id: 51, no: 501, date: new Date('2026-09-08T00:00:00Z'), status: 'posted', branchId: 2, warehouseId: 2,
+    exchangeRate: dec(1), totalAmount: dec(200), discountTotal: dec(0), taxableAmount: dec(200), taxAmount: dec(30), netAmount: dec(230), baseNetAmount: dec(230),
+    taxConfigId: 1, taxCode: 'VAT15', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+  });
+  state.journalEntries.push(
+    { id: 51, entryNo: 51, date: new Date('2026-09-08T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 51, branchId: 2, status: 'posted', reversalOfId: null },
+    { id: 52, entryNo: 52, date: new Date('2026-09-09T00:00:00Z'), sourceType: 'REVERSAL', sourceId: 51, branchId: null, status: 'posted', reversalOfId: 51 },
+    { id: 53, entryNo: 53, date: new Date('2026-09-10T00:00:00Z'), sourceType: 'REVERSAL', sourceId: 52, branchId: null, status: 'posted', reversalOfId: 52 },
+  );
+  state.journalLines.push(
+    { id: 51, journalEntryId: 51, accountId: 10, debit: dec(0), credit: dec('30.00'), branchId: 2 },
+    { id: 52, journalEntryId: 52, accountId: 10, debit: dec('30.00'), credit: dec(0), branchId: null },
+    { id: 53, journalEntryId: 53, accountId: 10, debit: dec(0), credit: dec('30.00'), branchId: null },
+  );
+
+  const b2Chain = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30', branchId: 2 });
+  assert.equal(b2Chain.outputTaxGlBalanceDecimal, '30.00');
+  assert.equal(b2Chain.isFullyReconciled, true);
+
+  // Header-vs-Line BRANCH_CONFLICT: JE header = 1, line = 2 -> ERROR even unfiltered AND zero leakage into branch 1 or 2!
+  state.journalEntries.push(
+    { id: 54, entryNo: 54, date: new Date('2026-09-12T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: 1, status: 'posted', reversalOfId: null, description: 'تعارض سطر' },
+  );
+  state.journalLines.push(
+    { id: 54, journalEntryId: 54, accountId: 10, debit: dec(0), credit: dec('99.00'), branchId: 2 },
+  );
+  const conflictUnfiltered = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30' });
+  assert.equal(conflictUnfiltered.isFullyReconciled, false);
+  assert.ok(conflictUnfiltered.discrepancies.some((d: any) => d.sourceType === 'BRANCH_CONFLICT' && d.severity === 'ERROR'));
+
+  const conflictB2 = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30', branchId: 2 });
+  assert.equal(conflictB2.outputTaxGlBalanceDecimal, '30.00'); // Conflicting 99.00 line does NOT leak into branch 2!
+  assert.equal(conflictB2.isFullyReconciled, false);
+  assert.ok(conflictB2.discrepancies.some((d: any) => d.sourceType === 'BRANCH_CONFLICT' && d.severity === 'ERROR'));
+
+  // AccountsTree branchId isolation
+  const b2Accounts = await getAccountsTree(2);
+  assert.equal(b2Accounts.find((a: any) => a.code === '6101')?.balanceDecimal, '30.00');
+
+  // Independent Leg 4 mismatch (orphan INVOICE_SALES JE for branch 1 -> glLedgerBalance != reportTaxTotal)
+  state.journalEntries.push(
+    { id: 55, entryNo: 55, date: new Date('2026-09-15T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 999999, branchId: 1, status: 'posted', reversalOfId: null },
+  );
+  state.journalLines.push(
+    { id: 55, journalEntryId: 55, accountId: 10, debit: dec(0), credit: dec('15.00'), branchId: 1 },
+  );
+  const leg4Fail = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30', branchId: 1 });
+  assert.equal(leg4Fail.isFullyReconciled, false);
+  assert.equal(leg4Fail.outputTaxGlBalanceDecimal, '15.00');
+  assert.equal(leg4Fail.outputTaxReportTotalDecimal, '0.00');
+  assert.equal(leg4Fail.accountChecks.find((c: any) => c.accountCode === '6101').glVsReportDiffDecimal, '15.00');
 });

@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.example.data.local.*
 import com.example.data.network.*
 import com.example.util.MoneyMath
+import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -54,20 +55,34 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
 
     // ==================== CHART OF ACCOUNTS ====================
 
-    suspend fun getAccounts(): List<AccountDto> {
+    suspend fun getAccounts(branchId: Int? = null): List<AccountDto> {
         val accounts = dao.getAccounts()
         val byId = accounts.associateBy { it.id }
-        val postedIds = postedJeIds()
-        val lines = dao.getAllJournalLines().filter { it.journalEntryId in postedIds }
+        val nonDraftEntries = dao.getJournalEntries().filter { it.status == "posted" || it.status == "reversed" }
+        val postedIds = if (branchId == null) {
+            nonDraftEntries.map { it.id }.toSet()
+        } else {
+            val resolver = BranchResolver.load(dao)
+            val resolved = resolver.resolveJournalEntries(nonDraftEntries)
+            nonDraftEntries.filter { resolved[it.id]?.effectiveBranchId == branchId }.map { it.id }.toSet()
+        }
+
+        val debitByAcc = HashMap<Int, BigDecimal>()
+        val creditByAcc = HashMap<Int, BigDecimal>()
+        for (line in dao.getAllJournalLines()) {
+            if (line.journalEntryId !in postedIds) continue
+            debitByAcc[line.accountId] = (debitByAcc[line.accountId] ?: BigDecimal.ZERO).add(MoneyMath.bdExact(line.debit))
+            creditByAcc[line.accountId] = (creditByAcc[line.accountId] ?: BigDecimal.ZERO).add(MoneyMath.bdExact(line.credit))
+        }
+
         val ordered = sortAccountsHierarchically(accounts)
         return ordered.map { acc ->
-            val accLines = lines.filter { it.accountId == acc.id }
-            val debit = MoneyMath.sum(accLines.map { it.debit })
-            val credit = MoneyMath.sum(accLines.map { it.credit })
-            val bal = if (acc.normalBalance == "DEBIT") {
-                MoneyMath.subtract(debit, credit)
+            val debitBd = debitByAcc[acc.id] ?: BigDecimal.ZERO
+            val creditBd = creditByAcc[acc.id] ?: BigDecimal.ZERO
+            val balBd = if (acc.normalBalance == "DEBIT") {
+                debitBd.subtract(creditBd)
             } else {
-                MoneyMath.subtract(credit, debit)
+                creditBd.subtract(debitBd)
             }
             AccountDto(
                 id = acc.id,
@@ -82,9 +97,12 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 isLeaf = acc.isLeaf,
                 isActive = acc.isActive,
                 level = computeAccountDepth(acc, byId),
-                debitTotal = debit,
-                creditTotal = credit,
-                balance = bal
+                debitTotal = MoneyMath.round2Double(debitBd),
+                creditTotal = MoneyMath.round2Double(creditBd),
+                balance = MoneyMath.round2Double(balBd),
+                debitTotalDecimal = MoneyMath.formatDecimal(debitBd),
+                creditTotalDecimal = MoneyMath.formatDecimal(creditBd),
+                balanceDecimal = MoneyMath.formatDecimal(balBd)
             )
         }
     }
@@ -218,49 +236,64 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         engine.audit("Account", "DELETE", "حذف الحساب ${acc.code} - ${acc.name}", actor)
     }
 
-    suspend fun getAccountLedger(accountId: Int, fromDate: String?, toDate: String?): AccountLedgerDto {
-        val accDto = getAccounts().firstOrNull { it.id == accountId }
+    suspend fun getAccountLedger(
+        accountId: Int,
+        fromDate: String?,
+        toDate: String?,
+        branchId: Int? = null
+    ): AccountLedgerDto {
+        val accDto = getAccounts(branchId).firstOrNull { it.id == accountId }
             ?: throw IllegalStateException("الحساب غير موجود")
-        val entriesById = dao.getJournalEntries()
+        val nonDraftEntries = dao.getJournalEntries()
             .filter { it.status == "posted" || it.status == "reversed" }
-            .associateBy { it.id }
+        val entriesById = if (branchId == null) {
+            nonDraftEntries.associateBy { it.id }
+        } else {
+            val resolver = BranchResolver.load(dao)
+            val resolved = resolver.resolveJournalEntries(nonDraftEntries)
+            nonDraftEntries.filter { resolved[it.id]?.effectiveBranchId == branchId }.associateBy { it.id }
+        }
         val rawLines = dao.getJournalLinesByAccount(accountId)
             .mapNotNull { line ->
                 val je = entriesById[line.journalEntryId] ?: return@mapNotNull null
                 line to je
             }
-            .sortedWith(compareBy({ it.second.date }, { it.second.id }, { it.first.id }))
+            .sortedWith(compareBy({ it.second.date }, { it.second.entryNo }, { it.second.id }, { it.first.id }))
 
         val from = fromDate?.trim()?.takeIf { it.isNotBlank() }
         val to = toDate?.trim()?.takeIf { it.isNotBlank() }
 
-        var opening = 0.0
+        var openingBd = BigDecimal.ZERO
         for ((line, je) in rawLines) {
             if (from != null && je.date < from) {
+                val lDebit = MoneyMath.bdExact(line.debit)
+                val lCredit = MoneyMath.bdExact(line.credit)
                 val delta = if (accDto.normalBalance == "DEBIT") {
-                    MoneyMath.subtract(line.debit, line.credit)
+                    lDebit.subtract(lCredit)
                 } else {
-                    MoneyMath.subtract(line.credit, line.debit)
+                    lCredit.subtract(lDebit)
                 }
-                opening = MoneyMath.add(opening, delta)
+                openingBd = openingBd.add(delta)
             }
         }
 
-        var running = opening
-        var totalDebit = 0.0
-        var totalCredit = 0.0
+        var runningBd = openingBd
+        var totalDebitBd = BigDecimal.ZERO
+        var totalCreditBd = BigDecimal.ZERO
         val ledgerLines = mutableListOf<AccountLedgerLineDto>()
         for ((line, je) in rawLines) {
             if (from != null && je.date < from) continue
             if (to != null && je.date > to) continue
-            totalDebit = MoneyMath.add(totalDebit, line.debit)
-            totalCredit = MoneyMath.add(totalCredit, line.credit)
+            val lDebit = MoneyMath.bdExact(line.debit)
+            val lCredit = MoneyMath.bdExact(line.credit)
+            totalDebitBd = totalDebitBd.add(lDebit)
+            totalCreditBd = totalCreditBd.add(lCredit)
             val delta = if (accDto.normalBalance == "DEBIT") {
-                MoneyMath.subtract(line.debit, line.credit)
+                lDebit.subtract(lCredit)
             } else {
-                MoneyMath.subtract(line.credit, line.debit)
+                lCredit.subtract(lDebit)
             }
-            running = MoneyMath.add(running, delta)
+            runningBd = runningBd.add(delta)
             ledgerLines.add(
                 AccountLedgerLineDto(
                     lineId = line.id,
@@ -270,25 +303,32 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     description = je.description,
                     sourceType = je.sourceType,
                     status = je.status,
-                    debit = line.debit,
-                    credit = line.credit,
-                    runningBalance = running,
+                    debit = MoneyMath.round2Double(lDebit),
+                    credit = MoneyMath.round2Double(lCredit),
+                    runningBalance = MoneyMath.round2Double(runningBd),
                     currencyId = line.currencyId,
                     exchangeRate = line.exchangeRate,
                     foreignDebit = line.foreignDebit,
                     foreignCredit = line.foreignCredit,
-                    note = line.note
+                    note = line.note,
+                    debitDecimal = MoneyMath.formatDecimal(lDebit),
+                    creditDecimal = MoneyMath.formatDecimal(lCredit),
+                    runningBalanceDecimal = MoneyMath.formatDecimal(runningBd)
                 )
             )
         }
 
         return AccountLedgerDto(
             account = accDto,
-            openingBalance = opening,
-            totalDebit = totalDebit,
-            totalCredit = totalCredit,
-            closingBalance = running,
-            lines = ledgerLines
+            openingBalance = MoneyMath.round2Double(openingBd),
+            totalDebit = MoneyMath.round2Double(totalDebitBd),
+            totalCredit = MoneyMath.round2Double(totalCreditBd),
+            closingBalance = MoneyMath.round2Double(runningBd),
+            lines = ledgerLines,
+            openingBalanceDecimal = MoneyMath.formatDecimal(openingBd),
+            totalDebitDecimal = MoneyMath.formatDecimal(totalDebitBd),
+            totalCreditDecimal = MoneyMath.formatDecimal(totalCreditBd),
+            closingBalanceDecimal = MoneyMath.formatDecimal(runningBd)
         )
     }
 

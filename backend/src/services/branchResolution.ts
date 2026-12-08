@@ -1,0 +1,392 @@
+import { Prisma } from '@prisma/client';
+import { dec, prisma } from './accountingService';
+
+/**
+ * Exact BigDecimal / Prisma.Decimal formatting and strict branch resolution
+ * shared across Backend Phase 2 & Phase 4 services (mirrors Android MoneyMath & BranchResolver).
+ */
+
+export function formatExactDec(
+  value: number | string | Prisma.Decimal | null | undefined
+): string {
+  const d = dec(value);
+  if (d.isZero()) return '0.00';
+  return d.decimalPlaces() < 2 ? d.toFixed(2) : d.toFixed();
+}
+
+export function round2Dec(value: Prisma.Decimal): number {
+  return value.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+}
+
+export function isExactZeroDec(value: Prisma.Decimal): boolean {
+  return value.isZero();
+}
+
+export function isZeroRounded2Dec(value: Prisma.Decimal): boolean {
+  return value.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).isZero();
+}
+
+export function toBaseDecExact(
+  foreignAmount: number | string | Prisma.Decimal | null | undefined,
+  fxRate: number | string | Prisma.Decimal | null | undefined
+): Prisma.Decimal {
+  const rate = dec(fxRate ?? 1);
+  const effectiveRate = rate.gt(0) ? rate : new Prisma.Decimal(1);
+  return dec(foreignAmount ?? 0).mul(effectiveRate);
+}
+
+export interface JeBranchResolution {
+  journalEntryId: number;
+  headerBranchId: number | null;
+  docBranchId: number | null;
+  effectiveBranchId: number | null;
+  hasHeaderVsDocConflict: boolean;
+  isUnresolvable: boolean;
+}
+
+export interface LineBranchResolution {
+  effectiveBranchId: number | null;
+  hasHeaderVsLineConflict: boolean;
+  hasLineVsDocConflict: boolean;
+  hasAnyConflict: boolean;
+  isUnresolvable: boolean;
+}
+
+export interface SimpleWarehouse {
+  id: number;
+  branchId: number | null;
+}
+
+export interface SimpleJournalEntryForBranch {
+  id: number;
+  sourceType: string | null;
+  sourceId: number | null;
+  branchId: number | null;
+  reversalOfId: number | null;
+}
+
+export interface SimpleJournalLineForBranch {
+  journalEntryId: number;
+  branchId?: number | null;
+}
+
+async function safeFindMany<T>(delegate: any, args?: any): Promise<T[]> {
+  if (!delegate || typeof delegate.findMany !== 'function') return [];
+  try {
+    const res = await delegate.findMany(args);
+    return Array.isArray(res) ? res : [];
+  } catch (err: any) {
+    if (!process.env.DATABASE_URL && typeof err?.message === 'string' && err.message.includes('DATABASE_URL')) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export class BackendBranchResolver {
+  readonly warehouses: Map<number, SimpleWarehouse>;
+  private readonly salesBranches: Map<number, number | null>;
+  private readonly purchaseBranches: Map<number, number | null>;
+  private readonly salesReturnBranches: Map<number, number | null>;
+  private readonly purchaseReturnBranches: Map<number, number | null>;
+  private readonly receiptBranches: Map<number, number | null>;
+  private readonly paymentBranches: Map<number, number | null>;
+  private readonly expenseBranches: Map<number, number | null>;
+  private readonly adjustmentBranches: Map<number, number | null>;
+  private readonly transferBranches: Map<number, number | null>;
+  private readonly entriesById = new Map<number, SimpleJournalEntryForBranch>();
+  private readonly jeCache = new Map<number, JeBranchResolution>();
+
+  constructor(params: {
+    warehouses: Map<number, SimpleWarehouse>;
+    salesBranches: Map<number, number | null>;
+    purchaseBranches: Map<number, number | null>;
+    salesReturnBranches: Map<number, number | null>;
+    purchaseReturnBranches: Map<number, number | null>;
+    receiptBranches: Map<number, number | null>;
+    paymentBranches: Map<number, number | null>;
+    expenseBranches: Map<number, number | null>;
+    adjustmentBranches: Map<number, number | null>;
+    transferBranches: Map<number, number | null>;
+    journalEntries: SimpleJournalEntryForBranch[];
+  }) {
+    this.warehouses = params.warehouses;
+    this.salesBranches = params.salesBranches;
+    this.purchaseBranches = params.purchaseBranches;
+    this.salesReturnBranches = params.salesReturnBranches;
+    this.purchaseReturnBranches = params.purchaseReturnBranches;
+    this.receiptBranches = params.receiptBranches;
+    this.paymentBranches = params.paymentBranches;
+    this.expenseBranches = params.expenseBranches;
+    this.adjustmentBranches = params.adjustmentBranches;
+    this.transferBranches = params.transferBranches;
+    for (const je of params.journalEntries) {
+      this.entriesById.set(je.id, je);
+    }
+  }
+
+  resolveDocumentBranch(
+    docBranchId: number | null | undefined,
+    docWarehouseId?: number | null
+  ): number | null {
+    if (docBranchId != null) return docBranchId;
+    if (docWarehouseId != null) {
+      return this.warehouses.get(docWarehouseId)?.branchId ?? null;
+    }
+    return null;
+  }
+
+  getSalesBranch(invoiceId: number | null | undefined): number | null {
+    return invoiceId != null ? this.salesBranches.get(invoiceId) ?? null : null;
+  }
+
+  getPurchaseBranch(invoiceId: number | null | undefined): number | null {
+    return invoiceId != null ? this.purchaseBranches.get(invoiceId) ?? null : null;
+  }
+
+  matchesBranchFilter(
+    filterBranchId: number | null | undefined,
+    filterWarehouseId: number | null | undefined,
+    docBranchId: number | null | undefined,
+    docWarehouseId?: number | null
+  ): boolean {
+    if (filterWarehouseId != null && docWarehouseId != null && docWarehouseId !== filterWarehouseId) {
+      return false;
+    }
+    if (filterBranchId == null) return true;
+    return this.resolveDocumentBranch(docBranchId, docWarehouseId) === filterBranchId;
+  }
+
+  private resolveDocBranchForJe(
+    je: SimpleJournalEntryForBranch,
+    depth: number,
+    visited: Set<number>
+  ): number | null {
+    const sid = je.sourceId ?? 0;
+    switch (je.sourceType) {
+      case 'SALES_INVOICE':
+      case 'INVOICE_SALES':
+        return this.salesBranches.get(sid) ?? null;
+      case 'PURCHASE_INVOICE':
+      case 'INVOICE_PURCHASE':
+        return this.purchaseBranches.get(sid) ?? null;
+      case 'SALES_RETURN':
+        return this.salesReturnBranches.get(sid) ?? null;
+      case 'PURCHASE_RETURN':
+        return this.purchaseReturnBranches.get(sid) ?? null;
+      case 'RECEIPT_VOUCHER':
+        return this.receiptBranches.get(sid) ?? null;
+      case 'PAYMENT_VOUCHER':
+        return this.paymentBranches.get(sid) ?? null;
+      case 'EXPENSE':
+        return this.expenseBranches.get(sid) ?? null;
+      case 'ADJUSTMENT':
+      case 'ADJUSTMENT_REVERSAL':
+        return this.adjustmentBranches.get(sid) ?? null;
+      case 'WAREHOUSE_TRANSFER':
+        return this.transferBranches.get(sid) ?? null;
+      case 'OPENING_BALANCE':
+      case 'YEAR_CLOSING':
+        return null;
+      case 'REVERSAL': {
+        if (depth >= 5 || je.reversalOfId == null) return null;
+        const orig = this.entriesById.get(je.reversalOfId);
+        if (!orig || visited.has(orig.id)) return null;
+        visited.add(orig.id);
+        return this.resolveEntryInternal(orig, depth + 1, visited).effectiveBranchId;
+      }
+      default:
+        return null;
+    }
+  }
+
+  private resolveEntryInternal(
+    je: SimpleJournalEntryForBranch,
+    depth: number,
+    visited: Set<number>
+  ): JeBranchResolution {
+    const cached = this.jeCache.get(je.id);
+    if (cached) return cached;
+
+    if (!this.entriesById.has(je.id)) {
+      this.entriesById.set(je.id, je);
+    }
+
+    const docBranch = this.resolveDocBranchForJe(je, depth, visited);
+    const headerBranch = je.branchId ?? null;
+    const conflict = headerBranch != null && docBranch != null && headerBranch !== docBranch;
+    const effective = headerBranch ?? docBranch;
+
+    const res: JeBranchResolution = {
+      journalEntryId: je.id,
+      headerBranchId: headerBranch,
+      docBranchId: docBranch,
+      effectiveBranchId: effective,
+      hasHeaderVsDocConflict: conflict,
+      isUnresolvable: effective == null,
+    };
+    if (depth === 0) {
+      this.jeCache.set(je.id, res);
+    }
+    return res;
+  }
+
+  resolveJournalEntry(je: SimpleJournalEntryForBranch): JeBranchResolution {
+    return this.resolveEntryInternal(je, 0, new Set([je.id]));
+  }
+
+  resolveJournalEntries(
+    entries: SimpleJournalEntryForBranch[]
+  ): Map<number, JeBranchResolution> {
+    for (const je of entries) {
+      if (!this.entriesById.has(je.id)) {
+        this.entriesById.set(je.id, je);
+      }
+    }
+    const result = new Map<number, JeBranchResolution>();
+    for (const je of entries) {
+      result.set(je.id, this.resolveJournalEntry(je));
+    }
+    return result;
+  }
+
+  resolveJournalLine(
+    line: SimpleJournalLineForBranch,
+    je: SimpleJournalEntryForBranch
+  ): LineBranchResolution {
+    const jeRes = this.resolveJournalEntry(je);
+    const headerBranch = jeRes.headerBranchId;
+    const lineBranch = line.branchId ?? null;
+    const docBranch = jeRes.docBranchId;
+
+    const hasHeaderVsLineConflict =
+      headerBranch != null && lineBranch != null && headerBranch !== lineBranch;
+    const hasLineVsDocConflict =
+      headerBranch == null && lineBranch != null && docBranch != null && lineBranch !== docBranch;
+    const hasAnyConflict =
+      hasHeaderVsLineConflict || hasLineVsDocConflict || jeRes.hasHeaderVsDocConflict;
+
+    const effectiveBranchId =
+      hasHeaderVsLineConflict || hasLineVsDocConflict
+        ? null
+        : lineBranch ?? headerBranch ?? docBranch;
+
+    return {
+      effectiveBranchId,
+      hasHeaderVsLineConflict,
+      hasLineVsDocConflict,
+      hasAnyConflict,
+      isUnresolvable: effectiveBranchId == null && !hasAnyConflict,
+    };
+  }
+
+  static async load(db: any = prisma): Promise<BackendBranchResolver> {
+    const [
+      warehousesRaw,
+      salesRaw,
+      purchasesRaw,
+      salesReturnsRaw,
+      purchaseReturnsRaw,
+      receiptsRaw,
+      paymentsRaw,
+      expensesRaw,
+      adjustmentsRaw,
+      transfersRaw,
+      journalEntriesRaw,
+    ] = await Promise.all([
+      safeFindMany<SimpleWarehouse>(db.warehouse, { select: { id: true, branchId: true } }),
+      safeFindMany<any>(db.invoiceSales, { select: { id: true, branchId: true, warehouseId: true } }),
+      safeFindMany<any>(db.invoicePurchase, { select: { id: true, branchId: true, warehouseId: true } }),
+      safeFindMany<any>(db.salesReturn, { select: { id: true, branchId: true, warehouseId: true, saleId: true } }),
+      safeFindMany<any>(db.purchaseReturn, { select: { id: true, branchId: true, warehouseId: true, purchaseId: true } }),
+      safeFindMany<any>(db.receiptVoucher, { select: { id: true, branchId: true } }),
+      safeFindMany<any>(db.paymentVoucher, { select: { id: true, branchId: true } }),
+      safeFindMany<any>(db.expense, { select: { id: true, branchId: true } }),
+      safeFindMany<any>(db.inventoryAdjustment, { select: { id: true, branchId: true, warehouseId: true } }),
+      safeFindMany<any>(db.warehouseTransfer, { select: { id: true, branchId: true, fromWarehouseId: true, toWarehouseId: true } }),
+      safeFindMany<SimpleJournalEntryForBranch>(db.journalEntry, {
+        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+      }),
+    ]);
+
+    const warehouses = new Map<number, SimpleWarehouse>();
+    for (const w of warehousesRaw) warehouses.set(w.id, { id: w.id, branchId: w.branchId ?? null });
+
+    const salesBranches = new Map<number, number | null>();
+    for (const inv of salesRaw) {
+      salesBranches.set(
+        inv.id,
+        inv.branchId ?? (inv.warehouseId != null ? warehouses.get(inv.warehouseId)?.branchId ?? null : null)
+      );
+    }
+
+    const purchaseBranches = new Map<number, number | null>();
+    for (const inv of purchasesRaw) {
+      purchaseBranches.set(
+        inv.id,
+        inv.branchId ?? (inv.warehouseId != null ? warehouses.get(inv.warehouseId)?.branchId ?? null : null)
+      );
+    }
+
+    const salesReturnBranches = new Map<number, number | null>();
+    for (const ret of salesReturnsRaw) {
+      salesReturnBranches.set(
+        ret.id,
+        ret.branchId ??
+          (ret.warehouseId != null ? warehouses.get(ret.warehouseId)?.branchId ?? null : null) ??
+          (ret.saleId != null ? salesBranches.get(ret.saleId) ?? null : null)
+      );
+    }
+
+    const purchaseReturnBranches = new Map<number, number | null>();
+    for (const ret of purchaseReturnsRaw) {
+      purchaseReturnBranches.set(
+        ret.id,
+        ret.branchId ??
+          (ret.warehouseId != null ? warehouses.get(ret.warehouseId)?.branchId ?? null : null) ??
+          (ret.purchaseId != null ? purchaseBranches.get(ret.purchaseId) ?? null : null)
+      );
+    }
+
+    const receiptBranches = new Map<number, number | null>();
+    for (const r of receiptsRaw) receiptBranches.set(r.id, r.branchId ?? null);
+
+    const paymentBranches = new Map<number, number | null>();
+    for (const p of paymentsRaw) paymentBranches.set(p.id, p.branchId ?? null);
+
+    const expenseBranches = new Map<number, number | null>();
+    for (const e of expensesRaw) expenseBranches.set(e.id, e.branchId ?? null);
+
+    const adjustmentBranches = new Map<number, number | null>();
+    for (const a of adjustmentsRaw) {
+      adjustmentBranches.set(
+        a.id,
+        a.branchId ?? (a.warehouseId != null ? warehouses.get(a.warehouseId)?.branchId ?? null : null)
+      );
+    }
+
+    const transferBranches = new Map<number, number | null>();
+    for (const t of transfersRaw) {
+      transferBranches.set(
+        t.id,
+        t.branchId ??
+          (t.fromWarehouseId != null ? warehouses.get(t.fromWarehouseId)?.branchId ?? null : null) ??
+          (t.toWarehouseId != null ? warehouses.get(t.toWarehouseId)?.branchId ?? null : null)
+      );
+    }
+
+    return new BackendBranchResolver({
+      warehouses,
+      salesBranches,
+      purchaseBranches,
+      salesReturnBranches,
+      purchaseReturnBranches,
+      receiptBranches,
+      paymentBranches,
+      expenseBranches,
+      adjustmentBranches,
+      transferBranches,
+      journalEntries: journalEntriesRaw,
+    });
+  }
+}

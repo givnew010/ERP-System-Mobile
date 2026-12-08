@@ -23,10 +23,12 @@ import com.example.ui.components.DetailInfoCard
 import com.example.ui.components.EmptySelectionHint
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusBadge
-import com.example.ui.components.fmtMoney
+import com.example.ui.components.bdOrZero
+import com.example.ui.components.fmtDecimal
 import com.example.ui.theme.*
 import com.example.util.ExportManager
 import com.example.util.ReportExportTable
+import java.math.BigDecimal
 import java.util.Locale
 
 @Composable
@@ -96,56 +98,78 @@ fun TaxReportsTab(
             if (taxReport == null) {
                 EmptySelectionHint("اضغط تحديث لعرض الإقرار الضريبي.")
             } else {
+                val netPayableBd = bdOrZero(taxReport.netTaxPayableDecimal, taxReport.netTaxPayable)
+                val manualAdjBd = bdOrZero(taxReport.manualTaxAdjustmentsDecimal, taxReport.manualTaxAdjustments)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SummaryStatPill("ضريبة المخرجات", fmtMoney(taxReport.netOutputTax), DebitCrimson, Modifier.weight(1f))
-                    SummaryStatPill("ضريبة المدخلات", fmtMoney(taxReport.netRecoverableInputTax), CreditGreen, Modifier.weight(1f))
+                    SummaryStatPill("ضريبة المخرجات", fmtDecimal(taxReport.netOutputTaxDecimal, taxReport.netOutputTax), DebitCrimson, Modifier.weight(1f))
+                    SummaryStatPill("ضريبة المدخلات", fmtDecimal(taxReport.netRecoverableInputTaxDecimal, taxReport.netRecoverableInputTax), CreditGreen, Modifier.weight(1f))
                     SummaryStatPill(
                         "صافي المستحق",
-                        fmtMoney(taxReport.netTaxPayable),
-                        if (taxReport.netTaxPayable >= 0.0) DraftAmber else CreditGreen,
+                        fmtDecimal(taxReport.netTaxPayableDecimal, taxReport.netTaxPayable),
+                        if (netPayableBd >= BigDecimal.ZERO) DraftAmber else CreditGreen,
                         Modifier.weight(1f)
                     )
                 }
 
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                     item {
-                        DetailInfoCard(
-                            listOf(
-                                "المبيعات الخاضعة (الإجمالي)" to "${fmtMoney(taxReport.salesTaxableAmount)} ر.س",
-                                "تخفيض مرتجعات المبيعات (الضريبة)" to "${fmtMoney(taxReport.salesReturnTaxReduction)} ر.س",
-                                "صافي ضريبة المخرجات" to "${fmtMoney(taxReport.netOutputTax)} ر.س",
-                                "ضريبة مدخلات المشتريات" to "${fmtMoney(taxReport.purchaseInputTaxGross)} ر.س",
-                                "ضريبة مدخلات المصروفات" to "${fmtMoney(taxReport.expenseInputTax)} ر.س",
-                                "تخفيض مرتجعات المشتريات" to "${fmtMoney(taxReport.purchaseReturnTaxReduction)} ر.س",
-                                "صافي ضريبة المدخلات المستردة" to "${fmtMoney(taxReport.netRecoverableInputTax)} ر.س",
-                                "المبيعات المعفاة / الصفرية" to "${fmtMoney(taxReport.exemptSalesTotal)} / ${fmtMoney(taxReport.zeroRatedSalesTotal)}",
-                                "المشتريات المعفاة / الصفرية" to "${fmtMoney(taxReport.exemptPurchasesTotal)} / ${fmtMoney(taxReport.zeroRatedPurchasesTotal)}",
-                                "صافي الضريبة المستحقة" to "${fmtMoney(taxReport.netTaxPayable)} ر.س"
-                            )
+                        val summaryRows = mutableListOf(
+                            "المبيعات الخاضعة (الإجمالي)" to "${fmtDecimal(taxReport.salesTaxableAmountDecimal, taxReport.salesTaxableAmount)} ر.س",
+                            "تخفيض مرتجعات المبيعات (الضريبة)" to "${fmtDecimal(taxReport.salesReturnTaxReductionDecimal, taxReport.salesReturnTaxReduction)} ر.س",
+                            "صافي ضريبة المخرجات" to "${fmtDecimal(taxReport.netOutputTaxDecimal, taxReport.netOutputTax)} ر.س",
+                            "ضريبة مدخلات المشتريات" to "${fmtDecimal(taxReport.purchaseInputTaxGrossDecimal, taxReport.purchaseInputTaxGross)} ر.س",
+                            "ضريبة مدخلات المصروفات" to "${fmtDecimal(taxReport.expenseInputTaxDecimal, taxReport.expenseInputTax)} ر.س",
+                            "تخفيض مرتجعات المشتريات" to "${fmtDecimal(taxReport.purchaseReturnTaxReductionDecimal, taxReport.purchaseReturnTaxReduction)} ر.س",
+                            "صافي ضريبة المدخلات المستردة" to "${fmtDecimal(taxReport.netRecoverableInputTaxDecimal, taxReport.netRecoverableInputTax)} ر.س",
+                            "المبيعات المعفاة / الصفرية" to "${fmtDecimal(taxReport.exemptSalesTotalDecimal, taxReport.exemptSalesTotal)} / ${fmtDecimal(taxReport.zeroRatedSalesTotalDecimal, taxReport.zeroRatedSalesTotal)}",
+                            "المشتريات المعفاة / الصفرية" to "${fmtDecimal(taxReport.exemptPurchasesTotalDecimal, taxReport.exemptPurchasesTotal)} / ${fmtDecimal(taxReport.zeroRatedPurchasesTotalDecimal, taxReport.zeroRatedPurchasesTotal)}"
                         )
+                        if (manualAdjBd.compareTo(BigDecimal.ZERO) != 0) {
+                            summaryRows += "تسويات ضريبية يدوية" to "${fmtDecimal(taxReport.manualTaxAdjustmentsDecimal, taxReport.manualTaxAdjustments)} ر.س"
+                        }
+                        summaryRows += "صافي الضريبة المستحقة" to "${fmtDecimal(taxReport.netTaxPayableDecimal, taxReport.netTaxPayable)} ر.س"
+                        DetailInfoCard(summaryRows)
                     }
                     if (taxReport.byRate.isNotEmpty()) {
                         item { SectionHeader("التوزيع حسب الفئة الضريبية") }
                         items(taxReport.byRate) { r ->
                             val pct = String.format(Locale.US, "%.2f", r.taxRate * 100.0).trimEnd('0').trimEnd('.')
+                            val netRateBd = bdOrZero(r.netTaxAmountDecimal, r.netTaxAmount)
                             ReportRowCard(
                                 title = "${r.taxCode} - ${r.taxName} ($pct%)",
-                                subtitle = "مخرجات: ${fmtMoney(r.outputTaxAmount)} • مدخلات: ${fmtMoney(r.inputTaxAmount)} • مستندات: ${r.documentCount}",
-                                amount = "${fmtMoney(r.netTaxAmount)} ر.س",
+                                subtitle = "مخرجات: ${fmtDecimal(r.outputTaxAmountDecimal, r.outputTaxAmount)} • مدخلات: ${fmtDecimal(r.inputTaxAmountDecimal, r.inputTaxAmount)} • مستندات: ${r.documentCount}",
+                                amount = "${fmtDecimal(r.netTaxAmountDecimal, r.netTaxAmount)} ر.س",
                                 badge = taxTypeAr(r.taxType),
-                                positive = r.netTaxAmount >= 0
+                                positive = netRateBd >= BigDecimal.ZERO
                             )
                         }
                     }
                     if (taxReport.byPeriod.isNotEmpty()) {
                         item { SectionHeader("التوزيع حسب الشهر/الفترة") }
                         items(taxReport.byPeriod) { p ->
+                            val periodNetBd = bdOrZero(p.netTaxPayableDecimal, p.netTaxPayable)
                             ReportRowCard(
                                 title = p.periodLabel,
-                                subtitle = "مخرجات: ${fmtMoney(p.outputTax)} • مدخلات: ${fmtMoney(p.inputTax)}",
-                                amount = "${fmtMoney(p.netTaxPayable)} ر.س",
-                                badge = if (p.netTaxPayable >= 0) "مستحق للدفع" else "رصيد دائن",
-                                positive = p.netTaxPayable < 0
+                                subtitle = "مخرجات: ${fmtDecimal(p.outputTaxDecimal, p.outputTax)} • مدخلات: ${fmtDecimal(p.inputTaxDecimal, p.inputTax)}",
+                                amount = "${fmtDecimal(p.netTaxPayableDecimal, p.netTaxPayable)} ر.س",
+                                badge = if (periodNetBd >= BigDecimal.ZERO) "مستحق للدفع" else "رصيد دائن",
+                                positive = periodNetBd < BigDecimal.ZERO
+                            )
+                        }
+                    }
+                    if (taxReport.byAccount.isNotEmpty()) {
+                        item { SectionHeader("التوزيع حسب الحساب الضريبي (${taxReport.byAccount.size})") }
+                        items(taxReport.byAccount, key = { it.accountId }) { acc ->
+                            val sideLabel = if (acc.isOutputSide) "مخرجات" else "مدخلات"
+                            val manualText = if (bdOrZero(acc.manualAdjustmentsDecimal, acc.manualAdjustments).compareTo(BigDecimal.ZERO) != 0) {
+                                " • تسويات: ${fmtDecimal(acc.manualAdjustmentsDecimal, acc.manualAdjustments)}"
+                            } else ""
+                            ReportRowCard(
+                                title = "${acc.accountCode} - ${acc.accountName}",
+                                subtitle = "إجمالي: ${fmtDecimal(acc.grossTaxAmountDecimal, acc.grossTaxAmount)} • مرتجعات: ${fmtDecimal(acc.returnTaxReductionDecimal, acc.returnTaxReduction)}$manualText",
+                                amount = "${fmtDecimal(acc.netAccountTaxDecimal, acc.netAccountTax)} ر.س",
+                                badge = sideLabel,
+                                positive = !acc.isOutputSide
                             )
                         }
                     }
@@ -157,8 +181,8 @@ fun TaxReportsTab(
                             val pct = String.format(Locale.US, "%.2f", d.taxRate * 100.0).trimEnd('0').trimEnd('.')
                             ReportRowCard(
                                 title = "${docTypeAr(d.sourceType)} #${d.documentNo} - ${d.partnerOrPayee}",
-                                subtitle = "${d.date} • ${d.taxCode} ($pct%) • خاضع: ${fmtMoney(d.taxableAmount)}",
-                                amount = "${fmtMoney(d.taxAmount)} ر.س",
+                                subtitle = "${d.date} • ${d.taxCode} ($pct%) • خاضع: ${fmtDecimal(d.taxableAmountDecimal, d.taxableAmount)}",
+                                amount = "${fmtDecimal(d.taxAmountDecimal, d.taxAmount)} ر.س",
                                 badge = if (d.taxDirection == "OUTPUT") "مخرجات" else if (d.taxDirection == "INPUT") "مدخلات" else "معفى/صفري",
                                 positive = d.taxDirection == "INPUT"
                             )
@@ -175,6 +199,10 @@ fun TaxReportsTab(
             if (reconReport == null) {
                 EmptySelectionHint("اضغط تحديث لإجراء مطابقة الضريبة الرباعية.")
             } else {
+                val glOpeningNetBd = bdOrZero(reconReport.glOpeningNetPayableDecimal, reconReport.glOpeningNetPayable)
+                val glClosingNetBd = bdOrZero(reconReport.glClosingNetPayableDecimal, reconReport.glClosingNetPayable)
+                val netGlBd = bdOrZero(reconReport.netGlPayableDecimal, reconReport.netGlPayable)
+                val manualReconBd = bdOrZero(reconReport.manualTaxAdjustmentsDecimal, reconReport.manualTaxAdjustments)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = if (reconReport.isFullyReconciled) CreditGreenBg.copy(alpha = 0.6f) else DebitCrimsonBg.copy(alpha = 0.65f),
@@ -195,13 +223,13 @@ fun TaxReportsTab(
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                "صافي المستحق: لقطات ${fmtMoney(reconReport.netSnapshotPayable)} • قيود ${fmtMoney(reconReport.netJournalPayable)} • أستاذ ${fmtMoney(reconReport.netGlPayable)} • تقرير ${fmtMoney(reconReport.netReportPayable)}",
+                                "صافي المستحق: لقطات ${fmtDecimal(reconReport.netSnapshotPayableDecimal, reconReport.netSnapshotPayable)} • قيود ${fmtDecimal(reconReport.netJournalPayableDecimal, reconReport.netJournalPayable)} • أستاذ ${fmtDecimal(reconReport.netGlPayableDecimal, reconReport.netGlPayable)} • تقرير ${fmtDecimal(reconReport.netReportPayableDecimal, reconReport.netReportPayable)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFontFamily
                             )
-                            if (reconReport.glOpeningNetPayable != 0.0 || reconReport.glClosingNetPayable != reconReport.netGlPayable || reconReport.manualTaxAdjustments != 0.0) {
+                            if (glOpeningNetBd.compareTo(BigDecimal.ZERO) != 0 || glClosingNetBd.compareTo(netGlBd) != 0 || manualReconBd.compareTo(BigDecimal.ZERO) != 0) {
                                 Text(
-                                    "الأستاذ (افتتاحي ${fmtMoney(reconReport.glOpeningNetPayable)} • ختامي ${fmtMoney(reconReport.glClosingNetPayable)}) • تسويات يدوية ${fmtMoney(reconReport.manualTaxAdjustments)}",
+                                    "الأستاذ (افتتاحي ${fmtDecimal(reconReport.glOpeningNetPayableDecimal, reconReport.glOpeningNetPayable)} • ختامي ${fmtDecimal(reconReport.glClosingNetPayableDecimal, reconReport.glClosingNetPayable)}) • تسويات يدوية ${fmtDecimal(reconReport.manualTaxAdjustmentsDecimal, reconReport.manualTaxAdjustments)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
@@ -211,8 +239,9 @@ fun TaxReportsTab(
                 }
 
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                    item { SectionHeader("فحص الحسابات الضريبية الأربعة (${reconReport.accountChecks.size})") }
+                    item { SectionHeader("فحص الحسابات الضريبية (${reconReport.accountChecks.size})") }
                     items(reconReport.accountChecks, key = { it.accountId }) { chk ->
+                        val chkManualBd = bdOrZero(chk.manualAdjustmentsTotalDecimal, chk.manualAdjustmentsTotal)
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface,
@@ -225,18 +254,22 @@ fun TaxReportsTab(
                                     StatusBadge(if (chk.isReconciled) "متطابق" else "يوجد فرق", chk.isReconciled)
                                 }
                                 Text(
-                                    "لقطات الفواتير: ${fmtMoney(chk.invoiceSnapshotTotal)} • قيود اليومية: ${fmtMoney(chk.journalTaxLinesTotal)}",
+                                    "لقطات الفواتير: ${fmtDecimal(chk.invoiceSnapshotTotalDecimal, chk.invoiceSnapshotTotal)} • قيود اليومية: ${fmtDecimal(chk.journalTaxLinesTotalDecimal, chk.journalTaxLinesTotal)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
                                 Text(
-                                    "الأستاذ العام (حركة الفترة): ${fmtMoney(chk.glLedgerBalance)} • التقرير الضريبي: ${fmtMoney(chk.reportTaxTotal)}",
+                                    "الأستاذ العام (حركة الفترة): ${fmtDecimal(chk.glLedgerBalanceDecimal, chk.glLedgerBalance)} • التقرير الضريبي: ${fmtDecimal(chk.reportTaxTotalDecimal, chk.reportTaxTotal)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
+                                val glTableSuffix = if (chk.glBalanceTableAmount != null || chk.glBalanceTableAmountDecimal != null) {
+                                    " • جدول الأرصدة ${fmtDecimal(chk.glBalanceTableAmountDecimal, chk.glBalanceTableAmount ?: 0.0)}"
+                                } else ""
                                 Text(
-                                    "الأستاذ (افتتاحي ${fmtMoney(chk.glOpeningBalance)} • ختامي ${fmtMoney(chk.glClosingBalance)})" +
-                                        if (chk.manualAdjustmentsTotal != 0.0) " • يدوي ${fmtMoney(chk.manualAdjustmentsTotal)}" else "",
+                                    "الأستاذ (افتتاحي ${fmtDecimal(chk.glOpeningBalanceDecimal, chk.glOpeningBalance)} • ختامي ${fmtDecimal(chk.glClosingBalanceDecimal, chk.glClosingBalance)})" +
+                                        (if (chkManualBd.compareTo(BigDecimal.ZERO) != 0) " • يدوي ${fmtDecimal(chk.manualAdjustmentsTotalDecimal, chk.manualAdjustmentsTotal)}" else "") +
+                                        glTableSuffix,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
@@ -256,12 +289,12 @@ fun TaxReportsTab(
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(
-                                            "${d.sourceType} ${d.documentNo?.let { "#$it" } ?: ""}",
+                                            "${docTypeAr(d.sourceType)} ${d.documentNo?.let { "#$it" } ?: ""}",
                                             fontWeight = FontWeight.Bold,
                                             color = if (isError) DebitCrimson else DraftAmber
                                         )
                                         Text(
-                                            "فرق: ${fmtMoney(d.difference)}",
+                                            "فرق: ${fmtDecimal(d.differenceDecimal, d.difference)}",
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             color = if (isError) DebitCrimson else DraftAmber
@@ -269,7 +302,7 @@ fun TaxReportsTab(
                                     }
                                     Text(d.description, style = MaterialTheme.typography.bodySmall)
                                     Text(
-                                        "المتوقع: ${fmtMoney(d.expectedAmount)} • المسجل: ${fmtMoney(d.recordedAmount)}",
+                                        "المتوقع: ${fmtDecimal(d.expectedAmountDecimal, d.expectedAmount)} • المسجل: ${fmtDecimal(d.recordedAmountDecimal, d.recordedAmount)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily
                                     )
@@ -289,5 +322,13 @@ private fun docTypeAr(src: String): String = when (src) {
     "PURCHASE_INVOICE" -> "فاتورة مشتريات"
     "PURCHASE_RETURN" -> "مردود مشتريات"
     "EXPENSE" -> "مصروف"
+    "MANUAL" -> "قيد يدوي"
+    "BRANCH_CONFLICT" -> "تضارب فرع"
+    "UNRESOLVABLE_BRANCH" -> "فرع غير محدد"
+    "TAX_ACCOUNT_UNLINKED" -> "حساب ضريبي غير مربوط"
+    "GL_BALANCE_DRIFT" -> "انحراف رصيد الأستاذ المحفوظ"
+    "REVERSAL_CROSS_PERIOD" -> "قيد عكسي عبر فترتين"
+    "TAX_ACCOUNT_DUAL" -> "حساب ضريبي مزدوج الاتجاه"
+    "TAX_CONFIG" -> "إعداد ضريبة"
     else -> src
 }

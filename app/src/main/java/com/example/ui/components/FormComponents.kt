@@ -34,13 +34,35 @@ import com.example.ui.theme.CairoFontFamily
 import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.util.MoneyMath
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-fun fmtMoney(value: Double): String = String.format(Locale.US, "%,.2f", value)
+fun bdOrZero(decimalStr: String?, fallback: Double = 0.0): BigDecimal =
+    MoneyMath.bdOrNull(decimalStr) ?: MoneyMath.bd(fallback)
+
+fun fmtDecimal(decimalStr: String?, fallback: Double = 0.0): String {
+    val bd = bdOrZero(decimalStr, fallback)
+    if (bd.compareTo(BigDecimal.ZERO) == 0) return "0.00"
+    val stripped = bd.stripTrailingZeros()
+    val scale = stripped.scale().coerceIn(2, 8)
+    val scaled = stripped.setScale(scale, RoundingMode.HALF_UP)
+    val df = DecimalFormat("#,##0." + "0".repeat(scale), DecimalFormatSymbols(Locale.US))
+    return df.format(if (scaled.compareTo(BigDecimal.ZERO) == 0) BigDecimal.ZERO else scaled)
+}
+
+fun fmtMoney(value: Double): String {
+    val bd = MoneyMath.round2(MoneyMath.bd(value))
+    val normalized = if (bd.compareTo(BigDecimal.ZERO) == 0) BigDecimal.ZERO else bd
+    return DecimalFormat("#,##0.00", DecimalFormatSymbols(Locale.US)).format(normalized)
+}
 
 fun currentDateTimeString(includeTime: Boolean = true): String =
     SimpleDateFormat(if (includeTime) "yyyy-MM-dd HH:mm" else "yyyy-MM-dd", Locale.US).format(Date())

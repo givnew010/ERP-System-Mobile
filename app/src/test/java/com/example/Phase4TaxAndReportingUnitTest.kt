@@ -190,6 +190,6 @@ class Phase4TaxAndReportingUnitTest {
         assertTrue(xml.contains("<Workbook"))
         assertTrue(xml.contains("progid=\"Excel.Sheet\""))
         assertTrue(xml.contains("<Worksheet"))
-        assertTrue(xml.contains(">1500.0<"))
+        assertTrue(xml.contains(">1500.00<"))
     }
 }

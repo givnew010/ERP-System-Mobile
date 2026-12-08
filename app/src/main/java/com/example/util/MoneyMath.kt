@@ -18,6 +18,43 @@ object MoneyMath {
     fun bd(value: Double): BigDecimal =
         if (value.isNaN() || value.isInfinite()) ZERO else BigDecimal.valueOf(value)
 
+    fun bdExact(value: Double): BigDecimal = bd(value)
+
+    fun bdOrNull(value: String?): BigDecimal? {
+        val raw = value?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        return try {
+            BigDecimal(raw)
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+
+    fun round2(value: BigDecimal): BigDecimal =
+        value.setScale(2, RoundingMode.HALF_UP)
+
+    fun round2Double(value: BigDecimal): Double =
+        round2(value).toDouble()
+
+    fun isExactZero(value: BigDecimal): Boolean =
+        value.compareTo(ZERO) == 0
+
+    fun isZero2(value: BigDecimal): Boolean =
+        round2(value).compareTo(ZERO) == 0
+
+    fun formatDecimal(value: BigDecimal): String {
+        if (value.compareTo(ZERO) == 0) return "0.00"
+        val stripped = value.stripTrailingZeros()
+        val normalized = if (stripped.scale() < 2) {
+            stripped.setScale(2, RoundingMode.UNNECESSARY)
+        } else {
+            stripped
+        }
+        return normalized.toPlainString()
+    }
+
+    fun formatDecimal(value: Double): String = formatDecimal(bd(value))
+
     fun round(value: Double, decimals: Int = 2): Double {
         val scale = decimals.coerceIn(0, 6)
         return bd(value).setScale(scale, RoundingMode.HALF_UP).toDouble()
