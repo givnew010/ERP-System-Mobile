@@ -1645,6 +1645,19 @@ data class TaxDocumentLineDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class TaxAccountBreakdownDto(
+    val accountId: Int,
+    val accountCode: String = "",
+    val accountName: String = "",
+    val isOutputSide: Boolean = true,
+    val grossTaxAmount: Double = 0.0,
+    val returnTaxReduction: Double = 0.0,
+    val netSubledgerTax: Double = 0.0,
+    val manualAdjustments: Double = 0.0,
+    val netAccountTax: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
 data class TaxReportDto(
     val fromDate: String? = null,
     val toDate: String? = null,
@@ -1671,6 +1684,7 @@ data class TaxReportDto(
     val manualTaxAdjustments: Double = 0.0,
     val byRate: List<TaxRateBreakdownDto> = emptyList(),
     val byPeriod: List<TaxPeriodBreakdownDto> = emptyList(),
+    val byAccount: List<TaxAccountBreakdownDto> = emptyList(),
     val totalRows: Int = 0,
     val page: Int = 1,
     val pageSize: Int = 50,
@@ -1690,7 +1704,12 @@ data class TaxReconciliationAccountCheckDto(
     val invoiceVsJournalDiff: Double = 0.0,
     val journalVsGlDiff: Double = 0.0,
     val glVsReportDiff: Double = 0.0,
-    val isReconciled: Boolean = true
+    val isReconciled: Boolean = true,
+    val isOutputSide: Boolean = true,
+    val glOpeningBalance: Double = 0.0,
+    val glClosingBalance: Double = 0.0,
+    val manualAdjustmentsTotal: Double = 0.0,
+    val glBalanceTableAmount: Double? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1725,5 +1744,8 @@ data class TaxReconciliationReportDto(
     val netReportPayable: Double = 0.0,
     val isFullyReconciled: Boolean = true,
     val accountChecks: List<TaxReconciliationAccountCheckDto> = emptyList(),
-    val discrepancies: List<TaxReconciliationDiscrepancyDto> = emptyList()
+    val discrepancies: List<TaxReconciliationDiscrepancyDto> = emptyList(),
+    val manualTaxAdjustments: Double = 0.0,
+    val glOpeningNetPayable: Double = 0.0,
+    val glClosingNetPayable: Double = 0.0
 )

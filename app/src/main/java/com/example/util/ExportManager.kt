@@ -878,27 +878,37 @@ object ExportManager {
         title = "تقرير مطابقة الضريبة الرباعية",
         filterSummary = periodLine(r.fromDate, r.toDate),
         columns = listOf(
-            ExportColumn("الرمز", 0.8f),
-            ExportColumn("الحساب الضريبي", 1.8f),
-            ExportColumn("لقطات الفواتير", 1.0f, true),
-            ExportColumn("قيود اليومية", 1.0f, true),
-            ExportColumn("الأستاذ العام", 1.0f, true),
-            ExportColumn("التقرير الضريبي", 1.0f, true),
-            ExportColumn("الحالة", 0.9f)
+            ExportColumn("الرمز", 0.7f),
+            ExportColumn("الحساب الضريبي", 1.5f),
+            ExportColumn("لقطات الفواتير", 0.9f, true),
+            ExportColumn("قيود اليومية", 0.9f, true),
+            ExportColumn("حركة الأستاذ", 0.9f, true),
+            ExportColumn("التقرير الضريبي", 0.9f, true),
+            ExportColumn("افتتاحي الأستاذ", 0.9f, true),
+            ExportColumn("ختامي الأستاذ", 0.9f, true),
+            ExportColumn("الحالة", 0.8f)
         ),
         rows = r.accountChecks.map {
             listOf(
                 it.accountCode, it.accountName,
                 fmt(it.invoiceSnapshotTotal), fmt(it.journalTaxLinesTotal),
                 fmt(it.glLedgerBalance), fmt(it.reportTaxTotal),
+                fmt(it.glOpeningBalance), fmt(it.glClosingBalance),
                 if (it.isReconciled) "متطابق" else "يوجد فرق"
             )
         },
-        totalsRow = listOf("", "صافي الضريبة المستحقة", fmt(r.netSnapshotPayable), fmt(r.netJournalPayable), fmt(r.netGlPayable), fmt(r.netReportPayable), if (r.isFullyReconciled) "متطابق" else "فرق"),
+        totalsRow = listOf(
+            "", "صافي الضريبة المستحقة",
+            fmt(r.netSnapshotPayable), fmt(r.netJournalPayable),
+            fmt(r.netGlPayable), fmt(r.netReportPayable),
+            fmt(r.glOpeningNetPayable), fmt(r.glClosingNetPayable),
+            if (r.isFullyReconciled) "متطابق" else "فرق"
+        ),
         summaryPairs = listOf(
             "الحالة الكلية للمطابقة" to if (r.isFullyReconciled) "متطابقة تماماً" else "توجد فروقات",
             "صافي ضريبة المخرجات (الأستاذ)" to fmt(r.outputTaxGlBalance),
             "صافي ضريبة المدخلات (الأستاذ)" to fmt(r.inputTaxGlBalance),
+            "تسويات يدوية على حسابات الضريبة" to fmt(r.manualTaxAdjustments),
             "عدد الفروقات المكتشفة" to r.discrepancies.size.toString()
         )
     )

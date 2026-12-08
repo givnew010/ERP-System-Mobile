@@ -458,8 +458,18 @@ phase4Routes.get('/reports/export', async (req, res) => {
     } else if (reportType === 'tax-reconciliation') {
       const r = await getTaxReconciliationReport(fullFilter);
       title = 'مطابقة الضريبة الرباعية';
-      headers = ['الرمز', 'الحساب', 'الفواتير', 'القيود', 'الأستاذ', 'التقرير', 'متطابق'];
-      rows = r.accountChecks.map((x) => [x.accountCode, x.accountName, String(x.invoiceSnapshotTotal), String(x.journalTaxLinesTotal), String(x.glLedgerBalance), String(x.reportTaxTotal), x.isReconciled ? 'نعم' : 'لا']);
+      headers = ['الرمز', 'الحساب', 'الفواتير', 'القيود', 'حركة الأستاذ', 'التقرير', 'افتتاحي الأستاذ', 'ختامي الأستاذ', 'متطابق'];
+      rows = r.accountChecks.map((x: any) => [
+        x.accountCode,
+        x.accountName,
+        String(x.invoiceSnapshotTotal),
+        String(x.journalTaxLinesTotal),
+        String(x.glLedgerBalance),
+        String(x.reportTaxTotal),
+        String(x.glOpeningBalance ?? 0),
+        String(x.glClosingBalance ?? 0),
+        x.isReconciled ? 'نعم' : 'لا',
+      ]);
     } else if (reportType === 'inventory') {
       const r = await getInventoryReport(fullFilter);
       title = 'تقرير المخزون';

@@ -199,6 +199,13 @@ fun TaxReportsTab(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFontFamily
                             )
+                            if (reconReport.glOpeningNetPayable != 0.0 || reconReport.glClosingNetPayable != reconReport.netGlPayable || reconReport.manualTaxAdjustments != 0.0) {
+                                Text(
+                                    "الأستاذ (افتتاحي ${fmtMoney(reconReport.glOpeningNetPayable)} • ختامي ${fmtMoney(reconReport.glClosingNetPayable)}) • تسويات يدوية ${fmtMoney(reconReport.manualTaxAdjustments)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily
+                                )
+                            }
                         }
                     }
                 }
@@ -223,8 +230,14 @@ fun TaxReportsTab(
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
                                 Text(
-                                    "الأستاذ العام: ${fmtMoney(chk.glLedgerBalance)} • التقرير الضريبي: ${fmtMoney(chk.reportTaxTotal)}",
+                                    "الأستاذ العام (حركة الفترة): ${fmtMoney(chk.glLedgerBalance)} • التقرير الضريبي: ${fmtMoney(chk.reportTaxTotal)}",
                                     style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = JetBrainsMonoFontFamily
+                                )
+                                Text(
+                                    "الأستاذ (افتتاحي ${fmtMoney(chk.glOpeningBalance)} • ختامي ${fmtMoney(chk.glClosingBalance)})" +
+                                        if (chk.manualAdjustmentsTotal != 0.0) " • يدوي ${fmtMoney(chk.manualAdjustmentsTotal)}" else "",
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
                             }
@@ -233,16 +246,26 @@ fun TaxReportsTab(
                     if (reconReport.discrepancies.isNotEmpty()) {
                         item { SectionHeader("الفروقات المكتشفة (${reconReport.discrepancies.size})") }
                         items(reconReport.discrepancies) { d ->
+                            val isError = d.severity == "ERROR"
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = DebitCrimsonBg.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, DebitCrimson.copy(alpha = 0.35f)),
+                                color = (if (isError) DebitCrimsonBg else DraftAmberBg).copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, (if (isError) DebitCrimson else DraftAmber).copy(alpha = 0.35f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("${d.sourceType} ${d.documentNo?.let { "#$it" } ?: ""}", fontWeight = FontWeight.Bold, color = DebitCrimson)
-                                        Text("فرق: ${fmtMoney(d.difference)}", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, color = DebitCrimson)
+                                        Text(
+                                            "${d.sourceType} ${d.documentNo?.let { "#$it" } ?: ""}",
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isError) DebitCrimson else DraftAmber
+                                        )
+                                        Text(
+                                            "فرق: ${fmtMoney(d.difference)}",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isError) DebitCrimson else DraftAmber
+                                        )
                                     }
                                     Text(d.description, style = MaterialTheme.typography.bodySmall)
                                     Text(
