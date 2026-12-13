@@ -264,13 +264,14 @@ fun FinancialReportsTab(
                 if (pnl == null) {
                     EmptySelectionHint("اضغط تحديث لعرض قائمة الأرباح والخسائر.")
                 } else {
+                    val netProfitBd = bdOrZero(pnl.netProfitDecimal, pnl.netProfit)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("صافي المبيعات", fmtMoney(pnl.netSales), InfoBlue, Modifier.weight(1f))
-                        SummaryStatPill("مجمل الربح", fmtMoney(pnl.grossProfit), EmeraldPrimary, Modifier.weight(1f))
+                        SummaryStatPill("صافي المبيعات", fmtDecimal(pnl.netSalesDecimal, pnl.netSales), InfoBlue, Modifier.weight(1f))
+                        SummaryStatPill("مجمل الربح", fmtDecimal(pnl.grossProfitDecimal, pnl.grossProfit), EmeraldPrimary, Modifier.weight(1f))
                         SummaryStatPill(
                             "صافي الربح",
-                            fmtMoney(pnl.netProfit),
-                            if (pnl.netProfit >= 0) CreditGreen else DebitCrimson,
+                            fmtDecimal(pnl.netProfitDecimal, pnl.netProfit),
+                            if (netProfitBd >= BigDecimal.ZERO) CreditGreen else DebitCrimson,
                             Modifier.weight(1f)
                         )
                     }
@@ -278,14 +279,14 @@ fun FinancialReportsTab(
                         item {
                             DetailInfoCard(
                                 listOf(
-                                    "إجمالي المبيعات (قبل المرتجع/الخصم)" to "${fmtMoney(pnl.grossRevenue)} ر.س",
-                                    "مرتجعات المبيعات" to "${fmtMoney(pnl.salesReturns)} ر.س",
-                                    "صافي الإيرادات التشغيلية" to "${fmtMoney(pnl.netSales)} ر.س",
-                                    "تكلفة البضاعة المباعة (COGS)" to "${fmtMoney(pnl.cogs)} ر.س",
-                                    "مجمل الربح" to "${fmtMoney(pnl.grossProfit)} ر.س",
-                                    "المصاريف التشغيلية" to "${fmtMoney(pnl.operatingExpenses)} ر.س",
-                                    "إيرادات أخرى / مصاريف أخرى" to "${fmtMoney(pnl.otherIncome)} / ${fmtMoney(pnl.otherExpenses)}",
-                                    "صافي الربح / الخسارة" to "${fmtMoney(pnl.netProfit)} ر.س"
+                                    "إجمالي المبيعات (قبل المرتجع/الخصم)" to "${fmtDecimal(pnl.grossRevenueDecimal, pnl.grossRevenue)} ر.س",
+                                    "مرتجعات المبيعات" to "${fmtDecimal(pnl.salesReturnsDecimal, pnl.salesReturns)} ر.س",
+                                    "صافي الإيرادات التشغيلية" to "${fmtDecimal(pnl.netSalesDecimal, pnl.netSales)} ر.س",
+                                    "تكلفة البضاعة المباعة (COGS)" to "${fmtDecimal(pnl.cogsDecimal, pnl.cogs)} ر.س",
+                                    "مجمل الربح" to "${fmtDecimal(pnl.grossProfitDecimal, pnl.grossProfit)} ر.س",
+                                    "المصاريف التشغيلية" to "${fmtDecimal(pnl.operatingExpensesDecimal, pnl.operatingExpenses)} ر.س",
+                                    "إيرادات أخرى / مصاريف أخرى" to "${fmtDecimal(pnl.otherIncomeDecimal, pnl.otherIncome)} / ${fmtDecimal(pnl.otherExpensesDecimal, pnl.otherExpenses)}",
+                                    "صافي الربح / الخسارة" to "${fmtDecimal(pnl.netProfitDecimal, pnl.netProfit)} ر.س"
                                 )
                             )
                         }
@@ -295,11 +296,12 @@ fun FinancialReportsTab(
                                 SubTableContainer(headers = listOf("البند" to 1.5f, "الحالية" to 1f, "السابقة" to 1f, "التغير %" to 0.8f)) {
                                     pnl.comparison.forEach { m ->
                                         val pctText = m.percentChange?.let { String.format(Locale.US, "%+.1f%%", it) } ?: "-"
+                                        val diffBd = bdOrZero(m.differenceDecimal, m.difference)
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Text(m.label, modifier = Modifier.weight(1.5f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                                            Text(fmtMoney(m.currentAmount), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                                            Text(fmtMoney(m.previousAmount), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
-                                            Text(pctText, modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, color = if (m.difference >= 0) CreditGreen else DebitCrimson)
+                                            Text(fmtDecimal(m.currentAmountDecimal, m.currentAmount), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                            Text(fmtDecimal(m.previousAmountDecimal, m.previousAmount), modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall)
+                                            Text(pctText, modifier = Modifier.weight(0.8f), fontFamily = JetBrainsMonoFontFamily, style = MaterialTheme.typography.bodySmall, color = if (diffBd >= BigDecimal.ZERO) CreditGreen else DebitCrimson)
                                         }
                                     }
                                 }
@@ -329,29 +331,30 @@ fun FinancialReportsTab(
                             Icon(if (bs.isBalanced) Icons.Filled.CheckCircle else Icons.Filled.Error, contentDescription = null, tint = if (bs.isBalanced) CreditGreen else DebitCrimson)
                             Text(
                                 if (bs.isBalanced) "معادلة الميزانية متوازنة (الأصول = الالتزامات + حقوق الملكية) كما في ${bs.asOfDate}"
-                                else "فرق معادلة الميزانية: ${fmtMoney(bs.equationDifference)} ر.س",
+                                else "فرق معادلة الميزانية: ${fmtDecimal(bs.equationDifferenceDecimal, bs.equationDifference)} ر.س",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("إجمالي الأصول", fmtMoney(bs.totalAssets), EmeraldPrimary, Modifier.weight(1f))
-                        SummaryStatPill("إجمالي الالتزامات", fmtMoney(bs.totalLiabilities), DebitCrimson, Modifier.weight(1f))
-                        SummaryStatPill("حقوق الملكية", fmtMoney(bs.totalEquity), CreditGreen, Modifier.weight(1f))
+                        SummaryStatPill("إجمالي الأصول", fmtDecimal(bs.totalAssetsDecimal, bs.totalAssets), EmeraldPrimary, Modifier.weight(1f))
+                        SummaryStatPill("إجمالي الالتزامات", fmtDecimal(bs.totalLiabilitiesDecimal, bs.totalLiabilities), DebitCrimson, Modifier.weight(1f))
+                        SummaryStatPill("حقوق الملكية", fmtDecimal(bs.totalEquityDecimal, bs.totalEquity), CreditGreen, Modifier.weight(1f))
                     }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        item { StatementSectionCard("الأصول المتداولة (${fmtMoney(bs.totalCurrentAssets)})", bs.currentAssets, EmeraldPrimary) }
-                        if (bs.nonCurrentAssets.isNotEmpty()) item { StatementSectionCard("الأصول غير المتداولة (${fmtMoney(bs.totalNonCurrentAssets)})", bs.nonCurrentAssets, EmeraldPrimaryLight) }
-                        item { StatementSectionCard("الالتزامات المتداولة (${fmtMoney(bs.totalCurrentLiabilities)})", bs.currentLiabilities, DebitCrimson) }
-                        if (bs.nonCurrentLiabilities.isNotEmpty()) item { StatementSectionCard("الالتزامات غير المتداولة (${fmtMoney(bs.totalNonCurrentLiabilities)})", bs.nonCurrentLiabilities, DraftAmber) }
+                        item { StatementSectionCard("الأصول المتداولة (${fmtDecimal(bs.totalCurrentAssetsDecimal, bs.totalCurrentAssets)})", bs.currentAssets, EmeraldPrimary) }
+                        if (bs.nonCurrentAssets.isNotEmpty()) item { StatementSectionCard("الأصول غير المتداولة (${fmtDecimal(bs.totalNonCurrentAssetsDecimal, bs.totalNonCurrentAssets)})", bs.nonCurrentAssets, EmeraldPrimaryLight) }
+                        item { StatementSectionCard("الالتزامات المتداولة (${fmtDecimal(bs.totalCurrentLiabilitiesDecimal, bs.totalCurrentLiabilities)})", bs.currentLiabilities, DebitCrimson) }
+                        if (bs.nonCurrentLiabilities.isNotEmpty()) item { StatementSectionCard("الالتزامات غير المتداولة (${fmtDecimal(bs.totalNonCurrentLiabilitiesDecimal, bs.totalNonCurrentLiabilities)})", bs.nonCurrentLiabilities, DraftAmber) }
                         item {
                             val equityWithProfit = bs.equityLines + StatementLineItemDto(
                                 code = "3999",
                                 label = "أرباح/خسائر الفترة غير المقفلة",
-                                amount = bs.unclosedNetProfit
+                                amount = bs.unclosedNetProfit,
+                                amountDecimal = bs.unclosedNetProfitDecimal
                             )
-                            StatementSectionCard("حقوق الملكية (${fmtMoney(bs.totalEquity)})", equityWithProfit, CreditGreen)
+                            StatementSectionCard("حقوق الملكية (${fmtDecimal(bs.totalEquityDecimal, bs.totalEquity)})", equityWithProfit, CreditGreen)
                         }
                     }
                 }
@@ -362,15 +365,16 @@ fun FinancialReportsTab(
                 if (cf == null) {
                     EmptySelectionHint("اضغط تحديث لعرض قائمة التدفقات النقدية.")
                 } else {
+                    val netCashChangeBd = bdOrZero(cf.netCashChangeDecimal, cf.netCashChange)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("رصيد افتتاحي", fmtMoney(cf.openingCashBalance), InfoBlue, Modifier.weight(1f))
-                        SummaryStatPill("صافي التغير", fmtMoney(cf.netCashChange), if (cf.netCashChange >= 0) CreditGreen else DebitCrimson, Modifier.weight(1f))
-                        SummaryStatPill("رصيد ختامي", fmtMoney(cf.closingCashBalance), EmeraldPrimary, Modifier.weight(1f))
+                        SummaryStatPill("رصيد افتتاحي", fmtDecimal(cf.openingCashBalanceDecimal, cf.openingCashBalance), InfoBlue, Modifier.weight(1f))
+                        SummaryStatPill("صافي التغير", fmtDecimal(cf.netCashChangeDecimal, cf.netCashChange), if (netCashChangeBd >= BigDecimal.ZERO) CreditGreen else DebitCrimson, Modifier.weight(1f))
+                        SummaryStatPill("رصيد ختامي", fmtDecimal(cf.closingCashBalanceDecimal, cf.closingCashBalance), EmeraldPrimary, Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SummaryStatPill("تشغيلي", fmtMoney(cf.operatingNet), CreditGreen, Modifier.weight(1f))
-                        SummaryStatPill("استثماري", fmtMoney(cf.investingNet), WarmGold, Modifier.weight(1f))
-                        SummaryStatPill("تمويلي", fmtMoney(cf.financingNet), InfoBlue, Modifier.weight(1f))
+                        SummaryStatPill("تشغيلي", fmtDecimal(cf.operatingNetDecimal, cf.operatingNet), CreditGreen, Modifier.weight(1f))
+                        SummaryStatPill("استثماري", fmtDecimal(cf.investingNetDecimal, cf.investingNet), WarmGold, Modifier.weight(1f))
+                        SummaryStatPill("تمويلي", fmtDecimal(cf.financingNetDecimal, cf.financingNet), InfoBlue, Modifier.weight(1f))
                     }
                     cf.accountingNote?.takeIf { it.isNotBlank() }?.let { note ->
                         Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -380,12 +384,13 @@ fun FinancialReportsTab(
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                             items(cf.rows) { r ->
+                                val rowNetBd = bdOrZero(r.netCashDecimal, r.netCash)
                                 ReportRowCard(
                                     title = "${cashActivityAr(r.activityType)}: ${r.label}",
-                                    subtitle = "تدفق داخل: ${fmtMoney(r.inflow)} • تدفق خارج: ${fmtMoney(r.outflow)}",
-                                    amount = "${fmtMoney(r.netCash)} ر.س",
-                                    badge = if (r.netCash >= 0) "موجب" else "سالب",
-                                    positive = r.netCash >= 0
+                                    subtitle = "تدفق داخل: ${fmtDecimal(r.inflowDecimal, r.inflow)} • تدفق خارج: ${fmtDecimal(r.outflowDecimal, r.outflow)}",
+                                    amount = "${fmtDecimal(r.netCashDecimal, r.netCash)} ر.س",
+                                    badge = if (rowNetBd >= BigDecimal.ZERO) "موجب" else "سالب",
+                                    positive = rowNetBd >= BigDecimal.ZERO
                                 )
                             }
                         }
@@ -417,7 +422,7 @@ private fun StatementSectionCard(title: String, lines: List<StatementLineItemDto
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            "${fmtMoney(item.amount)} ر.س",
+                            "${fmtDecimal(item.amountDecimal, item.amount)} ر.س",
                             fontFamily = JetBrainsMonoFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.bodySmall

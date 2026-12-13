@@ -54,7 +54,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StockCountItemEntity::class,
         TaxConfigEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -63,7 +63,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_NAME = "almizan_erp.db"
         const val DATABASE_LOGICAL_NAME = "almizan_erp"
-        const val DATABASE_VERSION = 6
+        const val DATABASE_VERSION = 7
 
         val CORE_V1_TABLE_NAMES = listOf(
             "branches",
@@ -826,6 +826,33 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            private fun addColumnIfMissing(
+                db: SupportSQLiteDatabase,
+                table: String,
+                column: String,
+                definition: String
+            ) {
+                val cols = hashSetOf<String>()
+                db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0) cols.add(cursor.getString(nameIdx))
+                    }
+                }
+                if (column !in cols) {
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+                }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "journal_lines", "branchId", "INTEGER DEFAULT NULL")
+                addColumnIfMissing(db, "sales_returns", "branchId", "INTEGER DEFAULT NULL")
+                addColumnIfMissing(db, "purchase_returns", "branchId", "INTEGER DEFAULT NULL")
+                addColumnIfMissing(db, "accounts", "systemTag", "TEXT DEFAULT NULL")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -844,7 +871,14 @@ abstract class AppDatabase : RoomDatabase() {
                         context.applicationContext,
                         AppDatabase::class.java,
                         DATABASE_NAME
-                    ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    ).addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
+                    )
                         .build()
                         .also { INSTANCE = it }
                 }

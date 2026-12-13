@@ -670,11 +670,11 @@ class InventoryControlEngine(
                 ).toInt()
                 val v = MoneyMath.round(abs(totalVarianceValue))
                 if (totalVarianceValue > 0) {
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = v, credit = 0.0, invoiceNo = adj.no, note = "زيادة مخزنية بالتسوية #${adj.no}"))
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = 0.0, credit = v, invoiceNo = adj.no, note = "أرباح تسوية مخزنية #${adj.no}"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = v, credit = 0.0, invoiceNo = adj.no, branchId = wh.branchId, note = "زيادة مخزنية بالتسوية #${adj.no}"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = 0.0, credit = v, invoiceNo = adj.no, branchId = wh.branchId, note = "أرباح تسوية مخزنية #${adj.no}"))
                 } else {
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = v, credit = 0.0, invoiceNo = adj.no, note = "عجز/تالف تسوية مخزنية #${adj.no}"))
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 0.0, credit = v, invoiceNo = adj.no, note = "تخفيض مخزون بالتسوية #${adj.no}"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = v, credit = 0.0, invoiceNo = adj.no, branchId = wh.branchId, note = "عجز/تالف تسوية مخزنية #${adj.no}"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 0.0, credit = v, invoiceNo = adj.no, branchId = wh.branchId, note = "تخفيض مخزون بالتسوية #${adj.no}"))
                 }
             }
 
@@ -770,6 +770,7 @@ class InventoryControlEngine(
                                 debit = line.credit,
                                 credit = line.debit,
                                 invoiceNo = adj.no,
+                                branchId = line.branchId ?: origJe.branchId,
                                 note = "عكس: ${line.note ?: ""}"
                             )
                         )

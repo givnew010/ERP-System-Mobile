@@ -1,0 +1,78 @@
+{
+  "version": "1.0",
+  "description": "Shared Phase 1 Tax & GL Reconciliation Parity Contract Fixtures (Android Local Mode <-> Backend External Mode)",
+  "goldenPeriod": {
+    "fromDate": "2026-06-01",
+    "toDate": "2026-06-30",
+    "branchId": 1,
+    "nonPrefixAccounts": {
+      "taggedOutput": { "code": "2391", "name": "ذمم ضريبية مخرجات", "type": "LIABILITY", "normalBalance": "CREDIT", "systemTag": "TAX_OUTPUT" },
+      "taggedInput": { "code": "1491", "name": "ذمم ضريبية مدخلات", "type": "ASSET", "normalBalance": "DEBIT", "systemTag": "TAX_INPUT" },
+      "configOutput": { "code": "2392", "name": "ضريبة مخفضة مخرجات", "type": "LIABILITY", "normalBalance": "CREDIT" },
+      "configInput": { "code": "1492", "name": "ضريبة مخفضة مدخلات", "type": "ASSET", "normalBalance": "DEBIT" },
+      "structuralHistorical": { "code": "2888", "name": "التزام تنظيمي قديم", "type": "LIABILITY", "normalBalance": "CREDIT" },
+      "unrelatedDecoyWithTaxWordInName": { "code": "5299", "name": "رسوم وضريبة بلدية غير مستردة", "type": "EXPENSE", "normalBalance": "DEBIT" }
+    },
+    "expected": {
+      "taxReport": {
+        "netOutputTaxDecimal": "75.00",
+        "netRecoverableInputTaxDecimal": "30.00",
+        "netTaxPayableDecimal": "45.00",
+        "excludedAccountCodes": ["5299"]
+      },
+      "taxReconciliation": {
+        "isFullyReconciled": true,
+        "outputTaxGlBalanceDecimal": "75.00",
+        "inputTaxGlBalanceDecimal": "30.00",
+        "netGlPayableDecimal": "45.00",
+        "glOpeningNetPayableDecimal": "50.00",
+        "glClosingNetPayableDecimal": "95.00",
+        "hasBranchResolutionIssues": false,
+        "unresolvableBranchCount": 0,
+        "branchConflictCount": 0,
+        "brokenReversalCount": 0
+      },
+      "trialBalance": {
+        "isBalanced": true,
+        "differenceDecimal": "0.00"
+      },
+      "vat5InputLedger": {
+        "openingBalanceDecimal": "100.00",
+        "totalDebitDecimal": "30.00",
+        "closingBalanceDecimal": "130.00"
+      },
+      "agingReport": {
+        "branchId": 1,
+        "grandTotalDecimal": "0.00"
+      },
+      "cashBankSummary": {
+        "branchId": 1
+      }
+    }
+  },
+  "subCentPrecision": {
+    "lines": 10,
+    "perLineAmount": "0.004",
+    "extraHalfUpAmount": "0.005",
+    "expectedPeriodDebitDecimal": "0.045",
+    "expectedHalfUpDecimal": "0.005",
+    "expectedHalfUpRounded": 0.01
+  },
+  "reversalChainCases": [
+    { "name": "NONE", "expectedBranchId": 2, "expectedIssueCode": null },
+    { "name": "LEVEL_1", "expectedBranchId": 2, "expectedIssueCode": null },
+    { "name": "LEVEL_2", "expectedBranchId": 2, "expectedIssueCode": null },
+    { "name": "DEPTH_5", "expectedBranchId": 2, "expectedIssueCode": null },
+    { "name": "DEPTH_EXCEEDED", "expectedBranchId": null, "expectedIssueCode": "DEPTH_EXCEEDED" },
+    { "name": "DIRECT_CYCLE", "expectedBranchId": null, "expectedIssueCode": "DIRECT_CYCLE" },
+    { "name": "INDIRECT_CYCLE", "expectedBranchId": null, "expectedIssueCode": "INDIRECT_CYCLE" },
+    { "name": "DANGLING_TARGET", "expectedBranchId": null, "expectedIssueCode": "DANGLING_TARGET" },
+    { "name": "BRANCH_CONFLICT", "expectedBranchId": null, "expectedIssueCode": "BRANCH_CONFLICT" },
+    { "name": "DRAFT_IN_CHAIN", "expectedBranchId": null, "expectedIssueCode": "DRAFT_IN_CHAIN" }
+  ],
+  "strictBranchValidation": {
+    "invalidBranchIds": ["0", "-1", "abc", "1.5", "1e2", "+1", " 1 ", "   "],
+    "duplicateBranchQuery": "branchId=1&branchId=2",
+    "emptyBranchQuery": "branchId="
+  }
+}

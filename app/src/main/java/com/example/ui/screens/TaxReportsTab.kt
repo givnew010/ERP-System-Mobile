@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -230,6 +231,46 @@ fun TaxReportsTab(
                             if (glOpeningNetBd.compareTo(BigDecimal.ZERO) != 0 || glClosingNetBd.compareTo(netGlBd) != 0 || manualReconBd.compareTo(BigDecimal.ZERO) != 0) {
                                 Text(
                                     "الأستاذ (افتتاحي ${fmtDecimal(reconReport.glOpeningNetPayableDecimal, reconReport.glOpeningNetPayable)} • ختامي ${fmtDecimal(reconReport.glClosingNetPayableDecimal, reconReport.glClosingNetPayable)}) • تسويات يدوية ${fmtDecimal(reconReport.manualTaxAdjustmentsDecimal, reconReport.manualTaxAdjustments)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily
+                                )
+                            }
+                            val glScopeLabel = when {
+                                reconReport.glBalanceCheckApplied -> "فحص رصيد الأستاذ المحفوظ: مفعّل ومنطبق على الشهر الكامل"
+                                reconReport.glBalanceCheckSupported -> "فحص رصيد الأستاذ المحفوظ: غير منطبق لنطاق التصفية الجزئي/الفرعي"
+                                else -> "فحص رصيد الأستاذ المحفوظ: غير متاح في الوضع المحلي"
+                            }
+                            Text(
+                                glScopeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                if (reconReport.hasBranchResolutionIssues) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = DraftAmberBg.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, DraftAmber.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth().testTag("tax_recon_branch_diagnostics_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Warning, contentDescription = null, tint = DraftAmber)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "تشخيص دقة الفروع وسلاسل القيود العكسية",
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DraftAmber
+                                )
+                                Text(
+                                    "غير محدد الفرع: ${reconReport.unresolvableBranchCount} (${fmtDecimal(reconReport.unresolvableTaxTotalDecimal, reconReport.unresolvableTaxTotal)}) • تضارب فرع: ${reconReport.branchConflictCount} (${fmtDecimal(reconReport.branchConflictTaxTotalDecimal, reconReport.branchConflictTaxTotal)}) • سلاسل عكسية تالفة: ${reconReport.brokenReversalCount} (${fmtDecimal(reconReport.brokenReversalTaxTotalDecimal, reconReport.brokenReversalTaxTotal)})",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily
                                 )

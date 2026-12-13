@@ -1249,11 +1249,11 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     // Aging & Cash/Bank Reports
-    fun loadAgingReport(type: String, asOfDate: String? = null) {
+    fun loadAgingReport(type: String, asOfDate: String? = null, branchId: Int? = null) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
-                repository.api().getAgingReport(type, asOfDate?.takeIf { it.isNotBlank() })
+                repository.api().getAgingReport(type, asOfDate?.takeIf { it.isNotBlank() }, branchId)
             }.onSuccess { report ->
                 _uiState.update {
                     if (type.equals("supplier", true)) {
@@ -1268,13 +1268,14 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun loadCashBankSummary(fromDate: String? = null, toDate: String? = null) {
+    fun loadCashBankSummary(fromDate: String? = null, toDate: String? = null, branchId: Int? = null) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             runCatching {
                 repository.api().getCashBankSummary(
                     fromDate?.takeIf { it.isNotBlank() },
-                    toDate?.takeIf { it.isNotBlank() }
+                    toDate?.takeIf { it.isNotBlank() },
+                    branchId
                 )
             }.onSuccess { summary ->
                 _uiState.update { it.copy(isLoading = false, cashBankSummary = summary) }

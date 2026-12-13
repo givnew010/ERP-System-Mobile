@@ -331,24 +331,33 @@ export async function ensureDefaultTaxConfigs(db: DbClient = prisma) {
   }
 }
 
+export async function countTaxConfigUsage(taxConfigId: number, db: DbClient = prisma): Promise<number> {
+  const counts = await Promise.all([
+    db.product.count({ where: { taxConfigId } }),
+    db.invoiceSales.count({ where: { taxConfigId } }),
+    db.invoiceSalesItem.count({ where: { taxConfigId } }),
+    db.salesReturn.count({ where: { taxConfigId } }),
+    db.salesReturnItem.count({ where: { taxConfigId } }),
+    db.invoicePurchase.count({ where: { taxConfigId } }),
+    db.invoicePurchaseItem.count({ where: { taxConfigId } }),
+    db.purchaseReturn.count({ where: { taxConfigId } }),
+    db.purchaseReturnItem.count({ where: { taxConfigId } }),
+    db.expense.count({ where: { taxConfigId } }),
+  ]);
+  return counts.reduce((sum, n) => sum + n, 0);
+}
+
 export async function getTaxConfigsDto(db: DbClient = prisma) {
   await ensureDefaultTaxConfigs(db);
   const rows = await db.taxConfig.findMany({
     include: {
       salesAccount: true,
       purchaseAccount: true,
-      _count: {
-        select: {
-          products: true,
-          salesInvoices: true,
-          purchaseInvoices: true,
-          expenses: true,
-        },
-      },
     },
     orderBy: [{ isDefault: 'desc' }, { id: 'asc' }],
   });
-  return rows.map((r) => ({
+  const usageCounts = await Promise.all(rows.map((r) => countTaxConfigUsage(r.id, db)));
+  return rows.map((r, idx) => ({
     id: r.id,
     code: r.code,
     name: r.name,
@@ -366,11 +375,7 @@ export async function getTaxConfigsDto(db: DbClient = prisma) {
     purchaseAccountCode: r.purchaseAccount?.code ?? null,
     purchaseAccountName: r.purchaseAccount?.name ?? null,
     description: r.description ?? null,
-    usageCount:
-      r._count.products +
-      r._count.salesInvoices +
-      r._count.purchaseInvoices +
-      r._count.expenses,
+    usageCount: usageCounts[idx] ?? 0,
     createdAt: r.createdAt.toISOString(),
     updatedAt: r.updatedAt.toISOString(),
   }));
@@ -440,7 +445,7 @@ export async function saveTaxConfig(
         if (
           other.taxType === taxType &&
           other.calculationMode === calcMode &&
-          Math.abs(Number(other.rate) - rate) < 0.000001 &&
+          dec(other.rate).sub(dec(rate)).abs().lt(new Prisma.Decimal('0.000001')) &&
           other.isDefault === Boolean(input.isDefault) &&
           other.code !== code &&
           datesOverlap(fromDt, toDt, other.effectiveFrom, other.effectiveTo)
@@ -532,21 +537,10 @@ export async function toggleTaxConfigActive(id: number, userId?: number | null) 
 export async function deleteTaxConfig(id: number, userId?: number | null) {
   return prisma.$transaction(async (tx) => {
     await ensureDefaultTaxConfigs(tx);
-    const existing = await tx.taxConfig.findUnique({
-      where: { id },
-      include: {
-        _count: {
-          select: { products: true, salesInvoices: true, purchaseInvoices: true, expenses: true },
-        },
-      },
-    });
+    const existing = await tx.taxConfig.findUnique({ where: { id } });
     if (!existing) throw new DomainError(404, 'إعداد الضريبة غير موجود');
     if (existing.isDefault) throw new DomainError(400, 'لا يمكن حذف الضريبة الافتراضية');
-    const refs =
-      existing._count.products +
-      existing._count.salesInvoices +
-      existing._count.purchaseInvoices +
-      existing._count.expenses;
+    const refs = await countTaxConfigUsage(id, tx);
     if (refs > 0) {
       throw new DomainError(400, 'لا يمكن حذف الضريبة لارتباطها بسجلات وفواتير تاريخية؛ يمكنك تعطيلها بدلاً من ذلك');
     }

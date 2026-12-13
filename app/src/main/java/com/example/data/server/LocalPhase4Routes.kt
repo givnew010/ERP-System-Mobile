@@ -12,45 +12,39 @@ internal suspend fun LocalAccountingApiServer.dispatchPhase4Routes(
     body: String
 ): Pair<Int, String>? {
     suspend fun buildReportFilter(): ReportFilterRequest {
-        val reqBranch = queryParams["branchId"]?.toIntOrNull()
-        if (queryParams["branchId"] != null && (reqBranch == null || reqBranch <= 0)) {
-            throw HttpValidationException("معرف الفرع غير صالح")
-        }
+        val reqBranch = parseStrictOptionalPositiveId(queryParams["branchId"], "الفرع")
         if (reqBranch != null) {
             auth.requireBranchMatch(reqBranch)
         }
         val effectiveBranch = if (auth.canAccessAllBranches) reqBranch else auth.entity.branchId
 
-        val reqWh = queryParams["warehouseId"]?.toIntOrNull()
-        if (queryParams["warehouseId"] != null && (reqWh == null || reqWh <= 0)) {
-            throw HttpValidationException("معرف المستودع غير صالح")
-        }
+        val reqWh = parseStrictOptionalPositiveId(queryParams["warehouseId"], "المستودع")
         if (reqWh != null) {
             val whBranch = resolveWhBranchId(reqWh)
             auth.requireBranchMatch(whBranch)
         }
 
-        val page = queryParams["page"]?.toIntOrNull() ?: 1
-        val pageSize = queryParams["pageSize"]?.toIntOrNull() ?: 50
+        val page = queryParams["page"]?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val pageSize = queryParams["pageSize"]?.trim()?.toIntOrNull()?.coerceIn(1, 500) ?: 50
         return ReportFilterRequest(
-            fromDate = queryParams["fromDate"]?.takeIf { it.isNotBlank() } ?: queryParams["from"]?.takeIf { it.isNotBlank() },
-            toDate = queryParams["toDate"]?.takeIf { it.isNotBlank() } ?: queryParams["to"]?.takeIf { it.isNotBlank() },
-            compareFromDate = queryParams["compareFromDate"]?.takeIf { it.isNotBlank() },
-            compareToDate = queryParams["compareToDate"]?.takeIf { it.isNotBlank() },
-            periodId = queryParams["periodId"]?.toIntOrNull(),
+            fromDate = queryParams["fromDate"]?.trim()?.takeIf { it.isNotEmpty() } ?: queryParams["from"]?.trim()?.takeIf { it.isNotEmpty() },
+            toDate = queryParams["toDate"]?.trim()?.takeIf { it.isNotEmpty() } ?: queryParams["to"]?.trim()?.takeIf { it.isNotEmpty() },
+            compareFromDate = queryParams["compareFromDate"]?.trim()?.takeIf { it.isNotEmpty() },
+            compareToDate = queryParams["compareToDate"]?.trim()?.takeIf { it.isNotEmpty() },
+            periodId = parseStrictOptionalPositiveId(queryParams["periodId"], "الفترة المالية"),
             branchId = effectiveBranch,
             warehouseId = reqWh,
-            customerId = queryParams["customerId"]?.toIntOrNull(),
-            supplierId = queryParams["supplierId"]?.toIntOrNull(),
-            accountId = queryParams["accountId"]?.toIntOrNull(),
-            productId = queryParams["productId"]?.toIntOrNull(),
-            paymentMethod = queryParams["paymentMethod"]?.takeIf { it.isNotBlank() },
-            status = queryParams["status"]?.takeIf { it.isNotBlank() },
-            taxConfigId = queryParams["taxConfigId"]?.toIntOrNull(),
-            includeZeroBalances = queryParams["includeZeroBalances"]?.equals("true", ignoreCase = true) == true,
-            search = queryParams["search"]?.takeIf { it.isNotBlank() },
-            sortBy = queryParams["sortBy"]?.takeIf { it.isNotBlank() },
-            sortDir = queryParams["sortDir"]?.takeIf { it.isNotBlank() } ?: "DESC",
+            customerId = parseStrictOptionalPositiveId(queryParams["customerId"], "العميل"),
+            supplierId = parseStrictOptionalPositiveId(queryParams["supplierId"], "المورد"),
+            accountId = parseStrictOptionalPositiveId(queryParams["accountId"], "الحساب"),
+            productId = parseStrictOptionalPositiveId(queryParams["productId"], "المنتج"),
+            paymentMethod = queryParams["paymentMethod"]?.trim()?.takeIf { it.isNotEmpty() },
+            status = queryParams["status"]?.trim()?.takeIf { it.isNotEmpty() },
+            taxConfigId = parseStrictOptionalPositiveId(queryParams["taxConfigId"], "إعداد الضريبة"),
+            includeZeroBalances = queryParams["includeZeroBalances"]?.trim()?.equals("true", ignoreCase = true) == true,
+            search = queryParams["search"]?.trim()?.takeIf { it.isNotEmpty() },
+            sortBy = queryParams["sortBy"]?.trim()?.takeIf { it.isNotEmpty() },
+            sortDir = queryParams["sortDir"]?.trim()?.takeIf { it.isNotEmpty() } ?: "DESC",
             page = page,
             pageSize = pageSize
         )
@@ -149,8 +143,9 @@ internal suspend fun LocalAccountingApiServer.dispatchPhase4Routes(
                 throw HttpValidationException("نوع الطرف غير صالح (customer أو supplier)")
             }
             val filter = buildReportFilter()
-            val pid = if (type == "supplier") (filter.supplierId ?: queryParams["partnerId"]?.toIntOrNull())
-            else (filter.customerId ?: queryParams["partnerId"]?.toIntOrNull())
+            val partnerIdParam = parseStrictOptionalPositiveId(queryParams["partnerId"], "الطرف")
+            val pid = if (type == "supplier") (filter.supplierId ?: partnerIdParam)
+            else (filter.customerId ?: partnerIdParam)
             if (pid == null || pid <= 0) throw HttpValidationException("معرف العميل أو المورد مطلوب")
             val adjusted = if (type == "supplier") filter.copy(supplierId = pid, search = type)
             else filter.copy(customerId = pid, search = type)

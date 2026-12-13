@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
+import { DomainError } from '../services/accountingService';
 
 export function parsePositiveId(raw: unknown): number | null {
   const val = Array.isArray(raw) ? raw[0] : raw;
@@ -8,6 +9,25 @@ export function parsePositiveId(raw: unknown): number | null {
   if (!trimmed) return null;
   const n = Number(trimmed);
   if (!Number.isInteger(n) || n <= 0) return null;
+  return n;
+}
+
+export function parseStrictOptionalPositiveId(raw: unknown, label = 'المعرف'): number | null {
+  if (raw === undefined || raw === null) return null;
+  if (Array.isArray(raw)) {
+    throw new DomainError(400, `تكرار معامل ${label} غير مسموح به`);
+  }
+  if (typeof raw !== 'string') {
+    throw new DomainError(400, `قيمة ${label} غير صالحة`);
+  }
+  if (raw === '') return null;
+  if (!/^[1-9]\d*$/.test(raw)) {
+    throw new DomainError(400, `قيمة ${label} غير صالحة`);
+  }
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > 2147483647) {
+    throw new DomainError(400, `قيمة ${label} غير صالحة`);
+  }
   return n;
 }
 

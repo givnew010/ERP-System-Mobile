@@ -77,6 +77,7 @@ import {
   parseBody,
   parseListQuery,
   parsePositiveId,
+  parseStrictOptionalPositiveId,
   productSchema,
   purchaseInvoiceSchema,
   salesInvoiceSchema,
@@ -429,10 +430,10 @@ router.get(
   requirePermission('dashboard', 'view'),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
-    const qBranchId = req.query.branchId ? parsePositiveId(req.query.branchId) : null;
+    const qBranchId = parseStrictOptionalPositiveId(req.query.branchId, 'الفرع');
     if (qBranchId && !(await enforceBranchAccess(req, res, qBranchId))) return;
     const effectiveBranchId = canAccessAllBranches(auth) ? qBranchId : auth.branchId;
-    const qWarehouseId = req.query.warehouseId ? parsePositiveId(req.query.warehouseId) : null;
+    const qWarehouseId = parseStrictOptionalPositiveId(req.query.warehouseId, 'المستودع');
     if (qWarehouseId) {
       const whBranch = await resolveWarehouseBranchId(qWarehouseId);
       if (!(await enforceBranchAccess(req, res, whBranch))) return;
@@ -2343,34 +2344,44 @@ router.get(
   ]),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
-    const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
+    const qBranchId = parseStrictOptionalPositiveId(req.query.branchId, 'الفرع');
+    if (qBranchId && !(await enforceBranchAccess(req, res, qBranchId))) return;
+    const branchId = canAccessAllBranches(auth) ? qBranchId : auth.branchId;
     const trialBalance = await getAccountsTree(branchId);
 
-    const leafSum = (type: AccountType, creditFirst: boolean) =>
-      roundMoney(
-        trialBalance
-          .filter((a) => a.type === type && a.isLeaf)
-          .reduce(
-            (s, a) =>
-              s.add(creditFirst ? dec(a.creditTotal).sub(dec(a.debitTotal)) : dec(a.debitTotal).sub(dec(a.creditTotal))),
-            new Prisma.Decimal(0)
-          )
-      );
+    const leafSumDec = (type: AccountType, creditFirst: boolean) =>
+      trialBalance
+        .filter((a) => a.type === type && a.isLeaf)
+        .reduce(
+          (s, a) =>
+            s.add(creditFirst ? dec(a.creditTotal).sub(dec(a.debitTotal)) : dec(a.debitTotal).sub(dec(a.creditTotal))),
+          new Prisma.Decimal(0)
+        );
 
-    const totalRevenue = leafSum(AccountType.REVENUE, true);
-    const totalExpense = leafSum(AccountType.EXPENSE, false);
-    const totalAssets = leafSum(AccountType.ASSET, false);
-    const totalLiabilities = leafSum(AccountType.LIABILITY, true);
-    const totalEquity = leafSum(AccountType.EQUITY, true);
+    const totalRevenueDec = leafSumDec(AccountType.REVENUE, true);
+    const totalExpenseDec = leafSumDec(AccountType.EXPENSE, false);
+    const netProfitDec = totalRevenueDec.sub(totalExpenseDec);
+    const totalAssetsDec = leafSumDec(AccountType.ASSET, false);
+    const totalLiabilitiesDec = leafSumDec(AccountType.LIABILITY, true);
+    const totalEquityDec = leafSumDec(AccountType.EQUITY, true);
+
+    const fmtExact = (v: Prisma.Decimal) =>
+      v.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2);
 
     res.json({
       trialBalance,
-      totalRevenue,
-      totalExpense,
-      netProfit: roundMoney(totalRevenue - totalExpense),
-      totalAssets,
-      totalLiabilities,
-      totalEquity,
+      totalRevenue: roundMoney(totalRevenueDec),
+      totalExpense: roundMoney(totalExpenseDec),
+      netProfit: roundMoney(netProfitDec),
+      totalAssets: roundMoney(totalAssetsDec),
+      totalLiabilities: roundMoney(totalLiabilitiesDec),
+      totalEquity: roundMoney(totalEquityDec),
+      totalRevenueDecimal: fmtExact(totalRevenueDec),
+      totalExpenseDecimal: fmtExact(totalExpenseDec),
+      netProfitDecimal: fmtExact(netProfitDec),
+      totalAssetsDecimal: fmtExact(totalAssetsDec),
+      totalLiabilitiesDecimal: fmtExact(totalLiabilitiesDec),
+      totalEquityDecimal: fmtExact(totalEquityDec),
     });
   })
 );

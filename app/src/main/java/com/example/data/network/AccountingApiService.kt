@@ -362,12 +362,14 @@ interface AccountingApiService {
     @GET("reports/aging")
     suspend fun getAgingReport(
         @Query("type") type: String = "customer",
-        @Query("asOf") asOfDate: String? = null
+        @Query("asOf") asOfDate: String? = null,
+        @Query("branchId") branchId: Int? = null
     ): AgingReportDto
     @GET("reports/cash-bank")
     suspend fun getCashBankSummary(
         @Query("from") fromDate: String? = null,
-        @Query("to") toDate: String? = null
+        @Query("to") toDate: String? = null,
+        @Query("branchId") branchId: Int? = null
     ): CashBankSummaryDto
 
     @GET("reports/trial-balance")

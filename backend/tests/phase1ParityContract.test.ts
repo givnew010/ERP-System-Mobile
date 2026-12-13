@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { Prisma } from '@prisma/client';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createApp } from '../src/app';
 import { prisma, dec } from '../src/services/accountingService';
 import { hashPassword } from '../src/utils/password';
@@ -11,27 +12,38 @@ process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET =
   'test-only-ephemeral-jwt-signing-key-at-least-64-characters-long-123456';
 
+function loadSharedParityFixtures(): any {
+  const fixturePath = path.resolve(__dirname, '../../fixtures/phase1_parity_fixtures.json');
+  return JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+}
+
 /**
- * Shared Golden Scenario Parity Contract Test:
- * Uses the exact same fixture inputs and assertions as Android's
- * `Phase1TaxReconciliationRobolectricTest.phase1_localParityContractGoldenScenarioViaHttp`
- * to guarantee symmetric *Decimal responses across Local Mode and External Mode HTTP routes.
+ * Shared Golden Scenario & REST Validation Parity Contract Test:
+ * Loads `/fixtures/phase1_parity_fixtures.json` identically with Android's
+ * `Phase1TaxReconciliationRobolectricTest` to guarantee symmetric *Decimal responses,
+ * non-61* systemTag discovery, return parent branch fallback, Aging/CashBank/Financial
+ * branch filtering, and strict HTTP 400 validation across both modes.
  */
-test('Parity Contract: External HTTP routes match Android Local Mode golden scenario', async () => {
+test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity_fixtures.json contract', async () => {
+  const fixtures = loadSharedParityFixtures();
+  const gp = fixtures.goldenPeriod;
+  const np = gp.nonPrefixAccounts;
+
   clearRateLimitStores();
   const pwHash = await hashPassword('admin123');
   const p = prisma as any;
 
   const accounts = [
-    { id: 1, code: '1101', name: 'الصندوق', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, isSystem: true, systemAccountMap: { key: 'CASH' } },
-    { id: 2, code: '6000', name: 'الضرائب', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: false, isActive: true, parentId: null, isSystem: true },
-    { id: 10, code: '6101', name: 'ضريبة المخرجات', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: 2, isSystem: true, systemAccountMap: { key: 'TAX_OUTPUT' } },
-    { id: 11, code: '6102', name: 'ضريبة المدخلات', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: 2, isSystem: true, systemAccountMap: { key: 'TAX_INPUT' } },
-    { id: 12, code: '6103', name: 'ضريبة 5% مخرجات', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: 2, isSystem: false },
-    { id: 13, code: '6104', name: 'ضريبة 5% مدخلات', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: 2, isSystem: false },
-    { id: 20, code: '4101', name: 'مبيعات', type: 'REVENUE', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null, isSystem: true },
-    { id: 21, code: '1104', name: 'المخزون', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, isSystem: true },
-    { id: 22, code: '5201', name: 'مصروفات عامة', type: 'EXPENSE', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, isSystem: false },
+    { id: 1, code: '1101', name: 'الصندوق', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, isSystem: true, systemTag: null, systemAccountMap: { key: 'CASH' } },
+    { id: 2, code: '6000', name: 'الضرائب', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: false, isActive: true, parentId: null, isSystem: true, systemTag: null },
+    { id: 10, code: np.taggedOutput.code, name: np.taggedOutput.name, type: np.taggedOutput.type, normalBalance: np.taggedOutput.normalBalance, isLeaf: true, isActive: true, parentId: 2, isSystem: true, systemTag: np.taggedOutput.systemTag, systemAccountMap: { key: 'TAX_OUTPUT' } },
+    { id: 11, code: np.taggedInput.code, name: np.taggedInput.name, type: np.taggedInput.type, normalBalance: np.taggedInput.normalBalance, isLeaf: true, isActive: true, parentId: 2, isSystem: true, systemTag: np.taggedInput.systemTag, systemAccountMap: { key: 'TAX_INPUT' } },
+    { id: 12, code: np.configOutput.code, name: np.configOutput.name, type: np.configOutput.type, normalBalance: np.configOutput.normalBalance, isLeaf: true, isActive: true, parentId: 2, isSystem: false, systemTag: null },
+    { id: 13, code: np.configInput.code, name: np.configInput.name, type: np.configInput.type, normalBalance: np.configInput.normalBalance, isLeaf: true, isActive: true, parentId: 2, isSystem: false, systemTag: null },
+    { id: 20, code: '4101', name: 'مبيعات', type: 'REVENUE', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null, isSystem: true, systemTag: null, systemAccountMap: { key: 'REVENUE' } },
+    { id: 21, code: '1104', name: 'المخزون', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, isSystem: true, systemTag: null, systemAccountMap: { key: 'INVENTORY' } },
+    { id: 22, code: '5201', name: 'مصروفات عامة', type: 'EXPENSE', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, isSystem: false, systemTag: null, systemAccountMap: { key: 'EXPENSE' } },
+    { id: 23, code: np.unrelatedDecoyWithTaxWordInName.code, name: np.unrelatedDecoyWithTaxWordInName.name, type: 'EXPENSE', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, isSystem: false, systemTag: null },
   ];
 
   const taxConfigs = [
@@ -43,11 +55,13 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
     {
       id: 1, invoiceNo: 101, date: new Date('2026-02-05T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
       exchangeRate: dec(1), totalAmount: dec(2000), discountTotal: dec(0), taxableAmount: dec(2000), taxAmount: dec('100.00'), netAmount: dec('2100.00'), baseNetAmount: dec('2100.00'),
+      paidAmount: dec('2100.00'), paymentType: 'cash',
       taxConfigId: 2, taxCode: 'VAT5', taxName: 'ضريبة 5%', taxRate: dec('0.05'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
     },
     {
       id: 2, invoiceNo: 102, date: new Date('2026-06-05T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
       exchangeRate: dec(1), totalAmount: dec(400), discountTotal: dec(0), taxableAmount: dec(400), taxAmount: dec('20.00'), netAmount: dec('420.00'), baseNetAmount: dec('420.00'),
+      paidAmount: dec('420.00'), paymentType: 'cash',
       taxConfigId: 2, taxCode: 'VAT5', taxName: 'ضريبة 5%', taxRate: dec('0.05'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
     },
   ];
@@ -56,11 +70,22 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
     {
       id: 1, no: 201, date: new Date('2026-02-10T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
       exchangeRate: dec(1), totalAmount: dec(1000), discountTotal: dec(0), taxableAmount: dec(1000), taxAmount: dec('150.00'), netAmount: dec('1150.00'), baseNetAmount: dec('1150.00'),
+      paidAmount: dec('1150.00'), paymentType: 'cash',
       taxConfigId: 1, taxCode: 'VAT15', taxName: 'ضريبة 15%', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
     },
     {
       id: 2, no: 202, date: new Date('2026-06-10T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
       exchangeRate: dec(1), totalAmount: dec(600), discountTotal: dec(0), taxableAmount: dec(600), taxAmount: dec('90.00'), netAmount: dec('690.00'), baseNetAmount: dec('690.00'),
+      paidAmount: dec('690.00'), paymentType: 'cash',
+      taxConfigId: 1, taxCode: 'VAT15', taxName: 'ضريبة 15%', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+    },
+  ];
+
+  // Sales Return in June with branchId=null & warehouseId=null referencing invoiceSales#2 (branchId=1) -> parent fallback!
+  const salesReturns = [
+    {
+      id: 1, returnNo: 401, date: new Date('2026-06-20T00:00:00Z'), status: 'posted', branchId: null, warehouseId: null, saleId: 2,
+      exchangeRate: dec(1), totalAmount: dec(100), discountTotal: dec(0), taxableAmount: dec(100), taxAmount: dec('15.00'), netAmount: dec('115.00'), baseNetAmount: dec('115.00'),
       taxConfigId: 1, taxCode: 'VAT15', taxName: 'ضريبة 15%', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
     },
   ];
@@ -68,7 +93,9 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
   const expenses = [
     {
       id: 1, no: 301, date: new Date('2026-06-15T00:00:00Z'), status: 'posted', branchId: 1,
-      exchangeRate: dec(1), taxableAmount: dec(200), taxAmount: dec('10.00'), netAmount: dec('210.00'),
+      expenseAccountId: 22, expenseAccount: { id: 22, code: '5201', name: 'مصروفات عامة' },
+      paymentMode: 'PAID', category: 'مصروفات', description: 'مصروف يونيو',
+      exchangeRate: dec(1), amount: dec(200), taxableAmount: dec(200), taxAmount: dec('10.00'), netAmount: dec('210.00'), baseNetAmount: dec('210.00'),
       taxConfigId: 2, taxCode: 'VAT5', taxName: 'ضريبة 5%', taxRate: dec('0.05'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false,
       journalEntryId: 5,
     },
@@ -80,6 +107,8 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
     { id: 3, entryNo: 3, date: new Date('2026-06-05T00:00:00Z'), sourceType: 'INVOICE_PURCHASE', sourceId: 2, branchId: 1, status: 'posted', reversalOfId: null, description: 'شراء يونيو' },
     { id: 4, entryNo: 4, date: new Date('2026-06-10T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 2, branchId: 1, status: 'posted', reversalOfId: null, description: 'بيع يونيو' },
     { id: 5, entryNo: 5, date: new Date('2026-06-15T00:00:00Z'), sourceType: 'EXPENSE', sourceId: 1, branchId: 1, status: 'posted', reversalOfId: null, description: 'مصروف يونيو' },
+    { id: 6, entryNo: 6, date: new Date('2026-06-20T00:00:00Z'), sourceType: 'SALES_RETURN', sourceId: 1, branchId: null, status: 'posted', reversalOfId: null, description: 'مرتجع مبيعات يونيو' },
+    { id: 7, entryNo: 7, date: new Date('2026-06-22T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: 1, status: 'posted', reversalOfId: null, description: 'رسوم بلدية غير مستردة' },
   ];
 
   const journalLines = [
@@ -103,6 +132,13 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
     { id: 13, journalEntryId: 5, accountId: 22, debit: dec('200.00'), credit: dec(0), branchId: 1 },
     { id: 14, journalEntryId: 5, accountId: 13, debit: dec('10.00'), credit: dec(0), branchId: 1 },
     { id: 15, journalEntryId: 5, accountId: 1, debit: dec(0), credit: dec('210.00'), branchId: 1 },
+    // JE 6: Sales Return 100 + Tax 15 = Cash 115
+    { id: 16, journalEntryId: 6, accountId: 20, debit: dec('100.00'), credit: dec(0), branchId: null },
+    { id: 17, journalEntryId: 6, accountId: 10, debit: dec('15.00'), credit: dec(0), branchId: null },
+    { id: 18, journalEntryId: 6, accountId: 1, debit: dec(0), credit: dec('115.00'), branchId: null },
+    // JE 7: Decoy expense 50 on account 5299 ("ضريبة بلدية") -> MUST NOT pollute Tax Reconciliation!
+    { id: 19, journalEntryId: 7, accountId: 23, debit: dec('50.00'), credit: dec(0), branchId: 1 },
+    { id: 20, journalEntryId: 7, accountId: 1, debit: dec(0), credit: dec('50.00'), branchId: 1 },
   ];
 
   const user = {
@@ -112,21 +148,36 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
       role: {
         name: 'مدير النظام',
         rolePermissions: [
-          '*:*', 'chart_of_accounts:view', 'reports_financial:view', 'reports_tax:view', 'reports_tax:print', 'settings_branches:view',
+          '*:*', 'dashboard:view', 'chart_of_accounts:view', 'reports_financial:view', 'reports_tax:view', 'reports_tax:print', 'reports_aging:view', 'settings_branches:view',
         ].map((code) => ({ permission: { code, name: code } })),
       },
     }],
   };
 
+  const filterByDate = (arr: any[], f: any) =>
+    arr.filter((s) => {
+      const iso = s.date.toISOString().slice(0, 10);
+      if (f?.gte && iso < new Date(f.gte).toISOString().slice(0, 10)) return false;
+      if (f?.lte && iso > new Date(f.lte).toISOString().slice(0, 10)) return false;
+      return true;
+    });
+
   p.user = { findUnique: async () => user };
-  p.revokedToken = {
-    findUnique: async () => null,
-    deleteMany: async () => ({ count: 0 }),
-  };
+  p.revokedToken = { findUnique: async () => null, deleteMany: async () => ({ count: 0 }) };
   p.branch = { findMany: async () => [{ id: 1, no: 1, name: 'الفرع الرئيسي' }] };
   p.warehouse = { findMany: async () => [{ id: 1, branchId: 1 }] };
+  p.customer = { findMany: async () => [], findUnique: async () => null };
+  p.supplier = { findMany: async () => [], findUnique: async () => null };
+  p.currency = { findMany: async () => [{ id: 1, code: 'SAR', name: 'ريال', isDefault: true, exchangeRate: dec(1) }] };
   p.account = {
-    findMany: async () => accounts,
+    findMany: async (args?: any) => {
+      const where = args?.where;
+      return accounts.filter((a) => {
+        if (!where) return true;
+        if (Array.isArray(where.code?.in)) return where.code.in.includes(a.code);
+        return true;
+      });
+    },
     findUnique: async (args: any) => accounts.find((a) => a.id === args?.where?.id) ?? null,
   };
   p.systemAccountMap = {
@@ -138,40 +189,19 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
   };
   p.taxConfig = { findMany: async () => taxConfigs };
   p.invoiceSales = {
-    findMany: async (args?: any) => {
-      const f = args?.where?.date;
-      return invoiceSales.filter((s) => {
-        const iso = s.date.toISOString().slice(0, 10);
-        if (f?.gte && iso < new Date(f.gte).toISOString().slice(0, 10)) return false;
-        if (f?.lte && iso > new Date(f.lte).toISOString().slice(0, 10)) return false;
-        return true;
-      });
-    },
+    findMany: async (args?: any) =>
+      filterByDate(invoiceSales, args?.where?.date).map((s) => ({ ...s, customer: s.customer ?? null, items: s.items ?? [] })),
   };
   p.invoicePurchase = {
-    findMany: async (args?: any) => {
-      const f = args?.where?.date;
-      return invoicePurchases.filter((s) => {
-        const iso = s.date.toISOString().slice(0, 10);
-        if (f?.gte && iso < new Date(f.gte).toISOString().slice(0, 10)) return false;
-        if (f?.lte && iso > new Date(f.lte).toISOString().slice(0, 10)) return false;
-        return true;
-      });
-    },
+    findMany: async (args?: any) =>
+      filterByDate(invoicePurchases, args?.where?.date).map((s) => ({ ...s, supplier: s.supplier ?? null, items: s.items ?? [] })),
   };
-  p.salesReturn = { findMany: async () => [] };
+  p.salesReturn = {
+    findMany: async (args?: any) =>
+      filterByDate(salesReturns, args?.where?.date).map((s) => ({ ...s, customer: s.customer ?? null, items: s.items ?? [] })),
+  };
   p.purchaseReturn = { findMany: async () => [] };
-  p.expense = {
-    findMany: async (args?: any) => {
-      const f = args?.where?.date;
-      return expenses.filter((s) => {
-        const iso = s.date.toISOString().slice(0, 10);
-        if (f?.gte && iso < new Date(f.gte).toISOString().slice(0, 10)) return false;
-        if (f?.lte && iso > new Date(f.lte).toISOString().slice(0, 10)) return false;
-        return true;
-      });
-    },
-  };
+  p.expense = { findMany: async (args?: any) => filterByDate(expenses, args?.where?.date) };
   p.journalEntry = {
     findMany: async () => journalEntries.map((j) => ({ ...j, lines: journalLines.filter((l) => l.journalEntryId === j.id) })),
   };
@@ -188,6 +218,17 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
   p.paymentVoucher = { findMany: async () => [] };
   p.inventoryAdjustment = { findMany: async () => [] };
   p.warehouseTransfer = { findMany: async () => [] };
+  p.inventoryPolicy = {
+    findUnique: async () => ({ id: 1, key: 'DEFAULT', costingMethod: 'FIFO', allowNegativeStock: false, expiryAlertDays: 30 }),
+  };
+  p.financialPeriod = { findMany: async () => [] };
+  p.stockCountSession = { findMany: async () => [] };
+  p.stockReservation = { findMany: async () => [] };
+  p.stockAlert = { findMany: async () => [] };
+  p.product = { findMany: async () => [], count: async () => 0 };
+  p.productBatch = { findMany: async () => [] };
+  p.productStock = { findMany: async () => [] };
+  p.stockMovement = { findMany: async () => [] };
   p.auditLog = { create: async () => ({ id: 1 }) };
 
   const app = createApp();
@@ -206,43 +247,97 @@ test('Parity Contract: External HTTP routes match Android Local Mode golden scen
     const { token } = (await loginRes.json()) as any;
     const headers = { Authorization: `Bearer ${token}` };
 
-    const taxDto: any = await (await fetch(`${baseUrl}/reports/tax?fromDate=2026-06-01&toDate=2026-06-30&branchId=1`, { headers })).json();
-    assert.equal(taxDto.netOutputTaxDecimal, '90.00');
-    assert.equal(taxDto.netRecoverableInputTaxDecimal, '30.00');
-    assert.equal(taxDto.netTaxPayableDecimal, '60.00');
+    const qs = `fromDate=${gp.fromDate}&toDate=${gp.toDate}&branchId=${gp.branchId}`;
 
-    const reconDto: any = await (await fetch(`${baseUrl}/reports/tax-reconciliation?fromDate=2026-06-01&toDate=2026-06-30&branchId=1`, { headers })).json();
-    assert.equal(reconDto.isFullyReconciled, true);
-    assert.equal(reconDto.outputTaxGlBalanceDecimal, '90.00');
-    assert.equal(reconDto.inputTaxGlBalanceDecimal, '30.00');
-    assert.equal(reconDto.netGlPayableDecimal, '60.00');
-    assert.equal(reconDto.glOpeningNetPayableDecimal, '50.00');
-    assert.equal(reconDto.glClosingNetPayableDecimal, '110.00');
+    // 1. Tax Report (with non-61* systemTag & return fallback)
+    const taxDto: any = await (await fetch(`${baseUrl}/reports/tax?${qs}`, { headers })).json();
+    assert.equal(taxDto.netOutputTaxDecimal, gp.expected.taxReport.netOutputTaxDecimal);
+    assert.equal(taxDto.netRecoverableInputTaxDecimal, gp.expected.taxReport.netRecoverableInputTaxDecimal);
+    assert.equal(taxDto.netTaxPayableDecimal, gp.expected.taxReport.netTaxPayableDecimal);
+    for (const excluded of gp.expected.taxReport.excludedAccountCodes) {
+      assert.equal(taxDto.byAccount.some((b: any) => b.accountCode === excluded), false);
+    }
 
-    const tbDto: any = await (await fetch(`${baseUrl}/reports/trial-balance?fromDate=2026-06-01&toDate=2026-06-30&branchId=1`, { headers })).json();
-    assert.equal(tbDto.isBalanced, true);
-    assert.equal(tbDto.differenceDecimal, '0.00');
+    // 2. Tax Reconciliation Report
+    const reconDto: any = await (await fetch(`${baseUrl}/reports/tax-reconciliation?${qs}`, { headers })).json();
+    assert.equal(reconDto.isFullyReconciled, gp.expected.taxReconciliation.isFullyReconciled);
+    assert.equal(reconDto.outputTaxGlBalanceDecimal, gp.expected.taxReconciliation.outputTaxGlBalanceDecimal);
+    assert.equal(reconDto.inputTaxGlBalanceDecimal, gp.expected.taxReconciliation.inputTaxGlBalanceDecimal);
+    assert.equal(reconDto.netGlPayableDecimal, gp.expected.taxReconciliation.netGlPayableDecimal);
+    assert.equal(reconDto.glOpeningNetPayableDecimal, gp.expected.taxReconciliation.glOpeningNetPayableDecimal);
+    assert.equal(reconDto.glClosingNetPayableDecimal, gp.expected.taxReconciliation.glClosingNetPayableDecimal);
+    assert.equal(reconDto.hasBranchResolutionIssues, gp.expected.taxReconciliation.hasBranchResolutionIssues);
+    assert.equal(reconDto.glBalanceCheckSupported, true);
+    assert.equal(reconDto.glBalanceCheckApplied, false);
 
-    const glDto: any = await (await fetch(`${baseUrl}/reports/general-ledger?accountId=13&fromDate=2026-06-01&toDate=2026-06-30&branchId=1`, { headers })).json();
-    assert.equal(glDto.openingBalanceDecimal, '100.00');
-    assert.equal(glDto.totalDebitDecimal, '30.00');
-    assert.equal(glDto.closingBalanceDecimal, '130.00');
+    // 3. Trial Balance & General Ledger & Account Ledger & Accounts Tree
+    const tbDto: any = await (await fetch(`${baseUrl}/reports/trial-balance?${qs}`, { headers })).json();
+    assert.equal(tbDto.isBalanced, gp.expected.trialBalance.isBalanced);
+    assert.equal(tbDto.differenceDecimal, gp.expected.trialBalance.differenceDecimal);
 
-    const accLedgerDto: any = await (await fetch(`${baseUrl}/accounts/13/ledger?fromDate=2026-06-01&toDate=2026-06-30&branchId=1`, { headers })).json();
-    assert.equal(accLedgerDto.openingBalanceDecimal, '100.00');
-    assert.equal(accLedgerDto.closingBalanceDecimal, '130.00');
+    const glDto: any = await (await fetch(`${baseUrl}/reports/general-ledger?accountId=13&${qs}`, { headers })).json();
+    assert.equal(glDto.openingBalanceDecimal, gp.expected.vat5InputLedger.openingBalanceDecimal);
+    assert.equal(glDto.totalDebitDecimal, gp.expected.vat5InputLedger.totalDebitDecimal);
+    assert.equal(glDto.closingBalanceDecimal, gp.expected.vat5InputLedger.closingBalanceDecimal);
 
-    const accountsArr: any[] = await (await fetch(`${baseUrl}/accounts?branchId=1`, { headers })).json();
-    const vat5InAcc = accountsArr.find((a) => a.code === '6104');
-    assert.equal(vat5InAcc.balanceDecimal, '130.00');
+    const accLedgerDto: any = await (await fetch(`${baseUrl}/accounts/13/ledger?${qs}`, { headers })).json();
+    assert.equal(accLedgerDto.openingBalanceDecimal, gp.expected.vat5InputLedger.openingBalanceDecimal);
+    assert.equal(accLedgerDto.closingBalanceDecimal, gp.expected.vat5InputLedger.closingBalanceDecimal);
 
-    // CSV export parity route
-    const csvRes = await fetch(`${baseUrl}/reports/export?reportType=tax-reconciliation&format=csv&fromDate=2026-06-01&toDate=2026-06-30&branchId=1`, { headers });
+    const accountsArr: any[] = await (await fetch(`${baseUrl}/accounts?branchId=${gp.branchId}`, { headers })).json();
+    const vat5InAcc = accountsArr.find((a) => a.code === np.configInput.code);
+    assert.equal(vat5InAcc.balanceDecimal, gp.expected.vat5InputLedger.closingBalanceDecimal);
+
+    // 4. Financial, Aging, Cash-Bank & Dashboard Summary branchId + *Decimal parity
+    const finDto: any = await (await fetch(`${baseUrl}/reports/financial?branchId=${gp.branchId}`, { headers })).json();
+    assert.equal(typeof finDto.totalRevenueDecimal, 'string');
+    assert.equal(typeof finDto.totalAssetsDecimal, 'string');
+
+    const agingDto: any = await (await fetch(`${baseUrl}/reports/aging?branchId=${gp.branchId}`, { headers })).json();
+    assert.equal(agingDto.branchId, gp.expected.agingReport.branchId);
+    assert.equal(agingDto.grandTotalDecimal, gp.expected.agingReport.grandTotalDecimal);
+
+    const cashBankDto: any = await (await fetch(`${baseUrl}/reports/cash-bank?branchId=${gp.branchId}`, { headers })).json();
+    assert.equal(cashBankDto.branchId, gp.expected.cashBankSummary.branchId);
+    assert.equal(typeof cashBankDto.totalNetBalanceDecimal, 'string');
+
+    const dashRes = await fetch(`${baseUrl}/dashboard/summary?branchId=${gp.branchId}&fromDate=${gp.fromDate}&toDate=${gp.toDate}`, { headers });
+    assert.equal(dashRes.status, 200);
+    const dashDto: any = await dashRes.json();
+    assert.equal(typeof dashDto.totalSalesDecimal, 'string');
+
+    // 5. CSV export parity route
+    const csvRes = await fetch(`${baseUrl}/reports/export?reportType=tax-reconciliation&format=csv&${qs}`, { headers });
     assert.equal(csvRes.status, 200);
     const csvBody = await csvRes.text();
-    assert.ok(csvBody.includes('90.00'));
-    assert.ok(csvBody.includes('30.00'));
-    assert.ok(csvBody.includes('130.00'));
+    assert.ok(csvBody.includes(gp.expected.taxReconciliation.outputTaxGlBalanceDecimal));
+    assert.ok(csvBody.includes(gp.expected.taxReconciliation.inputTaxGlBalanceDecimal));
+    assert.ok(csvBody.includes(gp.expected.vat5InputLedger.closingBalanceDecimal));
+
+    // 6. Strict REST branchId HTTP 400 validation & empty-to-null parity across all endpoints
+    const strictEndpoints = [
+      '/accounts',
+      '/accounts/13/ledger',
+      '/reports/tax-reconciliation',
+      '/reports/tax',
+      '/reports/trial-balance',
+      '/reports/aging',
+      '/reports/cash-bank',
+      '/reports/financial',
+      '/dashboard/summary',
+    ];
+    for (const ep of strictEndpoints) {
+      const emptyRes = await fetch(`${baseUrl}${ep}?${fixtures.strictBranchValidation.emptyBranchQuery}`, { headers });
+      assert.equal(emptyRes.status, 200, `${ep}?branchId= must treat empty param as null (HTTP 200)`);
+
+      const dupRes = await fetch(`${baseUrl}${ep}?${fixtures.strictBranchValidation.duplicateBranchQuery}`, { headers });
+      assert.equal(dupRes.status, 400, `${ep} duplicate branchId must return HTTP 400`);
+
+      for (const bad of fixtures.strictBranchValidation.invalidBranchIds) {
+        const res = await fetch(`${baseUrl}${ep}?branchId=${encodeURIComponent(bad)}`, { headers });
+        assert.equal(res.status, 400, `${ep}?branchId=${JSON.stringify(bad)} must return HTTP 400`);
+      }
+    }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -82,6 +82,8 @@ class LocalAccountingApiServer(
     companion object {
         private const val MAX_HEADER_BYTES = 32 * 1024
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+        internal const val DUPLICATE_QUERY_SENTINEL = "\u0000__DUPLICATE__"
+        private val STRICT_POSITIVE_INT_REGEX = Regex("^[1-9]\\d*$")
         private val VALID_PAYMENT_TYPES = setOf("cash", "credit", "transfer")
     }
 
@@ -324,6 +326,21 @@ class LocalAccountingApiServer(
         return id
     }
 
+    internal fun parseStrictOptionalPositiveId(raw: String?, label: String = "المعرف"): Int? {
+        if (raw == null || raw.isEmpty()) return null
+        if (raw == DUPLICATE_QUERY_SENTINEL) {
+            throw HttpValidationException("تكرار معامل $label غير مسموح به")
+        }
+        if (!STRICT_POSITIVE_INT_REGEX.matches(raw)) {
+            throw HttpValidationException("قيمة $label غير صالحة")
+        }
+        val n = raw.toLongOrNull() ?: throw HttpValidationException("قيمة $label غير صالحة")
+        if (n <= 0L || n > Int.MAX_VALUE.toLong()) {
+            throw HttpValidationException("قيمة $label غير صالحة")
+        }
+        return n.toInt()
+    }
+
     private fun UserEntity.toDto(): UserDto = UserDto(
         id = id,
         no = no,
@@ -413,12 +430,15 @@ class LocalAccountingApiServer(
         if (rawQuery.isBlank()) return emptyMap()
         val result = linkedMapOf<String, String>()
         for (pair in rawQuery.split("&")) {
+            if (pair.isEmpty()) continue
             val eqIdx = pair.indexOf('=')
             val k = if (eqIdx >= 0) pair.substring(0, eqIdx) else pair
             val v = if (eqIdx >= 0) pair.substring(eqIdx + 1) else ""
             val dk = runCatching { URLDecoder.decode(k, "UTF-8") }.getOrDefault(k).trim()
-            val dv = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v).trim()
-            if (dk.isNotBlank()) result[dk] = dv
+            val dv = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+            if (dk.isNotBlank()) {
+                result[dk] = if (result.containsKey(dk)) DUPLICATE_QUERY_SENTINEL else dv
+            }
         }
         return result
     }
@@ -566,13 +586,13 @@ class LocalAccountingApiServer(
                 method == "GET" && path == "/auth/me" -> 200 to toJson(auth.dto)
                 method == "GET" && path == "/dashboard/summary" -> {
                     auth.requireView(AppSection.DASHBOARD)
-                    val reqBranch = queryParams["branchId"]?.let { parsePositiveId(it) }
+                    val reqBranch = parseStrictOptionalPositiveId(queryParams["branchId"], "الفرع")
                     if (reqBranch != null) auth.requireBranchMatch(reqBranch)
                     val effBranch = if (auth.canAccessAllBranches) reqBranch else auth.entity.branchId
-                    val reqWh = queryParams["warehouseId"]?.let { parsePositiveId(it) }
+                    val reqWh = parseStrictOptionalPositiveId(queryParams["warehouseId"], "المستودع")
                     if (reqWh != null) auth.requireBranchMatch(resolveWarehouseBranchId(reqWh))
-                    val fromDate = queryParams["fromDate"]?.takeIf { it.isNotBlank() }
-                    val toDate = queryParams["toDate"]?.takeIf { it.isNotBlank() }
+                    val fromDate = queryParams["fromDate"]?.trim()?.takeIf { it.isNotEmpty() }
+                    val toDate = queryParams["toDate"]?.trim()?.takeIf { it.isNotEmpty() }
                     200 to toJson(engine.getDashboardSummary(fromDate, toDate, effBranch, reqWh))
                 }
                 method == "GET" && path == "/sequences/next" -> 200 to toJson(engine.getNextNumbers())
@@ -1406,7 +1426,7 @@ class LocalAccountingApiServer(
                 AppSection.REPORTS_FINANCIAL,
                 AppSection.REPORTS_AGING
             )
-            val qBranch = queryParams["branchId"]?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull()
+            val qBranch = parseStrictOptionalPositiveId(queryParams["branchId"], "الفرع")
             if (qBranch != null) auth.requireBranchMatch(qBranch)
             val effectiveBranch = if (auth.canAccessAllBranches) qBranch else auth.entity.branchId
             200 to listToJson(phase2.getAccounts(effectiveBranch))
@@ -1419,11 +1439,13 @@ class LocalAccountingApiServer(
         method == "GET" && path.startsWith("/accounts/") && path.endsWith("/ledger") -> {
             auth.requireAnyView(AppSection.CHART_OF_ACCOUNTS, AppSection.REPORTS_FINANCIAL)
             val id = parsePositiveId(path.removePrefix("/accounts/").removeSuffix("/ledger"))
-            val qBranch = queryParams["branchId"]?.trim()?.takeIf { it.isNotEmpty() }?.toIntOrNull()
+            val qBranch = parseStrictOptionalPositiveId(queryParams["branchId"], "الفرع")
             if (qBranch != null) auth.requireBranchMatch(qBranch)
             val effectiveBranch = if (auth.canAccessAllBranches) qBranch else auth.entity.branchId
-            val fromParam = queryParams["from"] ?: queryParams["fromDate"]
-            val toParam = queryParams["to"] ?: queryParams["toDate"]
+            val fromParam = queryParams["from"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: queryParams["fromDate"]?.trim()?.takeIf { it.isNotEmpty() }
+            val toParam = queryParams["to"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: queryParams["toDate"]?.trim()?.takeIf { it.isNotEmpty() }
             200 to toJson(phase2.getAccountLedger(id, fromParam, toParam, effectiveBranch))
         }
         method == "POST" && path.startsWith("/accounts/") && path.endsWith("/toggle-active") -> {
@@ -1700,17 +1722,30 @@ class LocalAccountingApiServer(
                 AppSection.REPORTS_PRODUCTS,
                 AppSection.REPORTS_AGING
             )
+            val qBranch = parseStrictOptionalPositiveId(queryParams["branchId"], "الفرع")
+            if (qBranch != null) auth.requireBranchMatch(qBranch)
             200 to toJson(engine.getFinancialReport())
         }
         method == "GET" && path == "/reports/aging" -> {
             auth.requireAnyView(AppSection.REPORTS_AGING, AppSection.REPORTS_CUSTOMERS, AppSection.REPORTS_SUPPLIERS, AppSection.REPORTS_FINANCIAL)
-            val type = queryParams["type"] ?: "customer"
-            val asOf = queryParams["asOf"]
-            200 to toJson(phase2.getAgingReport(type, asOf))
+            val qBranch = parseStrictOptionalPositiveId(queryParams["branchId"], "الفرع")
+            if (qBranch != null) auth.requireBranchMatch(qBranch)
+            val effectiveBranch = if (auth.canAccessAllBranches) qBranch else auth.entity.branchId
+            val type = queryParams["type"]?.trim()?.takeIf { it.isNotEmpty() } ?: "customer"
+            val asOf = queryParams["asOf"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: queryParams["asOfDate"]?.trim()?.takeIf { it.isNotEmpty() }
+            200 to toJson(phase2.getAgingReport(type, asOf, effectiveBranch))
         }
         method == "GET" && path == "/reports/cash-bank" -> {
             auth.requireAnyView(AppSection.REPORTS_AGING, AppSection.REPORTS_FINANCIAL, AppSection.RECEIPT_VOUCHERS, AppSection.PAYMENT_VOUCHERS)
-            200 to toJson(phase2.getCashBankSummary(queryParams["from"], queryParams["to"]))
+            val qBranch = parseStrictOptionalPositiveId(queryParams["branchId"], "الفرع")
+            if (qBranch != null) auth.requireBranchMatch(qBranch)
+            val effectiveBranch = if (auth.canAccessAllBranches) qBranch else auth.entity.branchId
+            val fromDate = queryParams["from"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: queryParams["fromDate"]?.trim()?.takeIf { it.isNotEmpty() }
+            val toDate = queryParams["to"]?.trim()?.takeIf { it.isNotEmpty() }
+                ?: queryParams["toDate"]?.trim()?.takeIf { it.isNotEmpty() }
+            200 to toJson(phase2.getCashBankSummary(fromDate, toDate, effectiveBranch))
         }
         method == "GET" && path == "/audit-logs" -> {
             auth.requireAnyView(AppSection.SETTINGS_USERS, AppSection.SETTINGS_GENERAL)

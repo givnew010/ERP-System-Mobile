@@ -17,6 +17,7 @@ import {
   parseBody,
   parseListQuery,
   parsePositiveId,
+  parseStrictOptionalPositiveId,
   paymentVoucherSchema,
   receiptVoucherSchema,
   reopenPeriodSchema,
@@ -89,12 +90,9 @@ phase2Routes.get(
   ]),
   asyncHandler(async (req, res) => {
     const auth = req.auth!;
-    const rawBranch = typeof req.query.branchId === 'string' && req.query.branchId.trim() !== '' ? Number(req.query.branchId) : null;
-    if (rawBranch !== null) {
-      if (!Number.isInteger(rawBranch) || rawBranch <= 0) {
-        return res.status(400).json({ error: 'قيمة الفرع غير صالحة' });
-      }
-      if (!(await enforceBranchAccess(req, res, rawBranch))) return;
+    const rawBranch = parseStrictOptionalPositiveId(req.query.branchId, 'الفرع');
+    if (rawBranch !== null && !(await enforceBranchAccess(req, res, rawBranch))) {
+      return;
     }
     const branchId = canAccessAllBranches(auth) ? rawBranch : auth.branchId;
     res.json(await getAccountsTree(branchId));
@@ -163,12 +161,9 @@ phase2Routes.get(
         : typeof req.query.toDate === 'string'
           ? req.query.toDate
           : null;
-    const rawBranch = typeof req.query.branchId === 'string' && req.query.branchId.trim() !== '' ? Number(req.query.branchId) : null;
-    if (rawBranch !== null) {
-      if (!Number.isInteger(rawBranch) || rawBranch <= 0) {
-        return res.status(400).json({ error: 'قيمة الفرع غير صالحة' });
-      }
-      if (!(await enforceBranchAccess(req, res, rawBranch))) return;
+    const rawBranch = parseStrictOptionalPositiveId(req.query.branchId, 'الفرع');
+    if (rawBranch !== null && !(await enforceBranchAccess(req, res, rawBranch))) {
+      return;
     }
     const branchId = canAccessAllBranches(auth) ? rawBranch : auth.branchId;
     res.json(await getAccountLedger(id, fromDate, toDate, branchId));
@@ -742,7 +737,11 @@ phase2Routes.get(
         : typeof req.query.asOfDate === 'string'
           ? req.query.asOfDate
           : null;
-    const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
+    const rawBranch = parseStrictOptionalPositiveId(req.query.branchId, 'الفرع');
+    if (rawBranch !== null && !(await enforceBranchAccess(req, res, rawBranch))) {
+      return;
+    }
+    const branchId = canAccessAllBranches(auth) ? rawBranch : auth.branchId;
     res.json(await getAgingReport(type, asOf, branchId));
   })
 );
@@ -769,7 +768,11 @@ phase2Routes.get(
         : typeof req.query.toDate === 'string'
           ? req.query.toDate
           : null;
-    const branchId = canAccessAllBranches(auth) ? null : auth.branchId;
+    const rawBranch = parseStrictOptionalPositiveId(req.query.branchId, 'الفرع');
+    if (rawBranch !== null && !(await enforceBranchAccess(req, res, rawBranch))) {
+      return;
+    }
+    const branchId = canAccessAllBranches(auth) ? rawBranch : auth.branchId;
     res.json(await getCashBankSummary(fromDate, toDate, branchId));
   })
 );

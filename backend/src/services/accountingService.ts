@@ -263,6 +263,7 @@ export interface JournalLineSpec {
   customerId?: number | null;
   supplierId?: number | null;
   invoiceNo?: number | null;
+  branchId?: number | null;
   note?: string | null;
 }
 
@@ -365,7 +366,7 @@ export async function createBalancedJournalEntry(
           customerId: l.customerId ?? null,
           supplierId: l.supplierId ?? null,
           invoiceNo: l.invoiceNo ?? null,
-          branchId: params.branchId ?? null,
+          branchId: l.branchId ?? params.branchId ?? null,
           note: l.note ?? null,
         })),
       },
@@ -678,7 +679,7 @@ export async function postSalesInvoice(
       },
     ];
     if (baseTax > 0) {
-      const groupedTax = new Map<number, { baseAmt: number; foreignAmt: number }>();
+      const groupedTax = new Map<number, { baseAmt: Prisma.Decimal; foreignAmt: Prisma.Decimal }>();
       const resolveOutAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
           const tc = await tx.taxConfig.findUnique({ where: { id: tcId } });
@@ -691,37 +692,52 @@ export async function postSalesInvoice(
       };
       if (invoice.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
         for (const it of invoice.items) {
-          const itemTaxForeign = Number(it.taxAmount ?? 0);
-          if (itemTaxForeign <= 0) continue;
+          const itemTaxForeign = dec(it.taxAmount ?? 0);
+          if (itemTaxForeign.lte(0)) continue;
           const accId = await resolveOutAcc(it.taxConfigId ?? invoice.taxConfigId);
-          const cur = groupedTax.get(accId) ?? { baseAmt: 0, foreignAmt: 0 };
+          const cur = groupedTax.get(accId) ?? {
+            baseAmt: new Prisma.Decimal(0),
+            foreignAmt: new Prisma.Decimal(0),
+          };
           groupedTax.set(accId, {
-            baseAmt: roundMoney(cur.baseAmt + toBaseAmount(itemTaxForeign, fxRate)),
-            foreignAmt: roundMoney(cur.foreignAmt + itemTaxForeign),
+            baseAmt: cur.baseAmt.add(itemTaxForeign.mul(dec(fxRate))),
+            foreignAmt: cur.foreignAmt.add(itemTaxForeign),
           });
         }
       }
+      const roundedGroupedTax = new Map<number, { baseAmt: Prisma.Decimal; foreignAmt: number }>();
       if (groupedTax.size === 0) {
         const accId = await resolveOutAcc(invoice.taxConfigId);
-        groupedTax.set(accId, { baseAmt: baseTax, foreignAmt: roundMoney(invoice.taxAmount) });
+        roundedGroupedTax.set(accId, {
+          baseAmt: dec(baseTax),
+          foreignAmt: roundMoney(invoice.taxAmount),
+        });
       } else {
-        const sumBase = roundMoney([...groupedTax.values()].reduce((s, v) => s + v.baseAmt, 0));
-        const taxDiff = roundMoney(baseTax - sumBase);
-        if (taxDiff !== 0) {
-          const firstKey = groupedTax.keys().next().value as number;
-          const firstVal = groupedTax.get(firstKey)!;
-          groupedTax.set(firstKey, {
-            baseAmt: roundMoney(firstVal.baseAmt + taxDiff),
+        let sumBaseDec = new Prisma.Decimal(0);
+        for (const [accId, amt] of groupedTax.entries()) {
+          const b = amt.baseAmt.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+          sumBaseDec = sumBaseDec.add(b);
+          roundedGroupedTax.set(accId, {
+            baseAmt: b,
+            foreignAmt: amt.foreignAmt.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+          });
+        }
+        const taxDiffDec = dec(baseTax).sub(sumBaseDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        if (!taxDiffDec.isZero()) {
+          const firstKey = roundedGroupedTax.keys().next().value as number;
+          const firstVal = roundedGroupedTax.get(firstKey)!;
+          roundedGroupedTax.set(firstKey, {
+            baseAmt: firstVal.baseAmt.add(taxDiffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
             foreignAmt: firstVal.foreignAmt,
           });
         }
       }
-      for (const [accId, amt] of groupedTax.entries()) {
-        if (amt.baseAmt <= 0) continue;
+      for (const [accId, amt] of roundedGroupedTax.entries()) {
+        if (amt.baseAmt.lte(0)) continue;
         lines.push({
           accountId: accId,
           debit: 0,
-          credit: amt.baseAmt,
+          credit: amt.baseAmt.toNumber(),
           currencyId: currency.id,
           exchangeRate: fxRate,
           foreignDebit: 0,
@@ -1040,7 +1056,7 @@ export async function postPurchaseInvoice(
       },
     ];
     if (baseTax > 0) {
-      const groupedTax = new Map<number, { baseAmt: number; foreignAmt: number }>();
+      const groupedTax = new Map<number, { baseAmt: Prisma.Decimal; foreignAmt: Prisma.Decimal }>();
       const resolveInAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
           const tc = await tx.taxConfig.findUnique({ where: { id: tcId } });
@@ -1053,36 +1069,51 @@ export async function postPurchaseInvoice(
       };
       if (invoice.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
         for (const it of invoice.items) {
-          const itemTaxForeign = Number(it.taxAmount ?? 0);
-          if (itemTaxForeign <= 0) continue;
+          const itemTaxForeign = dec(it.taxAmount ?? 0);
+          if (itemTaxForeign.lte(0)) continue;
           const accId = await resolveInAcc(it.taxConfigId ?? invoice.taxConfigId);
-          const cur = groupedTax.get(accId) ?? { baseAmt: 0, foreignAmt: 0 };
+          const cur = groupedTax.get(accId) ?? {
+            baseAmt: new Prisma.Decimal(0),
+            foreignAmt: new Prisma.Decimal(0),
+          };
           groupedTax.set(accId, {
-            baseAmt: roundMoney(cur.baseAmt + toBaseAmount(itemTaxForeign, fxRate)),
-            foreignAmt: roundMoney(cur.foreignAmt + itemTaxForeign),
+            baseAmt: cur.baseAmt.add(itemTaxForeign.mul(dec(fxRate))),
+            foreignAmt: cur.foreignAmt.add(itemTaxForeign),
           });
         }
       }
+      const roundedGroupedTax = new Map<number, { baseAmt: Prisma.Decimal; foreignAmt: number }>();
       if (groupedTax.size === 0) {
         const accId = await resolveInAcc(invoice.taxConfigId);
-        groupedTax.set(accId, { baseAmt: baseTax, foreignAmt: roundMoney(invoice.taxAmount) });
+        roundedGroupedTax.set(accId, {
+          baseAmt: dec(baseTax),
+          foreignAmt: roundMoney(invoice.taxAmount),
+        });
       } else {
-        const sumBase = roundMoney([...groupedTax.values()].reduce((s, v) => s + v.baseAmt, 0));
-        const taxDiff = roundMoney(baseTax - sumBase);
-        if (taxDiff !== 0) {
-          const firstKey = groupedTax.keys().next().value as number;
-          const firstVal = groupedTax.get(firstKey)!;
-          groupedTax.set(firstKey, {
-            baseAmt: roundMoney(firstVal.baseAmt + taxDiff),
+        let sumBaseDec = new Prisma.Decimal(0);
+        for (const [accId, amt] of groupedTax.entries()) {
+          const b = amt.baseAmt.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+          sumBaseDec = sumBaseDec.add(b);
+          roundedGroupedTax.set(accId, {
+            baseAmt: b,
+            foreignAmt: amt.foreignAmt.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+          });
+        }
+        const taxDiffDec = dec(baseTax).sub(sumBaseDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        if (!taxDiffDec.isZero()) {
+          const firstKey = roundedGroupedTax.keys().next().value as number;
+          const firstVal = roundedGroupedTax.get(firstKey)!;
+          roundedGroupedTax.set(firstKey, {
+            baseAmt: firstVal.baseAmt.add(taxDiffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
             foreignAmt: firstVal.foreignAmt,
           });
         }
       }
-      for (const [accId, amt] of groupedTax.entries()) {
-        if (amt.baseAmt <= 0) continue;
+      for (const [accId, amt] of roundedGroupedTax.entries()) {
+        if (amt.baseAmt.lte(0)) continue;
         lines.push({
           accountId: accId,
-          debit: amt.baseAmt,
+          debit: amt.baseAmt.toNumber(),
           credit: 0,
           currencyId: currency.id,
           exchangeRate: fxRate,

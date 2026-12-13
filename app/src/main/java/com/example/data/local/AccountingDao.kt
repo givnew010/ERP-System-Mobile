@@ -669,8 +669,26 @@ interface AccountingDao {
     @Query("SELECT COUNT(*) FROM invoice_sales WHERE taxConfigId = :taxConfigId")
     suspend fun countSalesByTaxConfig(taxConfigId: Int): Int
 
+    @Query("SELECT COUNT(*) FROM invoice_sales_items WHERE taxConfigId = :taxConfigId")
+    suspend fun countSalesItemsByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM sales_returns WHERE taxConfigId = :taxConfigId")
+    suspend fun countSalesReturnsByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM sales_return_items WHERE taxConfigId = :taxConfigId")
+    suspend fun countSalesReturnItemsByTaxConfig(taxConfigId: Int): Int
+
     @Query("SELECT COUNT(*) FROM invoice_purchases WHERE taxConfigId = :taxConfigId")
     suspend fun countPurchasesByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM invoice_purchase_items WHERE taxConfigId = :taxConfigId")
+    suspend fun countPurchaseItemsByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM purchase_returns WHERE taxConfigId = :taxConfigId")
+    suspend fun countPurchaseReturnsByTaxConfig(taxConfigId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM purchase_return_items WHERE taxConfigId = :taxConfigId")
+    suspend fun countPurchaseReturnItemsByTaxConfig(taxConfigId: Int): Int
 
     @Query("SELECT COUNT(*) FROM expenses WHERE taxConfigId = :taxConfigId")
     suspend fun countExpensesByTaxConfig(taxConfigId: Int): Int

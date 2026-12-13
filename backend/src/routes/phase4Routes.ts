@@ -28,7 +28,7 @@ import {
   getTrialBalanceReport,
   ReportFilterInput,
 } from '../services/reportingPhase4Service';
-import { parseBody, parsePositiveId, taxConfigSaveSchema } from '../validation/schemas';
+import { parseBody, parsePositiveId, parseStrictOptionalPositiveId, taxConfigSaveSchema } from '../validation/schemas';
 
 const phase4Routes = Router();
 
@@ -44,12 +44,7 @@ function handleError(res: Response, err: any) {
 }
 
 function optInt(raw: unknown, label: string): number | null {
-  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new DomainError(400, `قيمة ${label} غير صالحة`);
-  }
-  return n;
+  return parseStrictOptionalPositiveId(raw, label);
 }
 
 async function buildFilterFromQuery(req: Request, res: Response): Promise<ReportFilterInput | null> {

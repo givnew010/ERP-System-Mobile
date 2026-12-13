@@ -2125,7 +2125,7 @@ export async function postSalesReturn(
     });
     if (!sr) throw new DomainError(404, 'مردود المبيعات غير موجود');
 
-    await requireActiveWarehouse(sr.warehouseId, tx);
+    const wh = await requireActiveWarehouse(sr.warehouseId, tx);
     const invDate = sr.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
@@ -2210,7 +2210,7 @@ export async function postSalesReturn(
           referenceType: 'SALES_RETURN',
           referenceId: sr.id,
           userId: userId ?? null,
-          branchId: sr.branchId ?? 1,
+          branchId: sr.branchId ?? wh.branchId ?? 1,
           quantity: baseQty,
           quantityBaseIn: baseQty,
           beforeQtyBase: beforeQty,
@@ -2268,7 +2268,7 @@ export async function postSalesReturn(
       },
     ];
     if (baseTax > 0) {
-      const groupedTax = new Map<number, number>();
+      const groupedTax = new Map<number, Prisma.Decimal>();
       const resolveOutAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
           const tc = await tx.taxConfig.findUnique({ where: { id: tcId } });
@@ -2281,27 +2281,33 @@ export async function postSalesReturn(
       };
       if (sr.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
         for (const it of sr.items) {
-          const tAmt = Number(it.taxAmount ?? 0);
-          if (tAmt <= 0) continue;
+          const tAmt = dec(it.taxAmount ?? 0);
+          if (tAmt.lte(0)) continue;
           const accId = await resolveOutAcc(it.taxConfigId ?? sr.taxConfigId);
-          groupedTax.set(accId, roundMoney((groupedTax.get(accId) ?? 0) + toBaseAmount(tAmt, fxRate)));
+          groupedTax.set(accId, (groupedTax.get(accId) ?? new Prisma.Decimal(0)).add(tAmt.mul(dec(fxRate))));
         }
       }
+      const roundedTax = new Map<number, Prisma.Decimal>();
       if (groupedTax.size === 0) {
-        groupedTax.set(await resolveOutAcc(sr.taxConfigId), baseTax);
+        roundedTax.set(await resolveOutAcc(sr.taxConfigId), dec(baseTax));
       } else {
-        const sumG = roundMoney([...groupedTax.values()].reduce((s, v) => s + v, 0));
-        const tDiff = roundMoney(baseTax - sumG);
-        if (tDiff !== 0) {
-          const k = groupedTax.keys().next().value as number;
-          groupedTax.set(k, roundMoney((groupedTax.get(k) ?? 0) + tDiff));
+        let sumG = new Prisma.Decimal(0);
+        for (const [accId, raw] of groupedTax.entries()) {
+          const rounded = raw.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+          sumG = sumG.add(rounded);
+          roundedTax.set(accId, rounded);
+        }
+        const tDiff = dec(baseTax).sub(sumG).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        if (!tDiff.isZero()) {
+          const k = roundedTax.keys().next().value as number;
+          roundedTax.set(k, (roundedTax.get(k) ?? new Prisma.Decimal(0)).add(tDiff).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP));
         }
       }
-      for (const [accId, amt] of groupedTax.entries()) {
-        if (amt <= 0) continue;
+      for (const [accId, amt] of roundedTax.entries()) {
+        if (amt.lte(0)) continue;
         lines.push({
           accountId: accId,
-          debit: amt,
+          debit: amt.toNumber(),
           credit: 0,
           currencyId: currency.id,
           exchangeRate: fxRate,
@@ -2329,13 +2335,14 @@ export async function postSalesReturn(
       );
     }
 
+    const effectiveSrBranchId = sr.branchId ?? wh.branchId ?? null;
     await createBalancedJournalEntry(
       {
         date: invDate,
         description: `ترحيل مردود مبيعات #${sr.invoiceNo ?? sr.id}`,
         sourceType: 'SALES_RETURN',
         sourceId: sr.id,
-        branchId: sr.branchId ?? 1,
+        branchId: effectiveSrBranchId,
         userId,
         createdBy: actorName ?? undefined,
         currencyId: currency.id,
@@ -2533,7 +2540,7 @@ export async function postPurchaseReturn(
       });
     }
     if (baseTax > 0) {
-      const groupedTax = new Map<number, number>();
+      const groupedTax = new Map<number, Prisma.Decimal>();
       const resolveInAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
           const tc = await tx.taxConfig.findUnique({ where: { id: tcId } });
@@ -2546,28 +2553,34 @@ export async function postPurchaseReturn(
       };
       if (pr.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
         for (const it of pr.items) {
-          const tAmt = Number(it.taxAmount ?? 0);
-          if (tAmt <= 0) continue;
+          const tAmt = dec(it.taxAmount ?? 0);
+          if (tAmt.lte(0)) continue;
           const accId = await resolveInAcc(it.taxConfigId ?? pr.taxConfigId);
-          groupedTax.set(accId, roundMoney((groupedTax.get(accId) ?? 0) + toBaseAmount(tAmt, fxRate)));
+          groupedTax.set(accId, (groupedTax.get(accId) ?? new Prisma.Decimal(0)).add(tAmt.mul(dec(fxRate))));
         }
       }
+      const roundedTax = new Map<number, Prisma.Decimal>();
       if (groupedTax.size === 0) {
-        groupedTax.set(await resolveInAcc(pr.taxConfigId), baseTax);
+        roundedTax.set(await resolveInAcc(pr.taxConfigId), dec(baseTax));
       } else {
-        const sumG = roundMoney([...groupedTax.values()].reduce((s, v) => s + v, 0));
-        const tDiff = roundMoney(baseTax - sumG);
-        if (tDiff !== 0) {
-          const k = groupedTax.keys().next().value as number;
-          groupedTax.set(k, roundMoney((groupedTax.get(k) ?? 0) + tDiff));
+        let sumG = new Prisma.Decimal(0);
+        for (const [accId, raw] of groupedTax.entries()) {
+          const rounded = raw.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+          sumG = sumG.add(rounded);
+          roundedTax.set(accId, rounded);
+        }
+        const tDiff = dec(baseTax).sub(sumG).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        if (!tDiff.isZero()) {
+          const k = roundedTax.keys().next().value as number;
+          roundedTax.set(k, (roundedTax.get(k) ?? new Prisma.Decimal(0)).add(tDiff).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP));
         }
       }
-      for (const [accId, amt] of groupedTax.entries()) {
-        if (amt <= 0) continue;
+      for (const [accId, amt] of roundedTax.entries()) {
+        if (amt.lte(0)) continue;
         lines.push({
           accountId: accId,
           debit: 0,
-          credit: amt,
+          credit: amt.toNumber(),
           currencyId: currency.id,
           exchangeRate: fxRate,
           invoiceNo: pr.invoiceNo,
@@ -2576,13 +2589,14 @@ export async function postPurchaseReturn(
       }
     }
 
+    const effectivePrBranchId = pr.branchId ?? wh.branchId ?? null;
     await createBalancedJournalEntry(
       {
         date: invDate,
         description: `ترحيل مردود مشتريات #${pr.invoiceNo ?? pr.id}`,
         sourceType: 'PURCHASE_RETURN',
         sourceId: pr.id,
-        branchId: pr.branchId ?? 1,
+        branchId: effectivePrBranchId,
         userId,
         createdBy: actorName ?? undefined,
         currencyId: currency.id,

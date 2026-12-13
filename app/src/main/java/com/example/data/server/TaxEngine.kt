@@ -11,7 +11,9 @@ import com.example.data.network.TaxConfigSaveRequest
 import com.example.util.DocumentTaxAggregate
 import com.example.util.LineTaxInput
 import com.example.util.LineTaxResult
+import com.example.util.MoneyMath
 import com.example.util.TaxMath
+import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -124,16 +126,25 @@ class TaxEngine(private val db: AppDatabase) {
         }
     }
 
+    private suspend fun countTaxConfigUsage(taxConfigId: Int): Int =
+        dao.countProductsByTaxConfig(taxConfigId) +
+            dao.countSalesByTaxConfig(taxConfigId) +
+            dao.countSalesItemsByTaxConfig(taxConfigId) +
+            dao.countSalesReturnsByTaxConfig(taxConfigId) +
+            dao.countSalesReturnItemsByTaxConfig(taxConfigId) +
+            dao.countPurchasesByTaxConfig(taxConfigId) +
+            dao.countPurchaseItemsByTaxConfig(taxConfigId) +
+            dao.countPurchaseReturnsByTaxConfig(taxConfigId) +
+            dao.countPurchaseReturnItemsByTaxConfig(taxConfigId) +
+            dao.countExpensesByTaxConfig(taxConfigId)
+
     suspend fun getTaxConfigs(): List<TaxConfigDto> {
         ensureDefaultTaxConfigs()
         val accountsById = dao.getAccounts().associateBy { it.id }
         return dao.getTaxConfigs().map { tc ->
             val salesAcc = tc.salesAccountId?.let { accountsById[it] }
             val purchAcc = tc.purchaseAccountId?.let { accountsById[it] }
-            val usage = dao.countProductsByTaxConfig(tc.id) +
-                dao.countSalesByTaxConfig(tc.id) +
-                dao.countPurchasesByTaxConfig(tc.id) +
-                dao.countExpensesByTaxConfig(tc.id)
+            val usage = countTaxConfigUsage(tc.id)
             TaxConfigDto(
                 id = tc.id,
                 code = tc.code,
@@ -218,7 +229,7 @@ class TaxEngine(private val db: AppDatabase) {
             allExisting.forEach { other ->
                 val sameSignature = other.taxType == taxType &&
                     other.calculationMode == calcMode &&
-                    kotlin.math.abs(other.rate - req.rate) < 0.000001 &&
+                    MoneyMath.bd(other.rate).subtract(MoneyMath.bd(req.rate)).abs() < BigDecimal("0.000001") &&
                     other.isDefault == req.isDefault &&
                     datesOverlap(fromDate, toDate, other.effectiveFrom, other.effectiveTo)
                 if (sameSignature && other.code != code) {
@@ -305,10 +316,7 @@ class TaxEngine(private val db: AppDatabase) {
         if (existing.isDefault) {
             throw IllegalArgumentException("لا يمكن حذف الضريبة الافتراضية")
         }
-        val refs = dao.countProductsByTaxConfig(id) +
-            dao.countSalesByTaxConfig(id) +
-            dao.countPurchasesByTaxConfig(id) +
-            dao.countExpensesByTaxConfig(id)
+        val refs = countTaxConfigUsage(id)
         if (refs > 0) {
             throw IllegalArgumentException("لا يمكن حذف الضريبة لارتباطها بسجلات وفواتير تاريخية؛ يمكنك تعطيلها بدلاً من ذلك")
         }

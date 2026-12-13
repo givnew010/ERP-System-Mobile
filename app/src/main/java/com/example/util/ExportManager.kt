@@ -629,7 +629,10 @@ object ExportManager {
         val rows = mutableListOf<List<String>>()
         fun addSection(secName: String, lines: List<StatementLineItemDto>) {
             lines.forEach {
-                rows += listOf(secName, it.code, it.label, fmt(it.amount), it.comparisonAmount?.let(::fmt) ?: "-")
+                val comp = it.comparisonAmount?.let { ca -> fmtDec(it.comparisonAmountDecimal, ca) }
+                    ?: it.comparisonAmountDecimal?.let { cd -> fmtDec(cd, 0.0) }
+                    ?: "-"
+                rows += listOf(secName, it.code, it.label, fmtDec(it.amountDecimal, it.amount), comp)
             }
         }
         addSection("الإيرادات", r.revenueLines)
@@ -648,12 +651,12 @@ object ExportManager {
                 ExportColumn("فترة المقارنة", 1.1f, true)
             ),
             rows = rows,
-            totalsRow = listOf("الصافي", "", "صافي الربح / الخسارة", fmt(r.netProfit), ""),
+            totalsRow = listOf("الصافي", "", "صافي الربح / الخسارة", fmtDec(r.netProfitDecimal, r.netProfit), ""),
             summaryPairs = listOf(
-                "صافي المبيعات" to fmt(r.netSales),
-                "مجمل الربح" to fmt(r.grossProfit),
-                "المصاريف التشغيلية" to fmt(r.operatingExpenses),
-                "صافي الربح" to fmt(r.netProfit)
+                "صافي المبيعات" to fmtDec(r.netSalesDecimal, r.netSales),
+                "مجمل الربح" to fmtDec(r.grossProfitDecimal, r.grossProfit),
+                "المصاريف التشغيلية" to fmtDec(r.operatingExpensesDecimal, r.operatingExpenses),
+                "صافي الربح" to fmtDec(r.netProfitDecimal, r.netProfit)
             )
         )
     }
@@ -661,14 +664,14 @@ object ExportManager {
     fun fromBalanceSheet(r: BalanceSheetReportDto): ReportExportTable {
         val rows = mutableListOf<List<String>>()
         fun addSection(sec: String, list: List<StatementLineItemDto>) {
-            list.forEach { rows += listOf(sec, it.code, it.label, fmt(it.amount)) }
+            list.forEach { rows += listOf(sec, it.code, it.label, fmtDec(it.amountDecimal, it.amount)) }
         }
         addSection("الأصول المتداولة", r.currentAssets)
         addSection("الأصول غير المتداولة", r.nonCurrentAssets)
         addSection("الالتزامات المتداولة", r.currentLiabilities)
         addSection("الالتزامات غير المتداولة", r.nonCurrentLiabilities)
         addSection("حقوق الملكية", r.equityLines)
-        rows += listOf("حقوق الملكية", "", "أرباح الفترة المفتوحة", fmt(r.unclosedNetProfit))
+        rows += listOf("حقوق الملكية", "", "أرباح الفترة المفتوحة", fmtDec(r.unclosedNetProfitDecimal, r.unclosedNetProfit))
 
         return ReportExportTable(
             title = "الميزانية العمومية",
@@ -680,12 +683,12 @@ object ExportManager {
                 ExportColumn("الرصيد", 1.2f, true)
             ),
             rows = rows,
-            totalsRow = listOf("معادلة الميزانية", "", "الأصول / (الالتزامات + الملكية)", "${fmt(r.totalAssets)} / ${fmt(r.totalLiabilitiesAndEquity)}"),
+            totalsRow = listOf("معادلة الميزانية", "", "الأصول / (الالتزامات + الملكية)", "${fmtDec(r.totalAssetsDecimal, r.totalAssets)} / ${fmtDec(r.totalLiabilitiesAndEquityDecimal, r.totalLiabilitiesAndEquity)}"),
             summaryPairs = listOf(
-                "إجمالي الأصول" to fmt(r.totalAssets),
-                "إجمالي الالتزامات" to fmt(r.totalLiabilities),
-                "إجمالي حقوق الملكية" to fmt(r.totalEquity),
-                "التوازن المحاسبي" to if (r.isBalanced) "متوازنة" else "فرق ${fmt(r.equationDifference)}"
+                "إجمالي الأصول" to fmtDec(r.totalAssetsDecimal, r.totalAssets),
+                "إجمالي الالتزامات" to fmtDec(r.totalLiabilitiesDecimal, r.totalLiabilities),
+                "إجمالي حقوق الملكية" to fmtDec(r.totalEquityDecimal, r.totalEquity),
+                "التوازن المحاسبي" to if (r.isBalanced) "متوازنة" else "فرق ${fmtDec(r.equationDifferenceDecimal, r.equationDifference)}"
             )
         )
     }
@@ -701,14 +704,14 @@ object ExportManager {
             ExportColumn("الصافي", 1.1f, true)
         ),
         rows = r.rows.map {
-            listOf(it.activityType, it.label, fmt(it.inflow), fmt(it.outflow), fmt(it.netCash))
+            listOf(it.activityType, it.label, fmtDec(it.inflowDecimal, it.inflow), fmtDec(it.outflowDecimal, it.outflow), fmtDec(it.netCashDecimal, it.netCash))
         },
-        totalsRow = listOf("", "صافي التغير النقدي", fmt(r.totalInflows), fmt(r.totalOutflows), fmt(r.netCashChange)),
+        totalsRow = listOf("", "صافي التغير النقدي", fmtDec(r.totalInflowsDecimal, r.totalInflows), fmtDec(r.totalOutflowsDecimal, r.totalOutflows), fmtDec(r.netCashChangeDecimal, r.netCashChange)),
         summaryPairs = listOf(
-            "الرصيد الافتتاحي للنقدية" to fmt(r.openingCashBalance),
-            "التدفق التشغيلي" to fmt(r.operatingNet),
-            "صافي التغير النقدي" to fmt(r.netCashChange),
-            "الرصيد الختامي للنقدية" to fmt(r.closingCashBalance)
+            "الرصيد الافتتاحي للنقدية" to fmtDec(r.openingCashBalanceDecimal, r.openingCashBalance),
+            "التدفق التشغيلي" to fmtDec(r.operatingNetDecimal, r.operatingNet),
+            "صافي التغير النقدي" to fmtDec(r.netCashChangeDecimal, r.netCashChange),
+            "الرصيد الختامي للنقدية" to fmtDec(r.closingCashBalanceDecimal, r.closingCashBalance)
         )
     )
 
@@ -726,21 +729,33 @@ object ExportManager {
             ExportColumn("المتبقي", 0.9f, true)
         ),
         rows = r.rows.map {
-            listOf("#${it.invoiceNo}", it.date, it.customerName, it.paymentType, fmt(it.taxableAmount), fmt(it.taxAmount), fmt(it.netAmount), fmt(it.outstandingAmount))
+            listOf(
+                "#${it.invoiceNo}", it.date, it.customerName, it.paymentType,
+                fmtDec(it.taxableAmountDecimal, it.taxableAmount),
+                fmtDec(it.taxAmountDecimal, it.taxAmount),
+                fmtDec(it.netAmountDecimal, it.netAmount),
+                fmtDec(it.outstandingAmountDecimal, it.outstandingAmount)
+            )
         },
-        totalsRow = listOf("", "${r.totalInvoices} فاتورة", "الإجمالي", "", fmt(r.grossSales), fmt(r.totalTax), fmt(r.netSales), fmt(r.outstandingReceivables)),
+        totalsRow = listOf(
+            "", "${r.totalInvoices} فاتورة", "الإجمالي", "",
+            fmtDec(r.grossSalesDecimal, r.grossSales),
+            fmtDec(r.totalTaxDecimal, r.totalTax),
+            fmtDec(r.netSalesDecimal, r.netSales),
+            fmtDec(r.outstandingReceivablesDecimal, r.outstandingReceivables)
+        ),
         summaryPairs = listOf(
-            "إجمالي المبيعات" to fmt(r.grossSales),
-            "المرتجعات" to fmt(r.totalReturns),
-            "الضريبة" to fmt(r.totalTax),
-            "صافي المبيعات" to fmt(r.netSales)
+            "إجمالي المبيعات" to fmtDec(r.grossSalesDecimal, r.grossSales),
+            "المرتجعات" to fmtDec(r.totalReturnsDecimal, r.totalReturns),
+            "الضريبة" to fmtDec(r.totalTaxDecimal, r.totalTax),
+            "صافي المبيعات" to fmtDec(r.netSalesDecimal, r.netSales)
         ),
         extraSheets = listOfNotNull(
             r.byCustomer.takeIf { it.isNotEmpty() }?.let { list ->
                 ExportSheetData(
                     name = "حسب العميل",
                     columns = listOf(ExportColumn("العميل", 2f), ExportColumn("العدد", 0.8f, true), ExportColumn("الصافي", 1.2f, true), ExportColumn("المتبقي", 1.2f, true)),
-                    rows = list.map { listOf(it.label, it.count.toString(), fmt(it.netAmount), fmt(it.outstandingAmount)) }
+                    rows = list.map { listOf(it.label, it.count.toString(), fmtDec(it.netAmountDecimal, it.netAmount), fmtDec(it.outstandingAmountDecimal, it.outstandingAmount)) }
                 )
             }
         )
@@ -760,14 +775,26 @@ object ExportManager {
             ExportColumn("المتبقي", 0.9f, true)
         ),
         rows = r.rows.map {
-            listOf("#${it.invoiceNo}", it.date, it.supplierName, it.paymentType, fmt(it.taxableAmount), fmt(it.taxAmount), fmt(it.netAmount), fmt(it.outstandingAmount))
+            listOf(
+                "#${it.invoiceNo}", it.date, it.supplierName, it.paymentType,
+                fmtDec(it.taxableAmountDecimal, it.taxableAmount),
+                fmtDec(it.taxAmountDecimal, it.taxAmount),
+                fmtDec(it.netAmountDecimal, it.netAmount),
+                fmtDec(it.outstandingAmountDecimal, it.outstandingAmount)
+            )
         },
-        totalsRow = listOf("", "${r.totalInvoices} فاتورة", "الإجمالي", "", fmt(r.grossPurchases), fmt(r.totalTax), fmt(r.netPurchases), fmt(r.outstandingPayables)),
+        totalsRow = listOf(
+            "", "${r.totalInvoices} فاتورة", "الإجمالي", "",
+            fmtDec(r.grossPurchasesDecimal, r.grossPurchases),
+            fmtDec(r.totalTaxDecimal, r.totalTax),
+            fmtDec(r.netPurchasesDecimal, r.netPurchases),
+            fmtDec(r.outstandingPayablesDecimal, r.outstandingPayables)
+        ),
         summaryPairs = listOf(
-            "إجمالي المشتريات" to fmt(r.grossPurchases),
-            "المرتجعات" to fmt(r.totalReturns),
-            "ضريبة المدخلات" to fmt(r.totalTax),
-            "صافي المشتريات" to fmt(r.netPurchases)
+            "إجمالي المشتريات" to fmtDec(r.grossPurchasesDecimal, r.grossPurchases),
+            "المرتجعات" to fmtDec(r.totalReturnsDecimal, r.totalReturns),
+            "ضريبة المدخلات" to fmtDec(r.totalTaxDecimal, r.totalTax),
+            "صافي المشتريات" to fmtDec(r.netPurchasesDecimal, r.netPurchases)
         )
     )
 
@@ -784,14 +811,17 @@ object ExportManager {
             ExportColumn("الرصيد", 1.0f, true)
         ),
         rows = r.lines.map {
-            listOf(it.date, it.sourceType, it.documentNo?.let { n -> "#$n" } ?: "-", it.description, fmt(it.debit), fmt(it.credit), fmt(it.runningBalance))
+            listOf(
+                it.date, it.sourceType, it.documentNo?.let { n -> "#$n" } ?: "-", it.description,
+                fmtDec(it.debitDecimal, it.debit), fmtDec(it.creditDecimal, it.credit), fmtDec(it.runningBalanceDecimal, it.runningBalance)
+            )
         },
-        totalsRow = listOf("", "", "", "الإجمالي", fmt(r.totalDebit), fmt(r.totalCredit), fmt(r.closingBalance)),
+        totalsRow = listOf("", "", "", "الإجمالي", fmtDec(r.totalDebitDecimal, r.totalDebit), fmtDec(r.totalCreditDecimal, r.totalCredit), fmtDec(r.closingBalanceDecimal, r.closingBalance)),
         summaryPairs = listOf(
-            "الرصيد الافتتاحي" to fmt(r.openingBalance),
-            "الفواتير" to fmt(r.totalInvoices),
-            "السندات" to fmt(r.totalReceiptsOrPayments),
-            "الرصيد الختامي" to fmt(r.closingBalance)
+            "الرصيد الافتتاحي" to fmtDec(r.openingBalanceDecimal, r.openingBalance),
+            "الفواتير" to fmtDec(r.totalInvoicesDecimal, r.totalInvoices),
+            "السندات" to fmtDec(r.totalReceiptsOrPaymentsDecimal, r.totalReceiptsOrPayments),
+            "الرصيد الختامي" to fmtDec(r.closingBalanceDecimal, r.closingBalance)
         )
     )
 
@@ -808,14 +838,24 @@ object ExportManager {
             ExportColumn("الإجمالي", 1.0f, true)
         ),
         rows = r.rows.map {
-            listOf("#${it.no}", it.date, it.expenseAccountName, it.payeeName ?: "-", fmt(it.taxableAmount), fmt(it.taxAmount), fmt(it.netAmount))
+            listOf(
+                "#${it.no}", it.date, it.expenseAccountName, it.payeeName ?: "-",
+                fmtDec(it.taxableAmountDecimal, it.taxableAmount),
+                fmtDec(it.taxAmountDecimal, it.taxAmount),
+                fmtDec(it.netAmountDecimal, it.netAmount)
+            )
         },
-        totalsRow = listOf("", "${r.totalCount} مصروف", "الإجمالي", "", fmt(r.totalAmountBeforeTax), fmt(r.totalTax), fmt(r.totalExpenses)),
+        totalsRow = listOf(
+            "", "${r.totalCount} مصروف", "الإجمالي", "",
+            fmtDec(r.totalAmountBeforeTaxDecimal, r.totalAmountBeforeTax),
+            fmtDec(r.totalTaxDecimal, r.totalTax),
+            fmtDec(r.totalExpensesDecimal, r.totalExpenses)
+        ),
         summaryPairs = listOf(
             "عدد السندات" to r.totalCount.toString(),
-            "المبلغ قبل الضريبة" to fmt(r.totalAmountBeforeTax),
-            "الضريبة" to fmt(r.totalTax),
-            "إجمالي المصروفات" to fmt(r.totalExpenses)
+            "المبلغ قبل الضريبة" to fmtDec(r.totalAmountBeforeTaxDecimal, r.totalAmountBeforeTax),
+            "الضريبة" to fmtDec(r.totalTaxDecimal, r.totalTax),
+            "إجمالي المصروفات" to fmtDec(r.totalExpensesDecimal, r.totalExpenses)
         )
     )
 
@@ -985,6 +1025,16 @@ object ExportManager {
             "صافي ضريبة المخرجات (الأستاذ)" to fmtDec(r.outputTaxGlBalanceDecimal, r.outputTaxGlBalance),
             "صافي ضريبة المدخلات (الأستاذ)" to fmtDec(r.inputTaxGlBalanceDecimal, r.inputTaxGlBalance),
             "تسويات يدوية على حسابات الضريبة" to fmtDec(r.manualTaxAdjustmentsDecimal, r.manualTaxAdjustments),
+            "فحص رصيد الأستاذ المحفوظ" to when {
+                r.glBalanceCheckApplied -> "مفعّل ومنطبق"
+                r.glBalanceCheckSupported -> "مدعوم (غير منطبق للنطاق)"
+                else -> "غير متاح محلياً"
+            },
+            "تشخيص دقة الفروع" to if (r.hasBranchResolutionIssues) {
+                "غير محدد ${r.unresolvableBranchCount} (${fmtDec(r.unresolvableTaxTotalDecimal, r.unresolvableTaxTotal)}) • تضارب ${r.branchConflictCount} (${fmtDec(r.branchConflictTaxTotalDecimal, r.branchConflictTaxTotal)}) • سلاسل عكسية ${r.brokenReversalCount} (${fmtDec(r.brokenReversalTaxTotalDecimal, r.brokenReversalTaxTotal)})"
+            } else {
+                "سليم"
+            },
             "عدد الفروقات المكتشفة" to r.discrepancies.size.toString()
         ),
         extraSheets = listOfNotNull(

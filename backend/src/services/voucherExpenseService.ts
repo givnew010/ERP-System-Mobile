@@ -2,6 +2,7 @@ import { AccountType, Prisma, SystemAccountKey } from '@prisma/client';
 import {
   createBalancedJournalEntry,
   DbClient,
+  dec,
   DomainError,
   findFinancialPeriodForDate,
   formatDateIso,
@@ -248,8 +249,8 @@ export async function postReceiptVoucher(
     const isForeign = !currency.isDefault;
     const voucherAmt = roundMoney(v.amount);
 
-    let allocatedForeign = 0;
-    let arCreditBase = 0;
+    let allocatedForeignDec = new Prisma.Decimal(0);
+    let arCreditBaseDec = new Prisma.Decimal(0);
 
     for (const a of v.allocations) {
       const inv = await tx.invoiceSales.findUnique({ where: { id: a.salesInvoiceId } });
@@ -266,17 +267,21 @@ export async function postReceiptVoucher(
         where: { id: inv.id },
         data: { paidAmount: newPaid },
       });
-      allocatedForeign = roundMoney(allocatedForeign + allocAmt);
-      arCreditBase = roundMoney(arCreditBase + toBaseAmount(allocAmt, Number(inv.exchangeRate) || 1));
+      const allocDec = dec(allocAmt);
+      allocatedForeignDec = allocatedForeignDec.add(allocDec);
+      const invRate = Number(inv.exchangeRate) > 0 ? Number(inv.exchangeRate) : 1;
+      arCreditBaseDec = arCreditBaseDec.add(allocDec.mul(dec(invRate)));
     }
 
+    const allocatedForeign = allocatedForeignDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
     if (allocatedForeign - voucherAmt > 0.01) {
       throw new DomainError(400, 'مجموع التخصيصات يتجاوز قيمة السند');
     }
-    const unallocatedForeign = Math.max(0, roundMoney(voucherAmt - allocatedForeign));
-    if (unallocatedForeign > 0) {
-      arCreditBase = roundMoney(arCreditBase + toBaseAmount(unallocatedForeign, fxRate));
+    const unallocatedForeignDec = dec(voucherAmt).sub(allocatedForeignDec);
+    if (unallocatedForeignDec.gt(0)) {
+      arCreditBaseDec = arCreditBaseDec.add(unallocatedForeignDec.mul(dec(fxRate)));
     }
+    const arCreditBase = arCreditBaseDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 
     const baseCash = toBaseAmount(voucherAmt, fxRate);
     const fxDiff = roundMoney(baseCash - arCreditBase);
@@ -426,6 +431,7 @@ export async function reverseReceiptVoucher(
           foreignCredit: Number(l.foreignDebit ?? 0),
           customerId: l.customerId,
           supplierId: l.supplierId,
+          branchId: l.branchId ?? v.branchId,
           note: `عكس: ${l.note ?? ''}`.trim(),
         })),
       },
@@ -753,8 +759,8 @@ export async function postPaymentVoucher(
     if (v.voucherType === 'SUPPLIER') {
       if (!v.supplierId) throw new DomainError(400, 'المورد غير محدد');
       const apAccId = await getSystemAccountId(SystemAccountKey.AP, tx);
-      let allocForeign = 0;
-      let apDebitBase = 0;
+      let allocForeignDec = new Prisma.Decimal(0);
+      let apDebitBaseDec = new Prisma.Decimal(0);
 
       for (const a of v.allocations) {
         const inv = await tx.invoicePurchase.findUnique({ where: { id: a.purchaseInvoiceId } });
@@ -771,17 +777,21 @@ export async function postPaymentVoucher(
           where: { id: inv.id },
           data: { paidAmount: newPaid },
         });
-        allocForeign = roundMoney(allocForeign + allocAmt);
-        apDebitBase = roundMoney(apDebitBase + toBaseAmount(allocAmt, Number(inv.exchangeRate) || 1));
+        const allocDec = dec(allocAmt);
+        allocForeignDec = allocForeignDec.add(allocDec);
+        const invRate = Number(inv.exchangeRate) > 0 ? Number(inv.exchangeRate) : 1;
+        apDebitBaseDec = apDebitBaseDec.add(allocDec.mul(dec(invRate)));
       }
 
+      const allocForeign = allocForeignDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
       if (allocForeign - voucherAmt > 0.01) {
         throw new DomainError(400, 'مجموع التخصيصات يتجاوز قيمة السند');
       }
-      const unallocated = Math.max(0, roundMoney(voucherAmt - allocForeign));
-      if (unallocated > 0) {
-        apDebitBase = roundMoney(apDebitBase + toBaseAmount(unallocated, fxRate));
+      const unallocatedDec = dec(voucherAmt).sub(allocForeignDec);
+      if (unallocatedDec.gt(0)) {
+        apDebitBaseDec = apDebitBaseDec.add(unallocatedDec.mul(dec(fxRate)));
       }
+      const apDebitBase = apDebitBaseDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
 
       jeLines.push(
         {
@@ -961,6 +971,7 @@ export async function reversePaymentVoucher(
           foreignCredit: Number(l.foreignDebit ?? 0),
           customerId: l.customerId,
           supplierId: l.supplierId,
+          branchId: l.branchId ?? v.branchId,
           note: `عكس: ${l.note ?? ''}`.trim(),
         })),
       },
@@ -1386,6 +1397,7 @@ export async function reverseExpense(
           exchangeRate: Number(l.exchangeRate ?? 1),
           foreignDebit: Number(l.foreignCredit ?? 0),
           foreignCredit: Number(l.foreignDebit ?? 0),
+          branchId: l.branchId ?? e.branchId,
           note: `عكس: ${l.note ?? ''}`.trim(),
         })),
       },

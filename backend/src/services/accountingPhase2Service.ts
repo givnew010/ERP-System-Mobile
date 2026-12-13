@@ -21,6 +21,7 @@ import {
   BackendBranchResolver,
   formatExactDec,
   round2Dec,
+  toBaseDecExact,
 } from './branchResolution';
 
 function computeDepth(acc: Account, byId: Map<number, Account>): number {
@@ -76,7 +77,7 @@ export async function getAccountsTree(branchId?: number | null) {
     },
     include: {
       journalEntry: {
-        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true, status: true },
       },
     },
   });
@@ -506,6 +507,7 @@ export async function saveManualJournalEntry(
         throw new DomainError(400, 'لا يمكن تعديل القيود التلقائية يدوياً');
       }
       const entryNo = existing.entryNo ?? (await nextSequence('journal_entry', tx));
+      const resolvedBranch = input.branchId ?? existing.branchId ?? 1;
       await tx.journalLine.deleteMany({ where: { journalEntryId: id } });
       await tx.journalEntry.update({
         where: { id },
@@ -517,8 +519,8 @@ export async function saveManualJournalEntry(
           financialPeriodId: period?.id ?? null,
           currencyId: currency.id,
           exchangeRate: fxRate,
-          branchId: input.branchId ?? existing.branchId,
-          lines: { create: preparedLines },
+          branchId: resolvedBranch,
+          lines: { create: preparedLines.map((pl) => ({ ...pl, branchId: resolvedBranch })) },
         },
       });
       await recordAuditLog('JournalEntry', 'UPDATE_DRAFT', userId, existing, { id, entryNo }, tx);
@@ -684,6 +686,7 @@ export async function reverseJournalEntry(
           customerId: l.customerId,
           supplierId: l.supplierId,
           invoiceNo: l.invoiceNo,
+          branchId: l.branchId ?? je.branchId,
           note: `عكس: ${l.note ?? ''}`.trim(),
         })),
       },
@@ -1057,6 +1060,7 @@ export async function reverseOpeningBalance(
         description: `عكس أرصدة افتتاحية #${batch.no}${input.reason ? ` (${input.reason})` : ''}`,
         sourceType: 'REVERSAL',
         sourceId: origJe.id,
+        branchId: origJe.branchId,
         userId,
         createdBy: actorName,
         reversalOfId: origJe.id,
@@ -1070,6 +1074,7 @@ export async function reverseOpeningBalance(
           foreignCredit: Number(l.foreignDebit ?? 0),
           customerId: l.customerId,
           supplierId: l.supplierId,
+          branchId: l.branchId ?? origJe.branchId,
           note: `عكس رصيد افتتاحي #${batch.no}`,
         })),
       },
@@ -1547,19 +1552,27 @@ export async function getAgingReport(
   const asOfDt = asOfDate?.trim() ? toUtcDateOnly(asOfDate.trim()) : toUtcDateOnly(new Date());
   const asOfStr = formatDateIso(asOfDt);
   const asOfMs = asOfDt.getTime();
+  const resolver = branchId ? await BackendBranchResolver.load(prisma) : null;
 
   const buckets = new Map<
     number,
-    { id: number; name: string; b0: number; b31: number; b61: number; b90: number }
+    { id: number; name: string; b0: Prisma.Decimal; b31: Prisma.Decimal; b61: Prisma.Decimal; b90: Prisma.Decimal }
   >();
-  const addBucket = (id: number, name: string, invDate: Date | null, amt: number) => {
-    const entry = buckets.get(id) ?? { id, name, b0: 0, b31: 0, b61: 0, b90: 0 };
+  const addBucket = (id: number, name: string, invDate: Date | null, amt: Prisma.Decimal) => {
+    const entry = buckets.get(id) ?? {
+      id,
+      name,
+      b0: new Prisma.Decimal(0),
+      b31: new Prisma.Decimal(0),
+      b61: new Prisma.Decimal(0),
+      b90: new Prisma.Decimal(0),
+    };
     const t = invDate ? invDate.getTime() : asOfMs;
     const days = Math.max(0, Math.floor((asOfMs - t) / 86_400_000));
-    if (days <= 30) entry.b0 = roundMoney(entry.b0 + amt);
-    else if (days <= 60) entry.b31 = roundMoney(entry.b31 + amt);
-    else if (days <= 90) entry.b61 = roundMoney(entry.b61 + amt);
-    else entry.b90 = roundMoney(entry.b90 + amt);
+    if (days <= 30) entry.b0 = entry.b0.add(amt);
+    else if (days <= 60) entry.b31 = entry.b31.add(amt);
+    else if (days <= 90) entry.b61 = entry.b61.add(amt);
+    else entry.b90 = entry.b90.add(amt);
     buckets.set(id, entry);
   };
 
@@ -1570,14 +1583,16 @@ export async function getAgingReport(
         paymentType: 'credit',
         customerId: { not: null },
         date: { lte: asOfDt },
-        ...(branchId ? { branchId } : {}),
       },
       include: { customer: true },
     });
     for (const inv of invoices) {
-      const remForeign = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
-      if (remForeign <= 0) continue;
-      const remBase = toBaseAmount(remForeign, Number(inv.exchangeRate) || 1);
+      if (branchId && resolver) {
+        if (resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) !== branchId) continue;
+      }
+      const remForeign = dec(inv.netAmount).sub(dec(inv.paidAmount));
+      if (remForeign.lte(0)) continue;
+      const remBase = toBaseDecExact(remForeign, inv.exchangeRate ?? 1);
       addBucket(inv.customerId!, inv.customer?.name ?? `عميل #${inv.customerId}`, inv.date, remBase);
     }
   } else {
@@ -1586,39 +1601,70 @@ export async function getAgingReport(
         status: 'posted',
         paymentType: 'credit',
         date: { lte: asOfDt },
-        ...(branchId ? { branchId } : {}),
       },
       include: { supplier: true },
     });
     for (const inv of invoices) {
-      const remForeign = roundMoney(Number(inv.netAmount) - Number(inv.paidAmount));
-      if (remForeign <= 0) continue;
-      const remBase = toBaseAmount(remForeign, Number(inv.exchangeRate) || 1);
+      if (branchId && resolver) {
+        if (resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) !== branchId) continue;
+      }
+      const remForeign = dec(inv.netAmount).sub(dec(inv.paidAmount));
+      if (remForeign.lte(0)) continue;
+      const remBase = toBaseDecExact(remForeign, inv.exchangeRate ?? 1);
       addBucket(inv.supplierId, inv.supplier?.name ?? `مورد #${inv.supplierId}`, inv.date, remBase);
     }
   }
 
-  const rows = Array.from(buckets.values())
-    .map((b) => ({
-      entityId: b.id,
-      entityName: b.name,
-      current0To30: b.b0,
-      days31To60: b.b31,
-      days61To90: b.b61,
-      over90Days: b.b90,
-      totalOutstanding: roundMoney(b.b0 + b.b31 + b.b61 + b.b90),
-    }))
-    .sort((a, b) => b.totalOutstanding - a.totalOutstanding);
+  let tot0Dec = new Prisma.Decimal(0);
+  let tot31Dec = new Prisma.Decimal(0);
+  let tot61Dec = new Prisma.Decimal(0);
+  let tot90Dec = new Prisma.Decimal(0);
+  let grandTotDec = new Prisma.Decimal(0);
+
+  const rowEntries = Array.from(buckets.values()).map((b) => {
+    const totalDec = b.b0.add(b.b31).add(b.b61).add(b.b90);
+    tot0Dec = tot0Dec.add(b.b0);
+    tot31Dec = tot31Dec.add(b.b31);
+    tot61Dec = tot61Dec.add(b.b61);
+    tot90Dec = tot90Dec.add(b.b90);
+    grandTotDec = grandTotDec.add(totalDec);
+    return {
+      totalDec,
+      dto: {
+        entityId: b.id,
+        entityName: b.name,
+        current0To30: round2Dec(b.b0),
+        days31To60: round2Dec(b.b31),
+        days61To90: round2Dec(b.b61),
+        over90Days: round2Dec(b.b90),
+        totalOutstanding: round2Dec(totalDec),
+        current0To30Decimal: formatExactDec(b.b0),
+        days31To60Decimal: formatExactDec(b.b31),
+        days61To90Decimal: formatExactDec(b.b61),
+        over90DaysDecimal: formatExactDec(b.b90),
+        totalOutstandingDecimal: formatExactDec(totalDec),
+      },
+    };
+  });
+
+  rowEntries.sort((a, b) => b.totalDec.comparedTo(a.totalDec));
+  const rows = rowEntries.map((r) => r.dto);
 
   return {
     type,
     asOfDate: asOfStr,
+    branchId: branchId ?? null,
     rows,
-    total0To30: roundMoney(rows.reduce((s, r) => s + r.current0To30, 0)),
-    total31To60: roundMoney(rows.reduce((s, r) => s + r.days31To60, 0)),
-    total61To90: roundMoney(rows.reduce((s, r) => s + r.days61To90, 0)),
-    totalOver90: roundMoney(rows.reduce((s, r) => s + r.over90Days, 0)),
-    grandTotal: roundMoney(rows.reduce((s, r) => s + r.totalOutstanding, 0)),
+    total0To30: round2Dec(tot0Dec),
+    total31To60: round2Dec(tot31Dec),
+    total61To90: round2Dec(tot61Dec),
+    totalOver90: round2Dec(tot90Dec),
+    grandTotal: round2Dec(grandTotDec),
+    total0To30Decimal: formatExactDec(tot0Dec),
+    total31To60Decimal: formatExactDec(tot31Dec),
+    total61To90Decimal: formatExactDec(tot61Dec),
+    totalOver90Decimal: formatExactDec(tot90Dec),
+    grandTotalDecimal: formatExactDec(grandTotDec),
   };
 }
 
@@ -1648,6 +1694,8 @@ export async function getCashBankSummary(
   if (toDt) dateFilter.lte = toDt;
 
   const resolver = branchId ? await BackendBranchResolver.load(prisma) : null;
+  let totInDec = new Prisma.Decimal(0);
+  let totOutDec = new Prisma.Decimal(0);
   const accounts = await Promise.all(
     cashBankAccounts.map(async (acc) => {
       const lines = await prisma.journalLine.findMany({
@@ -1660,7 +1708,7 @@ export async function getCashBankSummary(
         },
         include: {
           journalEntry: {
-            select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+            select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true, status: true },
           },
         },
       });
@@ -1674,25 +1722,34 @@ export async function getCashBankSummary(
         inDec = inDec.add(dec(l.debit));
         outDec = outDec.add(dec(l.credit));
       }
-      const inflowTotal = round2Dec(inDec);
-      const outflowTotal = round2Dec(outDec);
+      totInDec = totInDec.add(inDec);
+      totOutDec = totOutDec.add(outDec);
+      const netDec = inDec.sub(outDec);
       return {
         accountId: acc.id,
         accountCode: acc.code,
         accountName: acc.name,
-        inflowTotal,
-        outflowTotal,
-        netBalance: round2Dec(inDec.sub(outDec)),
+        inflowTotal: round2Dec(inDec),
+        outflowTotal: round2Dec(outDec),
+        netBalance: round2Dec(netDec),
+        inflowTotalDecimal: formatExactDec(inDec),
+        outflowTotalDecimal: formatExactDec(outDec),
+        netBalanceDecimal: formatExactDec(netDec),
       };
     })
   );
 
+  const totNetDec = totInDec.sub(totOutDec);
   return {
     fromDate: fromDt ? formatDateIso(fromDt) : null,
     toDate: toDt ? formatDateIso(toDt) : null,
+    branchId: branchId ?? null,
     accounts,
-    totalInflow: roundMoney(accounts.reduce((s, a) => s + a.inflowTotal, 0)),
-    totalOutflow: roundMoney(accounts.reduce((s, a) => s + a.outflowTotal, 0)),
-    totalNetBalance: roundMoney(accounts.reduce((s, a) => s + a.netBalance, 0)),
+    totalInflow: round2Dec(totInDec),
+    totalOutflow: round2Dec(totOutDec),
+    totalNetBalance: round2Dec(totNetDec),
+    totalInflowDecimal: formatExactDec(totInDec),
+    totalOutflowDecimal: formatExactDec(totOutDec),
+    totalNetBalanceDecimal: formatExactDec(totNetDec),
   };
 }

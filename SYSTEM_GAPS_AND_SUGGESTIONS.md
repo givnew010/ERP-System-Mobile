@@ -13,9 +13,10 @@
 - **المرحلة 4 (الضرائب والتقارير والتصدير)**: نظام الضرائب القابل للتكوين (`tax_configs`) وثبات اللقطة التاريخية، 11 تقريراً متقدماً + المطابقة الرباعية + لوحة التحكم، ومحرّك تصدير PDF RTL وExcel SpreadsheetML وCSV BOM (`ExportManager.kt`) والطباعة عبر `PrintHelper.kt`.
 - **المرحلة 5 (الخادم الخارجي والنسخ الاحتياطي)**: توافق كامل بين `AccountingApiService.kt` و`/backend` مع توثيق OpenAPI ومحدد المعدل و`Idempotency-Key`، ونظام نسخ احتياطي واستعادة متكامل لـ SQLite وJSON للـ 44 جدولاً مع تشفير AES-256-GCM ونسخة أمان قبلية والتراجع التلقائي (`BackupRestoreRepository.kt`).
 - **استكمال المرحلة الأولى (الدقة المالية والمطابقة الضريبية الرباعية وتكافؤ الوضعين)**:
-  - اعتماد الحساب العشري الدقيق (`BigDecimal` في Android و`Prisma.Decimal` في الخادم الخارجي) مع حقول `*Decimal: String?` بدون فقد دقة `Double` في ميزان المراجعة والأستاذ العام والتقارير الضريبية وملفات التصدير.
-  - فصل احتساب الركن الرابع (رصيد الأستاذ العام) في `ReportingEngine.kt` و`reportingPhase4Service.ts` عبر محرّك مستقل يستخرج الأرصدة الافتتاحية والحركة المرحّلة للقيود ومراقبة انحراف جدول `gl_balances`.
-  - توحيد قواعد عزل وحل الفروع الصارمة في `BranchResolver.kt` و`branchResolution.ts` (منع السقوط الصامت للفرع `1` ومنع الازدواجية `OR`، وتتبع سلاسل القيود العكسية `REVERSAL`، وكشف `BRANCH_CONFLICT` و`UNRESOLVABLE_BRANCH`) واكتشاف الحسابات الضريبية غير المربوطة حتى عند صافي حركة صفرية (`TAX_ACCOUNT_UNLINKED`).
+  - اعتماد الحساب العشري الدقيق (`BigDecimal` في Android و`Prisma.Decimal` في الخادم الخارجي) مع حقول `*Decimal: String?` بدون فقد دقة `Double` في ميزان المراجعة والأستاذ العام وكشوف الحسابات والتقارير المالية والضريبية وأعمار الديون والنقدية والبنوك وملخص لوحة التحكم وملفات التصدير.
+  - فصل احتساب الركن الرابع (رصيد الأستاذ العام) في `ReportingEngine.kt` و`reportingPhase4Service.ts` عبر محرّك مستقل يستخرج الأرصدة الافتتاحية والحركة المرحّلة للقيود، مع قصر `GL_BALANCE_DRIFT` على حسابات الضرائب والفروع الناتجة عن فحص الدليل/التطابق الصافي (عدم اعتبار اختلاف أبعاد فرعية خارج جدول `gl_balances` العام انحرافاً خاطئاً).
+  - توحيد قواعد عزل وحل الفروع الصارمة في `BranchResolver.kt` و`branchResolution.ts` مع إضافة `journal_lines.branchId` و`sales_returns.branchId` و`purchase_returns.branchId` (ترقية Room `MIGRATION_6_7` ومخطط Prisma)، والتفرقة على مستوى السطر (`line.branchId`)، وتتبع جميع حالات سلاسل القيود العكسية العشر (`NONE`, `LEVEL_1`, `LEVEL_2`, `DEPTH_5`, `DEPTH_EXCEEDED`, `DIRECT_CYCLE`, `INDIRECT_CYCLE`, `DANGLING_TARGET`, `BRANCH_CONFLICT`, `DRAFT_IN_CHAIN`)، والتشخيص غير الصامت عند تصفية `branchId` (`hasBranchResolutionIssues` والعدادات والمجاميع وسجل `ERROR` تجميعي آمن `sourceId = 0, documentNo = null`)، والتحقق الصارم من معامل `branchId` عبر REST (HTTP 400).
+  - اكتشاف حسابات الضرائب عبر `Account.systemTag` والارتباط البنيوي (`tax_configs` / `tax_lines`) بدون الاعتماد على البادئة `61*` أو تطابق الأسماء (`TAX_ACCOUNT_UNLINKED`)، وحماية حذف إعدادات الضريبة عبر 10 جداول (`deleteTaxConfig`)، وتوحيد عقد التكافؤ بين الوضعين عبر `/fixtures/phase1_parity_fixtures.json`.
 
 ---
 
@@ -24,9 +25,9 @@
 ### أ. أخطاء وفجوات في المنطق المحاسبي والضريبي
 1. **عدم خصم مردودات المبيعات والمشتريات الآجلة من `paidAmount` على الفاتورة الأصلية** *(مؤجل للمرحلة الثانية)*:
    - عند ترحيل مردود مبيعات أو مشتريات آجل (`AccountingEngine.kt:postSalesReturn` / `postPurchaseReturn` و`inventoryPhase3Service.ts`)، يُعدَّل `currentBalance` للعميل/المورد وتُرحَّل القيود بشكل صحيح، لكن حقل `paidAmount` على `InvoiceSales` / `InvoicePurchase` لا يُحدَّث ولا تُخصم قيمة المردود من المتبقي المستحق للفاتورة (يُحدَّث `paidAmount` فقط عبر سندات القبض/الصرف في `AccountingVoucherExpenseEngine.kt` / `voucherExpenseService.ts`). يؤدي ذلك إلى بقاء الفاتورة المرتجعة آجلاً مفتوحةً في تقرير أعمار الديون (`getAgingReport`).
-3. **غياب عكس الفواتير والمرتجعات المرحّلة (`Invoice / Return Reversal`)**:
+2. **غياب عكس الفواتير والمرتجعات المرحّلة (`Invoice / Return Reversal`)** *(مؤجل للمرحلة الثانية)*:
    - تدعم القيود اليدوية وسندات القبض والصرف والمصاريف والأرصدة الافتتاحية والتحويلات والتسويات نقطة نهاية `/reverse`، بينما لا تملك فواتير المبيعات والمشتريات ومردوداتها أي إجراء عكس أو إشعار دائن/مدين عكسي بعد الترحيل.
-4. **معاينة الضريبة في واجهة الفواتير لا تتحقق من تاريخ السريان وتحتفظ باحتياط `0.15`**:
+3. **معاينة الضريبة في واجهة الفواتير لا تتحقق من تاريخ السريان وتحتفظ باحتياط `0.15`**:
    - في `InvoicesScreens.kt` تعتمد دالة `previewDocumentTax` على `taxConfigs` النشطة و`0.15` كقيمة افتراضية عند عدم تحديد إعداد، دون فحص نطاق التاريخ (`effectiveFrom` / `effectiveTo`) في المعاينة الحية قبل الحفظ مثلما يفعل `TaxEngine` / `taxPhase4Service` على الخادم عند الترحيل.
 
 ### ب. فجوات في المخزون والتقييم والباركود
@@ -59,16 +60,15 @@
 15. **بعض الفوارق الأمنية في الخادم المحلي مقارنةً بالخادم الخارجي**:
     - يفتقر `LocalAccountingApiServer.kt` إلى دعم `Idempotency-Key`، وتحديد معدل الطلبات (Rate Limiting) لمحاولات الدخول المتكررة، كما يحتفظ بمخزن مؤقت في الذاكرة `_logs: StateFlow<List<ApiRequestLog>>` لا يُعرض في أي شاشة حالياً.
 16. **فجوات تغطية الاختبارات والتكامل المستمر (CI)**:
-    - ملف `.github/workflows/android-apk.yml` يبني Debug APK فقط (`:app:assembleDebug`) ولا يشغل `:app:testDebugUnitTest` ولا اختبارات `/backend`.
-    - اختبارات الخادم الخارجي (`backend/tests/*.test.ts`) تعتمد على محاكاة Prisma في الذاكرة ولا تختبر فعلياً تطبيق الهجرات والقيود والـ `DECIMAL` على خادم PostgreSQL حقيقي (كما لا يتوفر خادم PostgreSQL فعلي في بيئة البناء الحالية).
-    - لا تزال ملفات القوالب الافتراضية (`ExampleUnitTest.kt` و`ExampleInstrumentedTest.kt`) موجودة دون اختبارات UI Compose شاملة (UI Tests) لشاشات الدخول والفواتير والجرد.
+    - تم تحديث `.github/workflows/android-apk.yml` لتشغيل `:app:testDebugUnitTest` و`npm --prefix backend run build && npm --prefix backend test` إلى جانب بناء APK، لكن اختبارات الخادم الخارجي (`backend/tests/*.test.ts`) لا تزال تعتمد على محاكاة Prisma في الذاكرة ولا تشغّل بعد خدمة PostgreSQL حقيقية في CI للتحقق من `prisma migrate deploy` والقيود وقيم `DECIMAL` الفعلية (كما لا يتوفر خادم PostgreSQL أو محاكي Android `adb` فعلي في بيئة البناء الحالية).
+    - لا تزال ملفات القوالب الافتراضية (`ExampleUnitTest.kt` و`ExampleInstrumentedTest.kt`) موجودة دون اختبارات UI Compose شاملة (UI Tests) لشاشات الدخول والفواتير والجرد على محاكي/جهاز فعلي.
 
 ---
 
 ## 3. خارطة طريق واقتراحات التطوير ذات الأولوية
 
 ### أولوية حرجة (`Critical` — محاسبية وتقنية)
-1. *(مكتمل في المرحلة الأولى)* **إصلاح المطابقة الضريبية الرباعية واستقلال الأستاذ العام والدقة العشرية وتوحيد الفروع**: تم الإغلاق في `ReportingEngine.kt` و`BranchResolver.kt` و`reportingPhase4Service.ts` و`branchResolution.ts`.
+1. *(مكتمل في المرحلة الأولى)* **إصلاح المطابقة الضريبية الرباعية واستقلال الأستاذ العام والدقة العشرية وتوحيد الفروع**: تم الإغلاق بالكامل في `ReportingEngine.kt` و`BranchResolver.kt` و`reportingPhase4Service.ts` و`branchResolution.ts` مع عقد التكافؤ `/fixtures/phase1_parity_fixtures.json`.
 2. **معالجة أثر المردودات الآجلة على `paidAmount` وعكس الفواتير**:
    - تحديث `postSalesReturn` و`postPurchaseReturn` ليتم تقليل الرصيد المفتوح على الفاتورة الأصلية المرتبطة (أو تتبع `creditedAmount` منفصل) حتى ينعكس صحيحاً في تقرير أعمار الديون (`getAgingReport`) وتخصيص السندات.
    - إضافة نقطة نهاية وإجراء عكس منضبط (`reverse` / إشعار دائن ومدين) للفواتير والمرتجعات المرحّلة مع فحص عدم وجود تخصيصات سندات مرتبطة.
@@ -78,8 +78,8 @@
 ### أولوية عالية (`High` — تكامل وأمان واستقرار)
 4. **توحيد منظومة النسخ الاحتياطي وإزالة المسار القديم**:
    - حذف استدعاء `BackupManager` (النسخة القديمة الـ 27 جدولاً) من `GeneralSettingsScreen.kt` وتوجيه زر النسخ الاحتياطي مباشرةً إلى `BackupRestoreScreen` (`BackupRestoreRepository`) ثم إهمال/إزالة `BackupManager.kt`.
-5. **إضافة اختبارات Postgres E2E وتفعيل الاختبارات في CI**:
-   - تحديث `.github/workflows/android-apk.yml` لتشغيل `./gradlew :app:testDebugUnitTest` و`npm --prefix backend run build && npm --prefix backend test`، مع إضافة خدمة PostgreSQL في CI لاختبار `prisma migrate deploy` + `seed.ts` فعلياً.
+5. **إضافة خدمة PostgreSQL E2E في CI**:
+   - إضافة خدمة PostgreSQL إلى وظيفة `backend-tests` في `.github/workflows/android-apk.yml` لتنفيذ `prisma migrate deploy` + `seed.ts` واختبارات التكامل على قاعدة بيانات حقيقية (بعد أن تم تفعيل `:app:testDebugUnitTest` و`backend test` في الـ Workflow).
 6. **تجهيز `app/proguard-rules.pro` وتفعيل `isMinifyEnabled = true` لإصدار Release**:
    - إضافة قواعد الاحتفاظ بـ Moshi DTOs، Room Entities، Retrofit interfaces، وCameraX/ML Kit، واختبار APK الإصدار (`assembleRelease`) قبل النشر.
 7. **إضافة الجرد التفصيلي حسب التشغيلة (`Batch-Level Stock Count`)**:

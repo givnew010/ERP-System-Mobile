@@ -59,18 +59,17 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         val accounts = dao.getAccounts()
         val byId = accounts.associateBy { it.id }
         val nonDraftEntries = dao.getJournalEntries().filter { it.status == "posted" || it.status == "reversed" }
-        val postedIds = if (branchId == null) {
-            nonDraftEntries.map { it.id }.toSet()
-        } else {
-            val resolver = BranchResolver.load(dao)
-            val resolved = resolver.resolveJournalEntries(nonDraftEntries)
-            nonDraftEntries.filter { resolved[it.id]?.effectiveBranchId == branchId }.map { it.id }.toSet()
-        }
+        val entriesById = nonDraftEntries.associateBy { it.id }
+        val resolver = if (branchId != null) BranchResolver.load(dao) else null
 
         val debitByAcc = HashMap<Int, BigDecimal>()
         val creditByAcc = HashMap<Int, BigDecimal>()
         for (line in dao.getAllJournalLines()) {
-            if (line.journalEntryId !in postedIds) continue
+            val je = entriesById[line.journalEntryId] ?: continue
+            if (branchId != null && resolver != null) {
+                val lineRes = resolver.resolveJournalLine(line, je)
+                if (lineRes.effectiveBranchId != branchId) continue
+            }
             debitByAcc[line.accountId] = (debitByAcc[line.accountId] ?: BigDecimal.ZERO).add(MoneyMath.bdExact(line.debit))
             creditByAcc[line.accountId] = (creditByAcc[line.accountId] ?: BigDecimal.ZERO).add(MoneyMath.bdExact(line.credit))
         }
@@ -246,16 +245,15 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             ?: throw IllegalStateException("الحساب غير موجود")
         val nonDraftEntries = dao.getJournalEntries()
             .filter { it.status == "posted" || it.status == "reversed" }
-        val entriesById = if (branchId == null) {
-            nonDraftEntries.associateBy { it.id }
-        } else {
-            val resolver = BranchResolver.load(dao)
-            val resolved = resolver.resolveJournalEntries(nonDraftEntries)
-            nonDraftEntries.filter { resolved[it.id]?.effectiveBranchId == branchId }.associateBy { it.id }
-        }
+        val entriesById = nonDraftEntries.associateBy { it.id }
+        val resolver = if (branchId != null) BranchResolver.load(dao) else null
         val rawLines = dao.getJournalLinesByAccount(accountId)
             .mapNotNull { line ->
                 val je = entriesById[line.journalEntryId] ?: return@mapNotNull null
+                if (branchId != null && resolver != null) {
+                    val lineRes = resolver.resolveJournalLine(line, je)
+                    if (lineRes.effectiveBranchId != branchId) return@mapNotNull null
+                }
                 line to je
             }
             .sortedWith(compareBy({ it.second.date }, { it.second.entryNo }, { it.second.id }, { it.first.id }))
@@ -437,6 +435,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
 
         val savedId = db.withTransaction {
             val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+            val resolvedBranchId: Int?
             val targetId = if (req.id > 0) {
                 val existing = dao.getJournalEntryById(req.id)
                     ?: throw IllegalStateException("القيد المحاسبي غير موجود")
@@ -446,6 +445,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 if (existing.sourceType != "MANUAL") {
                     throw IllegalStateException("لا يمكن تعديل القيود التلقائية يدوياً")
                 }
+                resolvedBranchId = req.branchId ?: existing.branchId
                 val eNo = if (existing.entryNo > 0) existing.entryNo else engine.nextSeq("journal_entry")
                 dao.updateJournalEntry(
                     existing.copy(
@@ -456,12 +456,13 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         financialPeriodId = periodId,
                         currencyId = curr.id,
                         exchangeRate = fxRate,
-                        branchId = req.branchId ?: existing.branchId
+                        branchId = resolvedBranchId
                     )
                 )
                 dao.deleteJournalLinesByEntry(req.id)
                 req.id
             } else {
+                resolvedBranchId = req.branchId ?: 1
                 val eNo = engine.nextSeq("journal_entry")
                 dao.insertJournalEntry(
                     JournalEntryEntity(
@@ -476,12 +477,12 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         currencyId = curr.id,
                         exchangeRate = fxRate,
                         createdBy = actor,
-                        branchId = req.branchId ?: 1
+                        branchId = resolvedBranchId
                     )
                 ).toInt()
             }
             for (vl in validatedLines) {
-                dao.insertJournalLine(vl.copy(journalEntryId = targetId))
+                dao.insertJournalLine(vl.copy(journalEntryId = targetId, branchId = resolvedBranchId))
             }
             engine.audit("JournalEntry", if (req.id > 0) "UPDATE_DRAFT" else "CREATE_DRAFT", "حفظ مسودة قيد يومية: $desc", actor)
             targetId
@@ -598,6 +599,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         customerId = l.customerId,
                         supplierId = l.supplierId,
                         invoiceNo = l.invoiceNo,
+                        branchId = l.branchId ?: je.branchId,
                         note = "عكس: ${l.note ?: ""}".trim()
                     )
                 )
@@ -930,6 +932,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     status = "posted",
                     financialPeriodId = period.id,
                     createdBy = actor,
+                    branchId = origJe.branchId,
                     reversalOfId = origJe.id,
                     postedAt = engine.nowTimestamp()
                 )
@@ -949,6 +952,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         foreignCredit = l.foreignDebit,
                         customerId = l.customerId,
                         supplierId = l.supplierId,
+                        branchId = l.branchId ?: origJe.branchId,
                         note = "عكس رصيد افتتاحي #${batch.no}"
                     )
                 )
@@ -1262,16 +1266,21 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             val accounts = dao.getAccounts().filter { it.isLeaf && (it.type == "REVENUE" || it.type == "EXPENSE") }
             val fyLines = allLines.filter { it.journalEntryId in fyJEIds }
             val closingLines = mutableListOf<JournalLineEntity>()
-            var netProfit = 0.0
+            var netProfitBd = BigDecimal.ZERO
 
             for (acc in accounts) {
                 val accLines = fyLines.filter { it.accountId == acc.id }
-                val d = MoneyMath.sum(accLines.map { it.debit })
-                val c = MoneyMath.sum(accLines.map { it.credit })
-                val creditNet = MoneyMath.subtract(c, d)
-                if (MoneyMath.isZero(creditNet)) continue
-                netProfit = MoneyMath.add(netProfit, creditNet)
-                if (creditNet > 0) {
+                var dBd = BigDecimal.ZERO
+                var cBd = BigDecimal.ZERO
+                for (al in accLines) {
+                    dBd = dBd.add(MoneyMath.bdExact(al.debit))
+                    cBd = cBd.add(MoneyMath.bdExact(al.credit))
+                }
+                val creditNetBd = MoneyMath.round2(cBd.subtract(dBd))
+                if (MoneyMath.isExactZero(creditNetBd)) continue
+                netProfitBd = netProfitBd.add(creditNetBd)
+                val creditNet = creditNetBd.toDouble()
+                if (creditNetBd > BigDecimal.ZERO) {
                     // Credit balance (normal Revenue) -> debit to zero it out
                     closingLines.add(
                         JournalLineEntity(
@@ -1284,12 +1293,13 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     closingLines.add(
                         JournalLineEntity(
                             journalEntryId = 0, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
-                            debit = 0.0, credit = abs(creditNet), note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
+                            debit = 0.0, credit = creditNetBd.abs().toDouble(), note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
                         )
                     )
                 }
             }
 
+            val netProfit = MoneyMath.round2Double(netProfitBd)
             var closingJeId: Int? = null
             if (closingLines.isNotEmpty()) {
                 if (!MoneyMath.isZero(netProfit)) {
@@ -1343,21 +1353,29 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
 
     // ==================== AGING & CASH/BANK REPORTS ====================
 
-    suspend fun getAgingReport(type: String, asOfDate: String?): AgingReportDto {
+    suspend fun getAgingReport(type: String, asOfDate: String?, branchId: Int? = null): AgingReportDto {
         val kind = if (type.equals("supplier", ignoreCase = true)) "supplier" else "customer"
         val asOf = asOfDate?.trim()?.takeIf { it.isNotBlank() } ?: engine.today()
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val asOfTime = runCatching { fmt.parse(asOf)?.time }.getOrNull() ?: System.currentTimeMillis()
+        val resolver = if (branchId != null) BranchResolver.load(dao) else null
 
         val rowsMap = linkedMapOf<Int, MutableAgingAccumulator>()
         if (kind == "customer") {
             val customers = dao.getCustomers().associateBy { it.id }
             val invoices = dao.getSalesInvoices()
-                .filter { it.status == "posted" && it.paymentType == "credit" && it.customerId != null && it.date <= asOf }
+                .filter {
+                    it.status == "posted" &&
+                        it.paymentType == "credit" &&
+                        it.customerId != null &&
+                        it.date <= asOf &&
+                        (branchId == null || resolver!!.resolveDocumentBranch(it.branchId, it.warehouseId) == branchId)
+                }
             for (inv in invoices) {
-                val remForeign = MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
-                if (!MoneyMath.isPositive(remForeign)) continue
-                val remBase = MoneyMath.toBase(remForeign, inv.exchangeRate)
+                val remForeign = MoneyMath.bdExact(inv.netAmount).subtract(MoneyMath.bdExact(inv.paidAmount)).max(BigDecimal.ZERO)
+                if (MoneyMath.isExactZero(remForeign)) continue
+                val fx = if (inv.exchangeRate <= 0.0 || inv.exchangeRate.isNaN() || inv.exchangeRate.isInfinite()) BigDecimal.ONE else MoneyMath.bdExact(inv.exchangeRate)
+                val remBase = remForeign.multiply(fx)
                 val cid = inv.customerId!!
                 val acc = rowsMap.getOrPut(cid) {
                     MutableAgingAccumulator(cid, customers[cid]?.name ?: "عميل #$cid")
@@ -1368,11 +1386,17 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         } else {
             val suppliers = dao.getSuppliers().associateBy { it.id }
             val invoices = dao.getPurchaseInvoices()
-                .filter { it.status == "posted" && it.paymentType == "credit" && it.date <= asOf }
+                .filter {
+                    it.status == "posted" &&
+                        it.paymentType == "credit" &&
+                        it.date <= asOf &&
+                        (branchId == null || resolver!!.resolveDocumentBranch(it.branchId, it.warehouseId) == branchId)
+                }
             for (inv in invoices) {
-                val remForeign = MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
-                if (!MoneyMath.isPositive(remForeign)) continue
-                val remBase = MoneyMath.toBase(remForeign, inv.exchangeRate)
+                val remForeign = MoneyMath.bdExact(inv.netAmount).subtract(MoneyMath.bdExact(inv.paidAmount)).max(BigDecimal.ZERO)
+                if (MoneyMath.isExactZero(remForeign)) continue
+                val fx = if (inv.exchangeRate <= 0.0 || inv.exchangeRate.isNaN() || inv.exchangeRate.isInfinite()) BigDecimal.ONE else MoneyMath.bdExact(inv.exchangeRate)
+                val remBase = remForeign.multiply(fx)
                 val sid = inv.supplierId
                 val acc = rowsMap.getOrPut(sid) {
                     MutableAgingAccumulator(sid, suppliers[sid]?.name ?: "مورد #$sid")
@@ -1382,27 +1406,50 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             }
         }
 
-        val rows = rowsMap.values.map {
+        var tot0 = BigDecimal.ZERO
+        var tot31 = BigDecimal.ZERO
+        var tot61 = BigDecimal.ZERO
+        var tot90 = BigDecimal.ZERO
+        var grandTot = BigDecimal.ZERO
+        val sortedAccs = rowsMap.values.sortedByDescending { it.total() }
+        val rows = sortedAccs.map { acc ->
+            val rTot = acc.total()
+            tot0 = tot0.add(acc.b0_30)
+            tot31 = tot31.add(acc.b31_60)
+            tot61 = tot61.add(acc.b61_90)
+            tot90 = tot90.add(acc.b90p)
+            grandTot = grandTot.add(rTot)
             AgingEntityRowDto(
-                entityId = it.id,
-                entityName = it.name,
-                current0To30 = MoneyMath.round(it.b0_30),
-                days31To60 = MoneyMath.round(it.b31_60),
-                days61To90 = MoneyMath.round(it.b61_90),
-                over90Days = MoneyMath.round(it.b90p),
-                totalOutstanding = MoneyMath.sum(listOf(it.b0_30, it.b31_60, it.b61_90, it.b90p))
+                entityId = acc.id,
+                entityName = acc.name,
+                current0To30 = MoneyMath.round2Double(acc.b0_30),
+                days31To60 = MoneyMath.round2Double(acc.b31_60),
+                days61To90 = MoneyMath.round2Double(acc.b61_90),
+                over90Days = MoneyMath.round2Double(acc.b90p),
+                totalOutstanding = MoneyMath.round2Double(rTot),
+                current0To30Decimal = MoneyMath.formatDecimal(acc.b0_30),
+                days31To60Decimal = MoneyMath.formatDecimal(acc.b31_60),
+                days61To90Decimal = MoneyMath.formatDecimal(acc.b61_90),
+                over90DaysDecimal = MoneyMath.formatDecimal(acc.b90p),
+                totalOutstandingDecimal = MoneyMath.formatDecimal(rTot)
             )
-        }.sortedByDescending { it.totalOutstanding }
+        }
 
         return AgingReportDto(
             type = kind,
             asOfDate = asOf,
+            branchId = branchId,
             rows = rows,
-            total0To30 = MoneyMath.sum(rows.map { it.current0To30 }),
-            total31To60 = MoneyMath.sum(rows.map { it.days31To60 }),
-            total61To90 = MoneyMath.sum(rows.map { it.days61To90 }),
-            totalOver90 = MoneyMath.sum(rows.map { it.over90Days }),
-            grandTotal = MoneyMath.sum(rows.map { it.totalOutstanding })
+            total0To30 = MoneyMath.round2Double(tot0),
+            total31To60 = MoneyMath.round2Double(tot31),
+            total61To90 = MoneyMath.round2Double(tot61),
+            totalOver90 = MoneyMath.round2Double(tot90),
+            grandTotal = MoneyMath.round2Double(grandTot),
+            total0To30Decimal = MoneyMath.formatDecimal(tot0),
+            total31To60Decimal = MoneyMath.formatDecimal(tot31),
+            total61To90Decimal = MoneyMath.formatDecimal(tot61),
+            totalOver90Decimal = MoneyMath.formatDecimal(tot90),
+            grandTotalDecimal = MoneyMath.formatDecimal(grandTot)
         )
     }
 
@@ -1412,23 +1459,25 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
     }
 
     private class MutableAgingAccumulator(val id: Int, val name: String) {
-        var b0_30 = 0.0
-        var b31_60 = 0.0
-        var b61_90 = 0.0
-        var b90p = 0.0
-        fun add(days: Long, amount: Double) {
+        var b0_30: BigDecimal = BigDecimal.ZERO
+        var b31_60: BigDecimal = BigDecimal.ZERO
+        var b61_90: BigDecimal = BigDecimal.ZERO
+        var b90p: BigDecimal = BigDecimal.ZERO
+        fun add(days: Long, amount: BigDecimal) {
             when {
-                days <= 30 -> b0_30 = MoneyMath.add(b0_30, amount)
-                days <= 60 -> b31_60 = MoneyMath.add(b31_60, amount)
-                days <= 90 -> b61_90 = MoneyMath.add(b61_90, amount)
-                else -> b90p = MoneyMath.add(b90p, amount)
+                days <= 30 -> b0_30 = b0_30.add(amount)
+                days <= 60 -> b31_60 = b31_60.add(amount)
+                days <= 90 -> b61_90 = b61_90.add(amount)
+                else -> b90p = b90p.add(amount)
             }
         }
+        fun total(): BigDecimal = b0_30.add(b31_60).add(b61_90).add(b90p)
     }
 
-    suspend fun getCashBankSummary(fromDate: String?, toDate: String?): CashBankSummaryDto {
+    suspend fun getCashBankSummary(fromDate: String?, toDate: String?, branchId: Int? = null): CashBankSummaryDto {
         val from = fromDate?.trim()?.takeIf { it.isNotBlank() }
         val to = toDate?.trim()?.takeIf { it.isNotBlank() }
+        val resolver = if (branchId != null) BranchResolver.load(dao) else null
         val accounts = dao.getAccounts().filter {
             it.isLeaf && it.type == "ASSET" && (
                 it.systemKey in setOf("CASH", "BANK") ||
@@ -1441,32 +1490,47 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             .associateBy { it.id }
         val allLines = dao.getAllJournalLines()
 
+        var totIn = BigDecimal.ZERO
+        var totOut = BigDecimal.ZERO
         val summaries = accounts.map { acc ->
-            val lines = allLines.filter { l ->
-                if (l.accountId != acc.id) return@filter false
-                val je = entriesById[l.journalEntryId] ?: return@filter false
-                if (from != null && je.date < from) return@filter false
-                if (to != null && je.date > to) return@filter false
-                true
+            var inflow = BigDecimal.ZERO
+            var outflow = BigDecimal.ZERO
+            for (l in allLines) {
+                if (l.accountId != acc.id) continue
+                val je = entriesById[l.journalEntryId] ?: continue
+                if (from != null && je.date < from) continue
+                if (to != null && je.date > to) continue
+                if (branchId != null && resolver!!.resolveJournalLine(l, je).effectiveBranchId != branchId) continue
+                inflow = inflow.add(MoneyMath.bdExact(l.debit))
+                outflow = outflow.add(MoneyMath.bdExact(l.credit))
             }
-            val inflow = MoneyMath.sum(lines.map { it.debit })
-            val outflow = MoneyMath.sum(lines.map { it.credit })
+            val net = inflow.subtract(outflow)
+            totIn = totIn.add(inflow)
+            totOut = totOut.add(outflow)
             CashBankAccountSummaryDto(
                 accountId = acc.id,
                 accountCode = acc.code,
                 accountName = acc.name,
-                inflowTotal = inflow,
-                outflowTotal = outflow,
-                netBalance = MoneyMath.subtract(inflow, outflow)
+                inflowTotal = MoneyMath.round2Double(inflow),
+                outflowTotal = MoneyMath.round2Double(outflow),
+                netBalance = MoneyMath.round2Double(net),
+                inflowTotalDecimal = MoneyMath.formatDecimal(inflow),
+                outflowTotalDecimal = MoneyMath.formatDecimal(outflow),
+                netBalanceDecimal = MoneyMath.formatDecimal(net)
             )
         }
+        val totNet = totIn.subtract(totOut)
         return CashBankSummaryDto(
             fromDate = from,
             toDate = to,
+            branchId = branchId,
             accounts = summaries,
-            totalInflow = MoneyMath.sum(summaries.map { it.inflowTotal }),
-            totalOutflow = MoneyMath.sum(summaries.map { it.outflowTotal }),
-            totalNetBalance = MoneyMath.sum(summaries.map { it.netBalance })
+            totalInflow = MoneyMath.round2Double(totIn),
+            totalOutflow = MoneyMath.round2Double(totOut),
+            totalNetBalance = MoneyMath.round2Double(totNet),
+            totalInflowDecimal = MoneyMath.formatDecimal(totIn),
+            totalOutflowDecimal = MoneyMath.formatDecimal(totOut),
+            totalNetBalanceDecimal = MoneyMath.formatDecimal(totNet)
         )
     }
 }

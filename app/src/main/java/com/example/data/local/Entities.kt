@@ -262,7 +262,8 @@ data class SalesReturnEntity(
     val taxCalculationMode: String = "EXCLUSIVE",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: Double = 0.0,
+    val branchId: Int? = null
 )
 
 @Entity(tableName = "sales_return_items")
@@ -376,7 +377,8 @@ data class PurchaseReturnEntity(
     val taxCalculationMode: String = "EXCLUSIVE",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: Double = 0.0,
+    val branchId: Int? = null
 )
 
 @Entity(tableName = "purchase_return_items")
@@ -581,7 +583,8 @@ data class AccountEntity(
     val parentId: Int? = null,
     val isSystem: Boolean = true,
     val isLeaf: Boolean = true,
-    val isActive: Boolean = true
+    val isActive: Boolean = true,
+    val systemTag: String? = null
 )
 
 @Entity(
@@ -626,7 +629,8 @@ data class JournalLineEntity(
     val customerId: Int? = null,
     val supplierId: Int? = null,
     val invoiceNo: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val branchId: Int? = null
 )
 
 @Entity(tableName = "fiscal_years")

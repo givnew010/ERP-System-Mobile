@@ -9,6 +9,7 @@ import com.example.security.EncryptedSessionStore
 import com.example.util.ExportManager
 import com.example.util.MoneyMath
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -17,9 +18,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 import java.math.BigDecimal
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Calendar
 
@@ -823,11 +826,11 @@ class Phase1TaxReconciliationRobolectricTest {
         val b2Id = dao.insertBranch(BranchEntity(no = 2, name = "الفرع الثاني")).toInt()
         val wh2Id = dao.insertWarehouse(WarehouseEntity(no = 2, code = "WH2", name = "مخزن 2", branchId = b2Id)).toInt()
 
-        // Manual JE with branchId = null -> MUST NOT silently default to branch 1!
+        // Manual JE in JULY with branchId = null -> MUST NOT silently default to branch 1 and MUST emit non-silent filtered diagnostics!
         val unresJeId = dao.insertJournalEntry(
             JournalEntryEntity(
                 entryNo = 9101,
-                date = "$year-09-05",
+                date = "$year-07-05",
                 description = "قيد ضريبي بدون فرع",
                 sourceType = "MANUAL",
                 sourceId = 0,
@@ -838,16 +841,32 @@ class Phase1TaxReconciliationRobolectricTest {
         dao.insertJournalLine(JournalLineEntity(journalEntryId = unresJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 20.0, credit = 0.0))
         dao.insertJournalLine(JournalLineEntity(journalEntryId = unresJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 20.0))
 
-        // Unfiltered flags UNRESOLVABLE_BRANCH WARNING; filtered branchId = 1 excludes it cleanly!
-        val unfilteredSep = reporting.getTaxReconciliationReport(
-            ReportFilterRequest(fromDate = "$year-09-01", toDate = "$year-09-30")
+        // Unfiltered flags UNRESOLVABLE_BRANCH WARNING; filtered branchId = 1 excludes its 20.00 from Branch 1 totals AND emits safe aggregate ERROR!
+        val unfilteredJul = reporting.getTaxReconciliationReport(
+            ReportFilterRequest(fromDate = "$year-07-01", toDate = "$year-07-31")
         )
-        assertTrue(unfilteredSep.discrepancies.any { it.sourceType == "UNRESOLVABLE_BRANCH" && it.severity == "WARNING" })
-        val b1Sep = reporting.getTaxReconciliationReport(
-            ReportFilterRequest(fromDate = "$year-09-01", toDate = "$year-09-30", branchId = 1)
+        assertTrue(unfilteredJul.hasBranchResolutionIssues)
+        assertEquals(1, unfilteredJul.unresolvableBranchCount)
+        assertEquals("20.00", unfilteredJul.unresolvableTaxTotalDecimal)
+        assertTrue(unfilteredJul.discrepancies.any { it.sourceType == BranchIssueCode.UNRESOLVABLE_BRANCH && it.severity == "WARNING" })
+
+        val b1Jul = reporting.getTaxReconciliationReport(
+            ReportFilterRequest(fromDate = "$year-07-01", toDate = "$year-07-31", branchId = 1)
         )
-        assertEquals("0.00", b1Sep.outputTaxGlBalanceDecimal)
-        assertFalse(b1Sep.discrepancies.any { it.sourceType == "UNRESOLVABLE_BRANCH" })
+        assertEquals("0.00", b1Jul.outputTaxGlBalanceDecimal)
+        assertTrue(b1Jul.hasBranchResolutionIssues)
+        assertEquals(1, b1Jul.unresolvableBranchCount)
+        assertEquals("20.00", b1Jul.unresolvableTaxTotalDecimal)
+        assertFalse(b1Jul.isFullyReconciled)
+        assertTrue(
+            "Filtered mode must emit safe aggregate ERROR UNRESOLVABLE_BRANCH without leaking sourceId/documentNo",
+            b1Jul.discrepancies.any {
+                it.sourceType == BranchIssueCode.UNRESOLVABLE_BRANCH &&
+                    it.severity == "ERROR" &&
+                    it.sourceId == 0 &&
+                    it.documentNo == null
+            }
+        )
 
         // Recursive REVERSAL chain (depth 2) with branchId = null inheriting Branch 2 from original posted purchase/sale
         engine.postPurchaseInvoice(
@@ -941,7 +960,9 @@ class Phase1TaxReconciliationRobolectricTest {
             ReportFilterRequest(fromDate = "$year-09-01", toDate = "$year-09-30")
         )
         assertFalse(conflictUnfiltered.isFullyReconciled)
-        assertTrue(conflictUnfiltered.discrepancies.any { it.severity == "ERROR" && it.sourceType == "SALES_INVOICE" })
+        assertTrue(conflictUnfiltered.hasBranchResolutionIssues)
+        assertTrue(conflictUnfiltered.branchConflictCount >= 1)
+        assertTrue(conflictUnfiltered.discrepancies.any { it.severity == "ERROR" && (it.sourceType == BranchIssueCode.BRANCH_CONFLICT || it.sourceType == "SALES_INVOICE") })
 
         // Independent Leg 4 (orphan posted JE referencing missing INVOICE_SALES -> glLedgerBalance != reportTaxTotal)
         dao.updateJournalEntry(origJe.copy(branchId = b2Id))
@@ -968,8 +989,26 @@ class Phase1TaxReconciliationRobolectricTest {
         assertEquals("15.00", out6101.glVsReportDiffDecimal)
     }
 
+    private fun loadSharedParityFixtures(): JSONObject {
+        val f = listOf(
+            File("../fixtures/phase1_parity_fixtures.json"),
+            File("fixtures/phase1_parity_fixtures.json"),
+            File("/app/applet/fixtures/phase1_parity_fixtures.json")
+        ).firstOrNull { it.exists() }
+            ?: error("Shared parity fixture /fixtures/phase1_parity_fixtures.json not found from ${System.getProperty("user.dir")}")
+        return JSONObject(f.readText())
+    }
+
     @Test
-    fun phase1_localParityContractGoldenScenarioViaHttp() = runBlocking {
+    fun phase1_localParityContractGoldenScenarioViaHttp(): Unit = runBlocking {
+        val fixtures = loadSharedParityFixtures()
+        val gp = fixtures.getJSONObject("goldenPeriod")
+        val np = gp.getJSONObject("nonPrefixAccounts")
+        val exp = gp.getJSONObject("expected")
+        val fromDate = gp.getString("fromDate")
+        val toDate = gp.getString("toDate")
+        val branchId = gp.getInt("branchId")
+
         val db = AppDatabase.getInstance(context)
         val dao = db.dao()
         val engine = AccountingEngine(db)
@@ -977,31 +1016,114 @@ class Phase1TaxReconciliationRobolectricTest {
         val taxEngine = TaxEngine(db)
         taxEngine.ensureDefaultTaxConfigs()
         val voucherEngine = AccountingVoucherExpenseEngine(engine)
+        val phase2 = AccountingPhase2Engine(engine)
 
         val secret = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val srv = LocalAccountingApiServer(dbProvider = { db }, jwtSecretProvider = { secret })
         assertTrue(srv.startAndAwait())
         try {
             val taxParent = dao.getAccounts().first { it.code == "6000" }
+            val expParent = dao.getAccounts().firstOrNull { it.code == "5000" }
+
+            // Non-61* custom tax accounts driven by systemTag & TaxConfig + decoy account containing "ضريبة"
+            val taggedOutCfg = np.getJSONObject("taggedOutput")
+            val taggedInCfg = np.getJSONObject("taggedInput")
+            val cfgOutCfg = np.getJSONObject("configOutput")
+            val cfgInCfg = np.getJSONObject("configInput")
+            val decoyCfg = np.getJSONObject("unrelatedDecoyWithTaxWordInName")
+
+            val taggedOutId = dao.insertAccount(
+                AccountEntity(
+                    code = taggedOutCfg.getString("code"),
+                    name = taggedOutCfg.getString("name"),
+                    type = taggedOutCfg.getString("type"),
+                    normalBalance = taggedOutCfg.getString("normalBalance"),
+                    parentId = taxParent.id,
+                    isLeaf = true,
+                    isActive = true,
+                    systemTag = taggedOutCfg.getString("systemTag")
+                )
+            ).toInt()
+            val taggedInId = dao.insertAccount(
+                AccountEntity(
+                    code = taggedInCfg.getString("code"),
+                    name = taggedInCfg.getString("name"),
+                    type = taggedInCfg.getString("type"),
+                    normalBalance = taggedInCfg.getString("normalBalance"),
+                    parentId = taxParent.id,
+                    isLeaf = true,
+                    isActive = true,
+                    systemTag = taggedInCfg.getString("systemTag")
+                )
+            ).toInt()
             val vat5OutId = dao.insertAccount(
-                AccountEntity(code = "6103", name = "ضريبة 5% مخرجات", type = "LIABILITY", normalBalance = "CREDIT", parentId = taxParent.id, isLeaf = true, isActive = true)
+                AccountEntity(
+                    code = cfgOutCfg.getString("code"),
+                    name = cfgOutCfg.getString("name"),
+                    type = cfgOutCfg.getString("type"),
+                    normalBalance = cfgOutCfg.getString("normalBalance"),
+                    parentId = taxParent.id,
+                    isLeaf = true,
+                    isActive = true
+                )
             ).toInt()
             val vat5InId = dao.insertAccount(
-                AccountEntity(code = "6104", name = "ضريبة 5% مدخلات", type = "ASSET", normalBalance = "DEBIT", parentId = taxParent.id, isLeaf = true, isActive = true)
+                AccountEntity(
+                    code = cfgInCfg.getString("code"),
+                    name = cfgInCfg.getString("name"),
+                    type = cfgInCfg.getString("type"),
+                    normalBalance = cfgInCfg.getString("normalBalance"),
+                    parentId = taxParent.id,
+                    isLeaf = true,
+                    isActive = true
+                )
             ).toInt()
-            val vat5 = taxEngine.saveTaxConfig(
-                TaxConfigSaveRequest(code = "VAT5", name = "ضريبة 5%", rate = 0.05, taxType = "VAT", calculationMode = "EXCLUSIVE", salesAccountId = vat5OutId, purchaseAccountId = vat5InId),
+            val decoyAccId = dao.insertAccount(
+                AccountEntity(
+                    code = decoyCfg.getString("code"),
+                    name = decoyCfg.getString("name"),
+                    type = decoyCfg.getString("type"),
+                    normalBalance = decoyCfg.getString("normalBalance"),
+                    parentId = expParent?.id,
+                    isLeaf = true,
+                    isActive = true
+                )
+            ).toInt()
+
+            val custom15 = taxEngine.saveTaxConfig(
+                TaxConfigSaveRequest(
+                    code = "CUST15",
+                    name = "ضريبة 15% مخصصة",
+                    rate = 0.15,
+                    taxType = "VAT",
+                    calculationMode = "EXCLUSIVE",
+                    isDefault = false,
+                    salesAccountId = taggedOutId,
+                    purchaseAccountId = taggedInId
+                ),
                 actorName = "admin"
             )
-            val vat15 = taxEngine.getTaxConfigs().first { it.code == "VAT15" }
+            val vat5 = taxEngine.saveTaxConfig(
+                TaxConfigSaveRequest(
+                    code = "VAT5",
+                    name = "ضريبة 5%",
+                    rate = 0.05,
+                    taxType = "VAT",
+                    calculationMode = "EXCLUSIVE",
+                    salesAccountId = vat5OutId,
+                    purchaseAccountId = vat5InId
+                ),
+                actorName = "admin"
+            )
+
             val cust = dao.getCustomers().first()
             val sup = dao.getSuppliers().first()
             val prod = engine.getProductsDto().first()
-            val expAcc = dao.getAccounts().first { it.isLeaf && it.type == "EXPENSE" }
+            val expAcc = dao.getAccounts().first { it.isLeaf && it.type == "EXPENSE" && it.id != decoyAccId }
             val cashAcc = dao.getAccounts().first { it.systemKey == "CASH" }
 
             // Golden Inputs:
-            // Feb 2026: Purchase 2000 @ 5% => 100.00 input (6104); Sale 1000 @ 15% => 150.00 output (6101)
+            // Feb 2026: Purchase 2000 @ 5% => 100.00 input (1492); Sale 1000 @ 15% => 150.00 output (2391)
             engine.postPurchaseInvoice(
                 engine.savePurchaseInvoice(
                     PurchaseInvoiceDto(
@@ -1013,12 +1135,12 @@ class Phase1TaxReconciliationRobolectricTest {
             engine.postSalesInvoice(
                 engine.saveSalesInvoice(
                     SalesInvoiceDto(
-                        date = "2026-02-10", customerId = cust.id, warehouseId = 1, branchId = 1, paymentType = "cash", taxConfigId = vat15.id,
-                        items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 10.0, price = 100.0, taxConfigId = vat15.id))
+                        date = "2026-02-10", customerId = cust.id, warehouseId = 1, branchId = 1, paymentType = "cash", taxConfigId = custom15.id,
+                        items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 10.0, price = 100.0, taxConfigId = custom15.id))
                     )
                 ).id
             )
-            // June 2026: Purchase 400 @ 5% => 20.00, Sale 600 @ 15% => 90.00, Expense 200 @ 5% => 10.00
+            // June 2026: Purchase 400 @ 5% => 20.00, Sale 600 @ 15% => 90.00, Expense 200 @ 5% => 10.00, Sales Return 100 @ 15% => 15.00
             engine.postPurchaseInvoice(
                 engine.savePurchaseInvoice(
                     PurchaseInvoiceDto(
@@ -1027,11 +1149,11 @@ class Phase1TaxReconciliationRobolectricTest {
                     )
                 ).id
             )
-            engine.postSalesInvoice(
+            val juneSale = engine.postSalesInvoice(
                 engine.saveSalesInvoice(
                     SalesInvoiceDto(
-                        date = "2026-06-10", customerId = cust.id, warehouseId = 1, branchId = 1, paymentType = "cash", taxConfigId = vat15.id,
-                        items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 6.0, price = 100.0, taxConfigId = vat15.id))
+                        date = "2026-06-10", customerId = cust.id, warehouseId = 1, branchId = 1, paymentType = "cash", taxConfigId = custom15.id,
+                        items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 6.0, price = 100.0, taxConfigId = custom15.id))
                     )
                 ).id
             )
@@ -1042,6 +1164,35 @@ class Phase1TaxReconciliationRobolectricTest {
                 ).id,
                 actor = "admin"
             )
+            val savedRet = engine.saveSalesReturn(
+                SalesReturnDto(
+                    date = "2026-06-20", saleId = juneSale.id, customerId = cust.id, warehouseId = 1, branchId = 1, paymentType = "cash", taxConfigId = custom15.id,
+                    items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 1.0, price = 100.0, taxConfigId = custom15.id))
+                )
+            )
+            val postedRet = engine.postSalesReturn(savedRet.id)
+            // Verify parent invoice branch fallback when SalesReturn.branchId and warehouseId are nulled out
+            dao.updateSalesReturn(dao.getSalesReturnById(postedRet.id)!!.copy(branchId = null, warehouseId = 0))
+            val retJe = dao.getJournalEntries().first { it.sourceType == "SALES_RETURN" && it.sourceId == postedRet.id }
+            dao.updateJournalEntry(retJe.copy(branchId = null))
+            val retJeLines = dao.getJournalLinesByEntry(retJe.id)
+            dao.deleteJournalLinesByEntry(retJe.id)
+            dao.insertAllJournalLines(retJeLines.map { it.copy(branchId = null) })
+
+            // Decoy expense on 5299 containing word "ضريبة" -> MUST NOT be picked up as a tax account!
+            val decoyJe = phase2.saveManualJournalEntry(
+                JournalEntrySaveRequest(
+                    date = "2026-06-22",
+                    description = "رسوم بلدية",
+                    branchId = 1,
+                    lines = listOf(
+                        JournalLineDto(accountId = decoyAccId, debit = 50.0, credit = 0.0),
+                        JournalLineDto(accountId = cashAcc.id, debit = 0.0, credit = 50.0)
+                    )
+                ),
+                actor = "admin"
+            )
+            phase2.postJournalEntry(decoyJe.id, "admin")
 
             // Login & call HTTP endpoints
             val loginConn = (URL("${srv.baseUrl}auth/login").openConnection() as HttpURLConnection).apply {
@@ -1054,46 +1205,313 @@ class Phase1TaxReconciliationRobolectricTest {
             val token = JSONObject(loginConn.inputStream.bufferedReader().readText()).getString("token")
             loginConn.disconnect()
 
-            fun getJson(pathAndQuery: String): String {
+            fun getWithStatus(pathAndQuery: String): Pair<Int, String> {
                 val c = (URL("${srv.baseUrl}$pathAndQuery").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     setRequestProperty("Authorization", "Bearer $token")
                 }
-                assertEquals(200, c.responseCode)
-                return c.inputStream.bufferedReader().readText().also { c.disconnect() }
+                val code = c.responseCode
+                val body = (if (code in 200..299) c.inputStream else (c.errorStream ?: c.inputStream))
+                    .bufferedReader().readText()
+                c.disconnect()
+                return code to body
             }
 
-            val taxJson = JSONObject(getJson("reports/tax?fromDate=2026-06-01&toDate=2026-06-30&branchId=1"))
-            assertEquals("90.00", taxJson.getString("netOutputTaxDecimal"))
-            assertEquals("30.00", taxJson.getString("netRecoverableInputTaxDecimal"))
-            assertEquals("60.00", taxJson.getString("netTaxPayableDecimal"))
+            fun getJson(pathAndQuery: String): String {
+                val (code, body) = getWithStatus(pathAndQuery)
+                assertEquals("Expected 200 for $pathAndQuery but got $code: $body", 200, code)
+                return body
+            }
 
-            val reconJson = JSONObject(getJson("reports/tax-reconciliation?fromDate=2026-06-01&toDate=2026-06-30&branchId=1"))
-            assertTrue(reconJson.getBoolean("isFullyReconciled"))
-            assertEquals("90.00", reconJson.getString("outputTaxGlBalanceDecimal"))
-            assertEquals("30.00", reconJson.getString("inputTaxGlBalanceDecimal"))
-            assertEquals("60.00", reconJson.getString("netGlPayableDecimal"))
-            assertEquals("50.00", reconJson.getString("glOpeningNetPayableDecimal")) // 150 - 100
-            assertEquals("110.00", reconJson.getString("glClosingNetPayableDecimal")) // 50 + 60
+            val qs = "fromDate=$fromDate&toDate=$toDate&branchId=$branchId"
 
-            val tbJson = JSONObject(getJson("reports/trial-balance?fromDate=2026-06-01&toDate=2026-06-30&branchId=1"))
-            assertTrue(tbJson.getBoolean("isBalanced"))
-            assertEquals("0.00", tbJson.getString("differenceDecimal"))
+            val expTax = exp.getJSONObject("taxReport")
+            val taxJson = JSONObject(getJson("reports/tax?$qs"))
+            assertEquals(expTax.getString("netOutputTaxDecimal"), taxJson.getString("netOutputTaxDecimal"))
+            assertEquals(expTax.getString("netRecoverableInputTaxDecimal"), taxJson.getString("netRecoverableInputTaxDecimal"))
+            assertEquals(expTax.getString("netTaxPayableDecimal"), taxJson.getString("netTaxPayableDecimal"))
+            val byAccArr = taxJson.getJSONArray("byAccount")
+            val excludedCodes = expTax.getJSONArray("excludedAccountCodes")
+            for (i in 0 until excludedCodes.length()) {
+                val code = excludedCodes.getString(i)
+                assertFalse((0 until byAccArr.length()).any { byAccArr.getJSONObject(it).getString("accountCode") == code })
+            }
 
-            val glJson = JSONObject(getJson("reports/general-ledger?accountId=$vat5InId&fromDate=2026-06-01&toDate=2026-06-30&branchId=1"))
-            assertEquals("100.00", glJson.getString("openingBalanceDecimal"))
-            assertEquals("30.00", glJson.getString("totalDebitDecimal"))
-            assertEquals("130.00", glJson.getString("closingBalanceDecimal"))
+            val expRecon = exp.getJSONObject("taxReconciliation")
+            val reconJson = JSONObject(getJson("reports/tax-reconciliation?$qs"))
+            assertEquals(expRecon.getBoolean("isFullyReconciled"), reconJson.getBoolean("isFullyReconciled"))
+            assertEquals(expRecon.getString("outputTaxGlBalanceDecimal"), reconJson.getString("outputTaxGlBalanceDecimal"))
+            assertEquals(expRecon.getString("inputTaxGlBalanceDecimal"), reconJson.getString("inputTaxGlBalanceDecimal"))
+            assertEquals(expRecon.getString("netGlPayableDecimal"), reconJson.getString("netGlPayableDecimal"))
+            assertEquals(expRecon.getString("glOpeningNetPayableDecimal"), reconJson.getString("glOpeningNetPayableDecimal"))
+            assertEquals(expRecon.getString("glClosingNetPayableDecimal"), reconJson.getString("glClosingNetPayableDecimal"))
+            assertEquals(expRecon.getBoolean("hasBranchResolutionIssues"), reconJson.getBoolean("hasBranchResolutionIssues"))
+            assertFalse(reconJson.getBoolean("glBalanceCheckSupported"))
+            assertFalse(reconJson.getBoolean("glBalanceCheckApplied"))
 
-            val accLedgerJson = JSONObject(getJson("accounts/$vat5InId/ledger?fromDate=2026-06-01&toDate=2026-06-30&branchId=1"))
-            assertEquals("100.00", accLedgerJson.getString("openingBalanceDecimal"))
-            assertEquals("130.00", accLedgerJson.getString("closingBalanceDecimal"))
+            val expTb = exp.getJSONObject("trialBalance")
+            val tbJson = JSONObject(getJson("reports/trial-balance?$qs"))
+            assertEquals(expTb.getBoolean("isBalanced"), tbJson.getBoolean("isBalanced"))
+            assertEquals(expTb.getString("differenceDecimal"), tbJson.getString("differenceDecimal"))
 
-            val accountsArr = org.json.JSONArray(getJson("accounts?branchId=1"))
-            val vat5InTree = (0 until accountsArr.length()).map { accountsArr.getJSONObject(it) }.first { it.getString("code") == "6104" }
-            assertEquals("130.00", vat5InTree.getString("balanceDecimal"))
+            val expVat5In = exp.getJSONObject("vat5InputLedger")
+            val glJson = JSONObject(getJson("reports/general-ledger?accountId=$vat5InId&$qs"))
+            assertEquals(expVat5In.getString("openingBalanceDecimal"), glJson.getString("openingBalanceDecimal"))
+            assertEquals(expVat5In.getString("totalDebitDecimal"), glJson.getString("totalDebitDecimal"))
+            assertEquals(expVat5In.getString("closingBalanceDecimal"), glJson.getString("closingBalanceDecimal"))
+
+            val accLedgerJson = JSONObject(getJson("accounts/$vat5InId/ledger?$qs"))
+            assertEquals(expVat5In.getString("openingBalanceDecimal"), accLedgerJson.getString("openingBalanceDecimal"))
+            assertEquals(expVat5In.getString("closingBalanceDecimal"), accLedgerJson.getString("closingBalanceDecimal"))
+
+            val accountsArr = JSONArray(getJson("accounts?branchId=$branchId"))
+            val vat5InTree = (0 until accountsArr.length()).map { accountsArr.getJSONObject(it) }
+                .first { it.getString("code") == cfgInCfg.getString("code") }
+            assertEquals(expVat5In.getString("closingBalanceDecimal"), vat5InTree.getString("balanceDecimal"))
+
+            // Aging, Cash-Bank, Financial & Dashboard Summary branchId + *Decimal parity
+            val expAging = exp.getJSONObject("agingReport")
+            val agingJson = JSONObject(getJson("reports/aging?branchId=$branchId"))
+            assertEquals(expAging.getInt("branchId"), agingJson.getInt("branchId"))
+            assertEquals(expAging.getString("grandTotalDecimal"), agingJson.getString("grandTotalDecimal"))
+
+            val cashBankJson = JSONObject(getJson("reports/cash-bank?branchId=$branchId"))
+            assertEquals(exp.getJSONObject("cashBankSummary").getInt("branchId"), cashBankJson.getInt("branchId"))
+            assertTrue(cashBankJson.has("totalNetBalanceDecimal"))
+
+            val finJson = JSONObject(getJson("reports/financial?branchId=$branchId"))
+            assertTrue(finJson.has("totalRevenueDecimal"))
+            assertTrue(finJson.has("totalAssetsDecimal"))
+
+            val dashJson = JSONObject(getJson("dashboard/summary?branchId=$branchId&fromDate=$fromDate&toDate=$toDate"))
+            assertTrue(dashJson.has("totalSalesDecimal"))
+
+            // Strict REST branchId HTTP 400 validation & empty-to-null parity across all endpoints
+            val strictValidation = fixtures.getJSONObject("strictBranchValidation")
+            val invalidIds = strictValidation.getJSONArray("invalidBranchIds")
+            val dupQuery = strictValidation.getString("duplicateBranchQuery")
+            val emptyQuery = strictValidation.getString("emptyBranchQuery")
+            val strictEndpoints = listOf(
+                "accounts",
+                "accounts/$vat5InId/ledger",
+                "reports/tax-reconciliation",
+                "reports/tax",
+                "reports/trial-balance",
+                "reports/aging",
+                "reports/cash-bank",
+                "reports/financial",
+                "dashboard/summary"
+            )
+            for (ep in strictEndpoints) {
+                val (emptyCode, emptyBody) = getWithStatus("$ep?$emptyQuery")
+                assertEquals("$ep?$emptyQuery must return HTTP 200: $emptyBody", 200, emptyCode)
+
+                val (dupCode, _) = getWithStatus("$ep?$dupQuery")
+                assertEquals("$ep duplicate branchId must return HTTP 400", 400, dupCode)
+
+                for (i in 0 until invalidIds.length()) {
+                    val bad = invalidIds.getString(i)
+                    val enc = URLEncoder.encode(bad, "UTF-8").replace("+", "%20")
+                    val (badCode, _) = getWithStatus("$ep?branchId=$enc")
+                    assertEquals("$ep?branchId='$bad' must return HTTP 400", 400, badCode)
+                }
+            }
         } finally {
             srv.stopAndAwait()
         }
+    }
+
+    @Test
+    fun phase1_all10ReversalChainCasesStructuralDiscoveryAndLineLevelBranchSplit(): Unit = runBlocking {
+        val fixtures = loadSharedParityFixtures()
+        val expectedChains = fixtures.getJSONArray("reversalChainCases")
+
+        val db = AppDatabase.getInstance(context)
+        val dao = db.dao()
+        val engine = AccountingEngine(db)
+        engine.ensureSeeded()
+        val reporting = ReportingEngine(engine)
+
+        // 1. Verify all 10 Reversal Chain cases via BranchResolver
+        val resolver = BranchResolver(
+            warehouses = mapOf(1 to WarehouseEntity(id = 1, no = 1, code = "W1", name = "م1", branchId = 1), 2 to WarehouseEntity(id = 2, no = 2, code = "W2", name = "م2", branchId = 2)),
+            salesBranches = mapOf(500 to 2),
+            purchaseBranches = emptyMap(),
+            salesReturnBranches = emptyMap(),
+            purchaseReturnBranches = emptyMap(),
+            receiptBranches = emptyMap(),
+            paymentBranches = emptyMap(),
+            expenseBranches = emptyMap(),
+            adjustmentBranches = emptyMap(),
+            transferBranches = emptyMap(),
+            journalEntries = listOf(
+                JournalEntryEntity(id = 1000, entryNo = 1000, date = "2026-01-01", description = "NONE", sourceType = "INVOICE_SALES", sourceId = 500, branchId = 2, reversalOfId = null, status = "posted"),
+                JournalEntryEntity(id = 1001, entryNo = 1001, date = "2026-01-02", description = "LEVEL_1", sourceType = "REVERSAL", sourceId = 1000, branchId = null, reversalOfId = 1000, status = "posted"),
+                JournalEntryEntity(id = 1002, entryNo = 1002, date = "2026-01-03", description = "LEVEL_2", sourceType = "REVERSAL", sourceId = 1001, branchId = null, reversalOfId = 1001, status = "posted"),
+                JournalEntryEntity(id = 1003, entryNo = 1003, date = "2026-01-04", description = "L3", sourceType = "REVERSAL", sourceId = 1002, branchId = null, reversalOfId = 1002, status = "posted"),
+                JournalEntryEntity(id = 1004, entryNo = 1004, date = "2026-01-05", description = "L4", sourceType = "REVERSAL", sourceId = 1003, branchId = null, reversalOfId = 1003, status = "posted"),
+                JournalEntryEntity(id = 1005, entryNo = 1005, date = "2026-01-06", description = "DEPTH_5", sourceType = "REVERSAL", sourceId = 1004, branchId = null, reversalOfId = 1004, status = "posted"),
+                JournalEntryEntity(id = 1006, entryNo = 1006, date = "2026-01-07", description = "DEPTH_EXCEEDED", sourceType = "REVERSAL", sourceId = 1005, branchId = null, reversalOfId = 1005, status = "posted"),
+                JournalEntryEntity(id = 1007, entryNo = 1007, date = "2026-01-08", description = "DIRECT_CYCLE", sourceType = "REVERSAL", sourceId = 1007, branchId = null, reversalOfId = 1007, status = "posted"),
+                JournalEntryEntity(id = 1008, entryNo = 1008, date = "2026-01-09", description = "INDIRECT_CYCLE", sourceType = "REVERSAL", sourceId = 1009, branchId = null, reversalOfId = 1009, status = "posted"),
+                JournalEntryEntity(id = 1009, entryNo = 1009, date = "2026-01-09", description = "INDIRECT_CYCLE_2", sourceType = "REVERSAL", sourceId = 1008, branchId = null, reversalOfId = 1008, status = "posted"),
+                JournalEntryEntity(id = 1010, entryNo = 1010, date = "2026-01-10", description = "DANGLING_TARGET", sourceType = "REVERSAL", sourceId = 999999, branchId = null, reversalOfId = 999999, status = "posted"),
+                JournalEntryEntity(id = 1011, entryNo = 1011, date = "2026-01-11", description = "BRANCH_CONFLICT", sourceType = "REVERSAL", sourceId = 1000, branchId = 1, reversalOfId = 1000, status = "posted"),
+                JournalEntryEntity(id = 1012, entryNo = 1012, date = "2026-01-12", description = "DRAFT_ROOT", sourceType = "MANUAL", sourceId = 0, branchId = 2, reversalOfId = null, status = "draft"),
+                JournalEntryEntity(id = 1013, entryNo = 1013, date = "2026-01-12", description = "DRAFT_IN_CHAIN", sourceType = "REVERSAL", sourceId = 1012, branchId = null, reversalOfId = 1012, status = "posted")
+            )
+        )
+        val jeIdByCase = mapOf(
+            "NONE" to 1000,
+            "LEVEL_1" to 1001,
+            "LEVEL_2" to 1002,
+            "DEPTH_5" to 1005,
+            "DEPTH_EXCEEDED" to 1006,
+            "DIRECT_CYCLE" to 1007,
+            "INDIRECT_CYCLE" to 1008,
+            "DANGLING_TARGET" to 1010,
+            "BRANCH_CONFLICT" to 1011,
+            "DRAFT_IN_CHAIN" to 1013
+        )
+        for (i in 0 until expectedChains.length()) {
+            val item = expectedChains.getJSONObject(i)
+            val name = item.getString("name")
+            val jeId = jeIdByCase.getValue(name)
+            val jeEntity = resolver.resolveJournalEntries(listOf(JournalEntryEntity(id = jeId, entryNo = jeId, date = "2026-01-01", description = name, sourceType = if (name == "NONE") "INVOICE_SALES" else "REVERSAL", sourceId = if (name == "NONE") 500 else jeId, branchId = if (name == "NONE") 2 else if (name == "BRANCH_CONFLICT") 1 else null, reversalOfId = when (name) { "NONE" -> null; "LEVEL_1" -> 1000; "LEVEL_2" -> 1001; "DEPTH_5" -> 1004; "DEPTH_EXCEEDED" -> 1005; "DIRECT_CYCLE" -> 1007; "INDIRECT_CYCLE" -> 1009; "DANGLING_TARGET" -> 999999; "BRANCH_CONFLICT" -> 1000; else -> 1012 }, status = "posted")))[jeId]!!
+            val expBranch = if (item.isNull("expectedBranchId")) null else item.getInt("expectedBranchId")
+            val expIssue = if (item.isNull("expectedIssueCode")) null else item.getString("expectedIssueCode")
+            assertEquals("Case $name effectiveBranchId", expBranch, jeEntity.effectiveBranchId)
+            assertEquals("Case $name issueCode", expIssue, jeEntity.issueCode)
+        }
+
+        // 2. Structural historical discovery on non-61* untagged account 2888 + line-level branch split on a single JE
+        val structuralAccId = dao.insertAccount(
+            AccountEntity(code = "2888", name = "التزام تنظيمي قديم", type = "LIABILITY", normalBalance = "CREDIT", parentId = null, isLeaf = true, isActive = true)
+        ).toInt()
+        val cashAcc = dao.getAccounts().first { it.systemKey == "CASH" }
+        val cust = dao.getCustomers().first()
+        dao.insertBranch(BranchEntity(no = 2, name = "الفرع الثاني"))
+
+        val saleId = dao.insertSalesInvoice(
+            InvoiceSalesEntity(
+                no = 8801, date = "2026-03-05", customerId = cust.id, warehouseId = 1, branchId = 1,
+                totalAmount = 200.0, taxableAmount = 200.0, taxAmount = 10.0, netAmount = 210.0, baseNetAmount = 210.0,
+                status = "posted", taxCode = "LEGACY", taxRate = 0.05, taxType = "VAT"
+            )
+        ).toInt()
+        val jeStructId = dao.insertJournalEntry(
+            JournalEntryEntity(entryNo = 8801, date = "2026-03-05", description = "فاتورة قديمة 2888", sourceType = "INVOICE_SALES", sourceId = saleId, branchId = 1, status = "posted")
+        ).toInt()
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeStructId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 210.0, credit = 0.0, branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeStructId, accountId = structuralAccId, accountCode = "2888", accountName = "التزام تنظيمي قديم", debit = 0.0, credit = 10.0, branchId = 1))
+
+        // Line-level split across Branch 1 (10.00) and Branch 2 (20.00) on one MANUAL JE with header branchId = null
+        val splitJeId = dao.insertJournalEntry(
+            JournalEntryEntity(entryNo = 8802, date = "2026-03-10", description = "توزيع فروع بالأسطر", sourceType = "MANUAL", sourceId = 0, branchId = null, status = "posted")
+        ).toInt()
+        val taxOutAcc = dao.getAccounts().first { it.code == "6101" }
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 10.0, credit = 0.0, branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 10.0, branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 20.0, credit = 0.0, branchId = 2))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 20.0, branchId = 2))
+
+        val reconB1 = reporting.getTaxReconciliationReport(ReportFilterRequest(fromDate = "2026-03-01", toDate = "2026-03-31", branchId = 1))
+        assertTrue("Structural account 2888 must be discovered", reconB1.accountChecks.any { it.accountCode == "2888" })
+        assertEquals("20.00", reconB1.outputTaxGlBalanceDecimal) // 10 (2888) + 10 (line split B1 on 6101)
+
+        val reconB2 = reporting.getTaxReconciliationReport(ReportFilterRequest(fromDate = "2026-03-01", toDate = "2026-03-31", branchId = 2))
+        assertEquals("20.00", reconB2.outputTaxGlBalanceDecimal) // 20 (line split B2 on 6101)
+    }
+
+    @Test
+    fun phase1_roomMigration6To7PreservesDataAndAddsNewColumns() = runBlocking {
+        val dbName = "migration_test_v6_v7.db"
+        context.deleteDatabase(dbName)
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        // Create a real SQLite v6 schema database file (prior to MIGRATION_6_7) with legacy data
+        val sqlite = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqlite.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL)")
+        sqlite.execSQL("CREATE TABLE journal_lines (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, journalEntryId INTEGER NOT NULL, accountId INTEGER NOT NULL, debit REAL NOT NULL, credit REAL NOT NULL)")
+        sqlite.execSQL("CREATE TABLE sales_returns (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, invoiceNo INTEGER NOT NULL, saleId INTEGER NOT NULL)")
+        sqlite.execSQL("CREATE TABLE purchase_returns (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, invoiceNo INTEGER NOT NULL, purchaseId INTEGER NOT NULL)")
+        sqlite.execSQL("INSERT INTO accounts (id, code, name) VALUES (1, '1101', 'الصندوق')")
+        sqlite.execSQL("INSERT INTO journal_lines (id, journalEntryId, accountId, debit, credit) VALUES (1, 10, 1, 100.0, 0.0)")
+        sqlite.execSQL("INSERT INTO sales_returns (id, invoiceNo, saleId) VALUES (1, 501, 12)")
+        sqlite.execSQL("INSERT INTO purchase_returns (id, invoiceNo, purchaseId) VALUES (1, 601, 22)")
+        sqlite.close()
+
+        val reopened = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(6) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                })
+                .build()
+        )
+        val writable = reopened.writableDatabase
+        AppDatabase.MIGRATION_6_7.migrate(writable)
+        // Idempotent re-run must also succeed cleanly
+        AppDatabase.MIGRATION_6_7.migrate(writable)
+
+        fun tableCols(table: String): Set<String> {
+            val cols = hashSetOf<String>()
+            writable.query("PRAGMA table_info(`$table`)").use { c ->
+                val idx = c.getColumnIndex("name")
+                while (c.moveToNext()) cols.add(c.getString(idx))
+            }
+            return cols
+        }
+
+        assertTrue("branchId" in tableCols("journal_lines"))
+        assertTrue("branchId" in tableCols("sales_returns"))
+        assertTrue("branchId" in tableCols("purchase_returns"))
+        assertTrue("systemTag" in tableCols("accounts"))
+
+        writable.query("SELECT code FROM accounts WHERE id = 1").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("1101", c.getString(0))
+        }
+        reopened.close()
+        context.deleteDatabase(dbName)
+        Unit
+    }
+
+    @Test
+    fun phase1_taxConfigDelete10TableReferenceGuardBlocksLinkedDeletion(): Unit = runBlocking {
+        val db = AppDatabase.getInstance(context)
+        val dao = db.dao()
+        val engine = AccountingEngine(db)
+        engine.ensureSeeded()
+        val taxEngine = TaxEngine(db)
+        taxEngine.ensureDefaultTaxConfigs()
+
+        val vat5 = taxEngine.saveTaxConfig(
+            TaxConfigSaveRequest(code = "GUARD5", name = "حرس الحذف", rate = 0.05, taxType = "VAT", calculationMode = "EXCLUSIVE"),
+            actorName = "admin"
+        )
+        val sup = dao.getSuppliers().first()
+        dao.insertPurchaseReturn(
+            PurchaseReturnEntity(
+                invoiceNo = 777,
+                date = "2026-06-01",
+                purchaseId = 0,
+                supplierId = sup.id,
+                taxConfigId = vat5.id,
+                taxRate = 0.05,
+                taxAmount = 5.0,
+                netAmount = 105.0,
+                status = "draft"
+            )
+        )
+        var blocked = false
+        try {
+            taxEngine.deleteTaxConfig(vat5.id, "admin")
+        } catch (ex: IllegalArgumentException) {
+            blocked = true
+        }
+        assertTrue("deleteTaxConfig must block deletion when referenced by purchase_returns", blocked)
     }
 }

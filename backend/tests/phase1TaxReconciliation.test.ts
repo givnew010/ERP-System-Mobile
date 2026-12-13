@@ -9,6 +9,7 @@ import {
   getTaxReport,
   getTrialBalanceReport,
 } from '../src/services/reportingPhase4Service';
+import { BackendBranchResolver, BranchIssueCode } from '../src/services/branchResolution';
 
 interface MockTaxState {
   accounts: any[];
@@ -91,10 +92,18 @@ function installPrismaTaxMock() {
     findMany: async (args?: any) =>
       state.accounts
         .filter((a) => matchesWhereSimple(a, args?.where))
-        .map((a) => ({ ...a })),
+        .map((a) => ({
+          ...a,
+          systemAccountMap: state.systemAccountMaps.find((m) => m.accountId === a.id) ?? null,
+        })),
     findUnique: async (args: any) => {
       const found = state.accounts.find((a) => matchesWhereSimple(a, args?.where));
-      return found ? { ...found } : null;
+      return found
+        ? {
+            ...found,
+            systemAccountMap: state.systemAccountMaps.find((m) => m.accountId === found.id) ?? null,
+          }
+        : null;
     },
   };
   p.systemAccountMap = {
@@ -105,9 +114,18 @@ function installPrismaTaxMock() {
     findMany: async (args?: any) =>
       state.taxConfigs.filter((t) => matchesWhereSimple(t, args?.where)),
   };
+  p.branch = {
+    findMany: async () => [
+      { id: 1, no: 1, name: 'الفرع الرئيسي' },
+      { id: 2, no: 2, name: 'الفرع الثاني' },
+    ],
+  };
   p.warehouse = {
     findMany: async () => state.warehouses,
   };
+  p.customer = { findMany: async () => [] };
+  p.supplier = { findMany: async () => [] };
+  p.auditLog = { create: async () => ({ id: 1 }) };
   p.invoiceSales = {
     findMany: async (args?: any) =>
       state.invoiceSales
@@ -525,23 +543,35 @@ test('External Mode: sub-cent precision across Trial Balance, GL, Account Ledger
   assert.equal(recon.outputTaxGlBalance, 0.01); // HALF_UP
 });
 
-test('External Mode: header-vs-line BRANCH_CONFLICT, UNRESOLVABLE_BRANCH, recursive REVERSAL chain, and Leg 4 failure', async () => {
-  // Unresolvable JE (branchId = null, source MANUAL) -> NEVER defaults to branch 1!
+test('External Mode: non-silent filtered diagnostics, header-vs-line BRANCH_CONFLICT, recursive REVERSAL chain, and Leg 4 failure', async () => {
+  // Unresolvable JE in JULY (branchId = null, source MANUAL) -> NEVER defaults to branch 1 and is NON-SILENT under branch filter!
   state.journalEntries.push(
-    { id: 50, entryNo: 50, date: new Date('2026-09-05T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: null, status: 'posted', reversalOfId: null, description: 'بلا فرع' },
+    { id: 50, entryNo: 50, date: new Date('2026-07-05T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: null, status: 'posted', reversalOfId: null, description: 'بلا فرع' },
   );
   state.journalLines.push(
     { id: 50, journalEntryId: 50, accountId: 10, debit: dec(0), credit: dec('20.00'), branchId: null },
   );
 
-  const unfiltered = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30' });
-  assert.ok(unfiltered.discrepancies.some((d: any) => d.sourceType === 'UNRESOLVABLE_BRANCH' && d.severity === 'WARNING'));
+  const unfilteredJuly = await getTaxReconciliationReport({ fromDate: '2026-07-01', toDate: '2026-07-31' });
+  assert.equal(unfilteredJuly.hasBranchResolutionIssues, true);
+  assert.equal(unfilteredJuly.unresolvableBranchCount, 1);
+  assert.equal(unfilteredJuly.unresolvableTaxTotalDecimal, '20.00');
+  assert.ok(unfilteredJuly.discrepancies.some((d: any) => d.sourceType === 'UNRESOLVABLE_BRANCH' && d.severity === 'WARNING'));
 
-  const b1Only = await getTaxReconciliationReport({ fromDate: '2026-09-01', toDate: '2026-09-30', branchId: 1 });
-  assert.equal(b1Only.outputTaxGlBalanceDecimal, '0.00');
-  assert.equal(b1Only.discrepancies.some((d: any) => d.sourceType === 'UNRESOLVABLE_BRANCH'), false);
+  const b1July = await getTaxReconciliationReport({ fromDate: '2026-07-01', toDate: '2026-07-31', branchId: 1 });
+  assert.equal(b1July.outputTaxGlBalanceDecimal, '0.00');
+  assert.equal(b1July.hasBranchResolutionIssues, true);
+  assert.equal(b1July.unresolvableBranchCount, 1);
+  assert.equal(b1July.unresolvableTaxTotalDecimal, '20.00');
+  assert.equal(b1July.isFullyReconciled, false);
+  assert.ok(
+    b1July.discrepancies.some(
+      (d: any) => d.sourceType === 'UNRESOLVABLE_BRANCH' && d.severity === 'ERROR' && d.sourceId === 0 && d.documentNo === null
+    ),
+    'Filtered mode must emit safe aggregate ERROR UNRESOLVABLE_BRANCH without leaking sourceId/documentNo'
+  );
 
-  // Branch 2 sale + depth-2 REVERSAL chain + header-vs-line conflict on another entry (no single-branch leakage!)
+  // Branch 2 sale + depth-2 REVERSAL chain in SEPTEMBER (cleanly reconciled!)
   state.invoiceSales.push({
     id: 51, no: 501, date: new Date('2026-09-08T00:00:00Z'), status: 'posted', branchId: 2, warehouseId: 2,
     exchangeRate: dec(1), totalAmount: dec(200), discountTotal: dec(0), taxableAmount: dec(200), taxAmount: dec(30), netAmount: dec(230), baseNetAmount: dec(230),
@@ -595,3 +625,170 @@ test('External Mode: header-vs-line BRANCH_CONFLICT, UNRESOLVABLE_BRANCH, recurs
   assert.equal(leg4Fail.outputTaxReportTotalDecimal, '0.00');
   assert.equal(leg4Fail.accountChecks.find((c: any) => c.accountCode === '6101').glVsReportDiffDecimal, '15.00');
 });
+
+test('External Mode: non-61* systemTag & structural tax discovery (NEVER matching Account.name)', async () => {
+  // Custom non-61* accounts: 2391 (systemTag=TAX_OUTPUT), 1491 (systemTag=TAX_INPUT),
+  // 2888 (untagged structural historical tax account), and 5299 (expense account whose name contains "ضريبة")
+  state.accounts.push(
+    { id: 201, code: '2391', name: 'ذمم التزامات المخرجات', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null, systemTag: 'TAX_OUTPUT' },
+    { id: 202, code: '1491', name: 'ذمم أصول المدخلات', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, systemTag: 'TAX_INPUT' },
+    { id: 203, code: '2888', name: 'التزام تنظيمي قديم', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null, systemTag: null },
+    { id: 204, code: '5299', name: 'ضريبة بلدية ورسوم مستهلكة', type: 'EXPENSE', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, systemTag: null },
+  );
+  state.taxConfigs.push({
+    id: 10, code: 'CUSTOM_NP', name: 'ضريبة مخصصة', rate: dec('0.15'), taxType: 'VAT', isDefault: false, isActive: true, salesAccountId: 201, purchaseAccountId: 202,
+  });
+
+  state.invoiceSales.push(
+    {
+      id: 201, no: 201, date: new Date('2026-03-05T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
+      exchangeRate: dec(1), totalAmount: dec(100), discountTotal: dec(0), taxableAmount: dec(100), taxAmount: dec('15.00'), netAmount: dec('115.00'), baseNetAmount: dec('115.00'),
+      taxConfigId: 10, taxCode: 'CUSTOM_NP', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+    },
+    {
+      id: 202, no: 202, date: new Date('2026-03-06T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
+      exchangeRate: dec(1), totalAmount: dec(200), discountTotal: dec(0), taxableAmount: dec(200), taxAmount: dec('10.00'), netAmount: dec('210.00'), baseNetAmount: dec('210.00'),
+      taxConfigId: null, taxCode: 'LEGACY', taxRate: dec('0.05'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+    },
+  );
+  state.invoicePurchases.push({
+    id: 201, invoiceNo: 301, date: new Date('2026-03-07T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
+    exchangeRate: dec(1), totalAmount: dec(100), discountTotal: dec(0), taxableAmount: dec(100), taxAmount: dec('15.00'), netAmount: dec('115.00'), baseNetAmount: dec('115.00'),
+    taxConfigId: 10, taxCode: 'CUSTOM_NP', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+  });
+  state.journalEntries.push(
+    { id: 201, entryNo: 201, date: new Date('2026-03-05T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 201, branchId: 1, status: 'posted', reversalOfId: null },
+    { id: 202, entryNo: 202, date: new Date('2026-03-06T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 202, branchId: 1, status: 'posted', reversalOfId: null },
+    { id: 203, entryNo: 203, date: new Date('2026-03-07T00:00:00Z'), sourceType: 'INVOICE_PURCHASE', sourceId: 201, branchId: 1, status: 'posted', reversalOfId: null },
+    { id: 204, entryNo: 204, date: new Date('2026-03-08T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: 1, status: 'posted', reversalOfId: null, description: 'مصروف بلدي' },
+  );
+  state.journalLines.push(
+    { id: 201, journalEntryId: 201, accountId: 201, debit: dec(0), credit: dec('15.00'), branchId: 1 },
+    { id: 202, journalEntryId: 202, accountId: 203, debit: dec(0), credit: dec('10.00'), branchId: 1 },
+    { id: 203, journalEntryId: 203, accountId: 202, debit: dec('15.00'), credit: dec(0), branchId: 1 },
+    { id: 204, journalEntryId: 204, accountId: 204, debit: dec('77.00'), credit: dec(0), branchId: 1 },
+  );
+
+  const recon = await getTaxReconciliationReport({ fromDate: '2026-03-01', toDate: '2026-03-31', branchId: 1 });
+  assert.ok(recon.accountChecks.some((c: any) => c.accountCode === '2391'), 'Non-61* TAX_OUTPUT systemTag discovered');
+  assert.ok(recon.accountChecks.some((c: any) => c.accountCode === '1491'), 'Non-61* TAX_INPUT systemTag discovered');
+  assert.ok(recon.accountChecks.some((c: any) => c.accountCode === '2888'), 'Structural historical posted doc account discovered');
+  assert.equal(
+    recon.accountChecks.some((c: any) => c.accountCode === '5299'),
+    false,
+    'Unrelated account containing word ضريبة in name MUST NOT be discovered'
+  );
+  assert.equal(recon.outputTaxGlBalanceDecimal, '25.00');
+  assert.equal(recon.inputTaxGlBalanceDecimal, '15.00');
+});
+
+test('External Mode: all 10 Reversal Chain cases, line-level branch split, return parent fallback, and bounded GL_BALANCE_DRIFT scope', async () => {
+  // 1. Verify all 10 Reversal Chain cases via BackendBranchResolver
+  const jeFixtures = [
+    // Root B2 entry
+    { id: 1000, sourceType: 'INVOICE_SALES', sourceId: 500, branchId: 2, reversalOfId: null, status: 'posted' },
+    // Level 1..5 chain -> all inherit Branch 2 with issueCode = null
+    { id: 1001, sourceType: 'REVERSAL', sourceId: 1000, branchId: null, reversalOfId: 1000, status: 'posted' },
+    { id: 1002, sourceType: 'REVERSAL', sourceId: 1001, branchId: null, reversalOfId: 1001, status: 'posted' },
+    { id: 1003, sourceType: 'REVERSAL', sourceId: 1002, branchId: null, reversalOfId: 1002, status: 'posted' },
+    { id: 1004, sourceType: 'REVERSAL', sourceId: 1003, branchId: null, reversalOfId: 1003, status: 'posted' },
+    { id: 1005, sourceType: 'REVERSAL', sourceId: 1004, branchId: null, reversalOfId: 1004, status: 'posted' },
+    // Level 6 -> DEPTH_EXCEEDED
+    { id: 1006, sourceType: 'REVERSAL', sourceId: 1005, branchId: null, reversalOfId: 1005, status: 'posted' },
+    // DIRECT_CYCLE
+    { id: 1007, sourceType: 'REVERSAL', sourceId: 1007, branchId: null, reversalOfId: 1007, status: 'posted' },
+    // INDIRECT_CYCLE (1008 <-> 1009)
+    { id: 1008, sourceType: 'REVERSAL', sourceId: 1009, branchId: null, reversalOfId: 1009, status: 'posted' },
+    { id: 1009, sourceType: 'REVERSAL', sourceId: 1008, branchId: null, reversalOfId: 1008, status: 'posted' },
+    // DANGLING_TARGET
+    { id: 1010, sourceType: 'REVERSAL', sourceId: 999999, branchId: null, reversalOfId: 999999, status: 'posted' },
+    // BRANCH_CONFLICT (header branch 1 reversing branch 2 entry 1000)
+    { id: 1011, sourceType: 'REVERSAL', sourceId: 1000, branchId: 1, reversalOfId: 1000, status: 'posted' },
+    // DRAFT_IN_CHAIN (1012 is draft, 1013 reverses 1012)
+    { id: 1012, sourceType: 'MANUAL', sourceId: 0, branchId: 2, reversalOfId: null, status: 'draft' },
+    { id: 1013, sourceType: 'REVERSAL', sourceId: 1012, branchId: null, reversalOfId: 1012, status: 'posted' },
+  ];
+  const resolver = new BackendBranchResolver({
+    warehouses: new Map([[1, { id: 1, branchId: 1 }], [2, { id: 2, branchId: 2 }]]),
+    salesBranches: new Map([[500, 2]]),
+    purchaseBranches: new Map(),
+    salesReturnBranches: new Map(),
+    purchaseReturnBranches: new Map(),
+    receiptBranches: new Map(),
+    paymentBranches: new Map(),
+    expenseBranches: new Map(),
+    adjustmentBranches: new Map(),
+    transferBranches: new Map(),
+    journalEntries: jeFixtures,
+  });
+
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[0]).effectiveBranchId, 2); // NONE
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[1]).effectiveBranchId, 2); // LEVEL_1
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[2]).effectiveBranchId, 2); // LEVEL_2
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[5]).effectiveBranchId, 2); // DEPTH_5
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[5]).issueCode, null);
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[6]).issueCode, BranchIssueCode.DEPTH_EXCEEDED);
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[7]).issueCode, BranchIssueCode.DIRECT_CYCLE);
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[8]).issueCode, BranchIssueCode.INDIRECT_CYCLE);
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[10]).issueCode, BranchIssueCode.DANGLING_TARGET);
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[11]).issueCode, BranchIssueCode.BRANCH_CONFLICT);
+  assert.equal(resolver.resolveJournalEntry(jeFixtures[13]).issueCode, BranchIssueCode.DRAFT_IN_CHAIN);
+
+  // 2. End-to-end report behavior for broken reversal + Sales Return parent fallback + line-level branch split
+  state.invoiceSales.push({
+    id: 300, no: 300, date: new Date('2026-10-02T00:00:00Z'), status: 'posted', branchId: 2, warehouseId: 2,
+    exchangeRate: dec(1), totalAmount: dec(200), discountTotal: dec(0), taxableAmount: dec(200), taxAmount: dec('30.00'), netAmount: dec('230.00'), baseNetAmount: dec('230.00'),
+    taxConfigId: 1, taxCode: 'VAT15', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+  });
+  // SalesReturn has branchId=null, warehouseId=null, saleId=300 -> resolves to Branch 2 via parent fallback!
+  state.salesReturns.push({
+    id: 300, returnNo: 300, date: new Date('2026-10-05T00:00:00Z'), status: 'posted', branchId: null, warehouseId: null, saleId: 300,
+    exchangeRate: dec(1), totalAmount: dec(100), discountTotal: dec(0), taxableAmount: dec(100), taxAmount: dec('15.00'), netAmount: dec('115.00'), baseNetAmount: dec('115.00'),
+    taxConfigId: 1, taxCode: 'VAT15', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+  });
+  state.journalEntries.push(
+    { id: 300, entryNo: 300, date: new Date('2026-10-02T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 300, branchId: 2, status: 'posted', reversalOfId: null },
+    { id: 301, entryNo: 301, date: new Date('2026-10-05T00:00:00Z'), sourceType: 'SALES_RETURN', sourceId: 300, branchId: null, status: 'posted', reversalOfId: null },
+    // Line-level split JE (header branchId = null; line 1 -> branch 1, line 2 -> branch 2)
+    { id: 302, entryNo: 302, date: new Date('2026-10-10T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: null, status: 'posted', reversalOfId: null, description: 'توزيع فروع بالأسطر' },
+  );
+  state.journalLines.push(
+    { id: 300, journalEntryId: 300, accountId: 10, debit: dec(0), credit: dec('30.00'), branchId: 2 },
+    { id: 301, journalEntryId: 301, accountId: 10, debit: dec('15.00'), credit: dec(0), branchId: null },
+    { id: 302, journalEntryId: 302, accountId: 10, debit: dec(0), credit: dec('10.00'), branchId: 1 },
+    { id: 303, journalEntryId: 302, accountId: 10, debit: dec(0), credit: dec('20.00'), branchId: 2 },
+  );
+
+  // Bounded GL_BALANCE_DRIFT scope check: glBalances has mismatch, but must ONLY apply to unfiltered full-month range!
+  state.glBalances.push({ accountId: 10, year: 2026, month: 10, branchId: null, debit: dec(0), credit: dec('999.00'), opening: dec(0) });
+
+  const octFiltered = await getTaxReconciliationReport({ fromDate: '2026-10-01', toDate: '2026-10-31', branchId: 2 });
+  assert.equal(octFiltered.glBalanceCheckSupported, true);
+  assert.equal(octFiltered.glBalanceCheckApplied, false);
+  assert.equal(octFiltered.outputTaxSnapshotTotalDecimal, '15.00'); // 30 sale - 15 return inheriting branch 2!
+  assert.equal(octFiltered.outputTaxGlBalanceDecimal, '35.00'); // 15 net + 20 line split in branch 2
+
+  const octPartial = await getTaxReconciliationReport({ fromDate: '2026-10-01', toDate: '2026-10-15' });
+  assert.equal(octPartial.glBalanceCheckSupported, true);
+  assert.equal(octPartial.glBalanceCheckApplied, false);
+
+  const octFullUnfiltered = await getTaxReconciliationReport({ fromDate: '2026-10-01', toDate: '2026-10-31' });
+  assert.equal(octFullUnfiltered.glBalanceCheckSupported, true);
+  assert.equal(octFullUnfiltered.glBalanceCheckApplied, true);
+  assert.ok(octFullUnfiltered.discrepancies.some((d: any) => d.sourceType === 'GL_BALANCE_DRIFT' && d.severity === 'ERROR'));
+
+  // Add broken dangling reversal in November -> brokenReversalCount == 1 & ERROR even under branch filter
+  state.journalEntries.push(
+    { id: 310, entryNo: 310, date: new Date('2026-11-05T00:00:00Z'), sourceType: 'REVERSAL', sourceId: 888888, branchId: null, status: 'posted', reversalOfId: 888888 },
+  );
+  state.journalLines.push(
+    { id: 310, journalEntryId: 310, accountId: 10, debit: dec('40.00'), credit: dec(0), branchId: null },
+  );
+  const novFiltered = await getTaxReconciliationReport({ fromDate: '2026-11-01', toDate: '2026-11-30', branchId: 1 });
+  assert.equal(novFiltered.hasBranchResolutionIssues, true);
+  assert.equal(novFiltered.brokenReversalCount, 1);
+  assert.equal(novFiltered.brokenReversalTaxTotalDecimal, '40.00');
+  assert.equal(novFiltered.isFullyReconciled, false);
+  assert.ok(novFiltered.discrepancies.some((d: any) => d.sourceType === 'DANGLING_TARGET' && d.severity === 'ERROR' && d.sourceId === 0));
+});
+

@@ -6,6 +6,18 @@ import { dec, prisma } from './accountingService';
  * shared across Backend Phase 2 & Phase 4 services (mirrors Android MoneyMath & BranchResolver).
  */
 
+export const BranchIssueCode = {
+  UNRESOLVABLE_BRANCH: 'UNRESOLVABLE_BRANCH',
+  BRANCH_CONFLICT: 'BRANCH_CONFLICT',
+  DEPTH_EXCEEDED: 'DEPTH_EXCEEDED',
+  DIRECT_CYCLE: 'DIRECT_CYCLE',
+  INDIRECT_CYCLE: 'INDIRECT_CYCLE',
+  DANGLING_TARGET: 'DANGLING_TARGET',
+  DRAFT_IN_CHAIN: 'DRAFT_IN_CHAIN',
+} as const;
+
+export type BranchIssueCodeType = (typeof BranchIssueCode)[keyof typeof BranchIssueCode];
+
 export function formatExactDec(
   value: number | string | Prisma.Decimal | null | undefined
 ): string {
@@ -41,7 +53,9 @@ export interface JeBranchResolution {
   docBranchId: number | null;
   effectiveBranchId: number | null;
   hasHeaderVsDocConflict: boolean;
+  hasBranchConflict: boolean;
   isUnresolvable: boolean;
+  issueCode: BranchIssueCodeType | null;
 }
 
 export interface LineBranchResolution {
@@ -50,6 +64,7 @@ export interface LineBranchResolution {
   hasLineVsDocConflict: boolean;
   hasAnyConflict: boolean;
   isUnresolvable: boolean;
+  issueCode: BranchIssueCodeType | null;
 }
 
 export interface SimpleWarehouse {
@@ -63,6 +78,7 @@ export interface SimpleJournalEntryForBranch {
   sourceId: number | null;
   branchId: number | null;
   reversalOfId: number | null;
+  status?: string | null;
 }
 
 export interface SimpleJournalLineForBranch {
@@ -157,11 +173,7 @@ export class BackendBranchResolver {
     return this.resolveDocumentBranch(docBranchId, docWarehouseId) === filterBranchId;
   }
 
-  private resolveDocBranchForJe(
-    je: SimpleJournalEntryForBranch,
-    depth: number,
-    visited: Set<number>
-  ): number | null {
+  private resolveNonReversalDocBranch(je: SimpleJournalEntryForBranch): number | null {
     const sid = je.sourceId ?? 0;
     switch (je.sourceType) {
       case 'SALES_INVOICE':
@@ -182,19 +194,14 @@ export class BackendBranchResolver {
         return this.expenseBranches.get(sid) ?? null;
       case 'ADJUSTMENT':
       case 'ADJUSTMENT_REVERSAL':
+      case 'INVENTORY_ADJUSTMENT':
+      case 'INVENTORY_ADJUSTMENT_REVERSE':
         return this.adjustmentBranches.get(sid) ?? null;
       case 'WAREHOUSE_TRANSFER':
         return this.transferBranches.get(sid) ?? null;
       case 'OPENING_BALANCE':
       case 'YEAR_CLOSING':
         return null;
-      case 'REVERSAL': {
-        if (depth >= 5 || je.reversalOfId == null) return null;
-        const orig = this.entriesById.get(je.reversalOfId);
-        if (!orig || visited.has(orig.id)) return null;
-        visited.add(orig.id);
-        return this.resolveEntryInternal(orig, depth + 1, visited).effectiveBranchId;
-      }
       default:
         return null;
     }
@@ -205,26 +212,148 @@ export class BackendBranchResolver {
     depth: number,
     visited: Set<number>
   ): JeBranchResolution {
-    const cached = this.jeCache.get(je.id);
-    if (cached) return cached;
+    if (depth === 0) {
+      const cached = this.jeCache.get(je.id);
+      if (cached) return cached;
+    }
 
     if (!this.entriesById.has(je.id)) {
       this.entriesById.set(je.id, je);
     }
 
-    const docBranch = this.resolveDocBranchForJe(je, depth, visited);
+    let res: JeBranchResolution;
     const headerBranch = je.branchId ?? null;
-    const conflict = headerBranch != null && docBranch != null && headerBranch !== docBranch;
-    const effective = headerBranch ?? docBranch;
 
-    const res: JeBranchResolution = {
-      journalEntryId: je.id,
-      headerBranchId: headerBranch,
-      docBranchId: docBranch,
-      effectiveBranchId: effective,
-      hasHeaderVsDocConflict: conflict,
-      isUnresolvable: effective == null,
-    };
+    if (je.sourceType === 'REVERSAL') {
+      const targetId = je.reversalOfId ?? null;
+      if (targetId == null) {
+        res = {
+          journalEntryId: je.id,
+          headerBranchId: headerBranch,
+          docBranchId: null,
+          effectiveBranchId: null,
+          hasHeaderVsDocConflict: false,
+          hasBranchConflict: false,
+          isUnresolvable: true,
+          issueCode: BranchIssueCode.DANGLING_TARGET,
+        };
+      } else if (targetId === je.id) {
+        res = {
+          journalEntryId: je.id,
+          headerBranchId: headerBranch,
+          docBranchId: null,
+          effectiveBranchId: null,
+          hasHeaderVsDocConflict: false,
+          hasBranchConflict: false,
+          isUnresolvable: true,
+          issueCode: BranchIssueCode.DIRECT_CYCLE,
+        };
+      } else if (visited.has(targetId)) {
+        res = {
+          journalEntryId: je.id,
+          headerBranchId: headerBranch,
+          docBranchId: null,
+          effectiveBranchId: null,
+          hasHeaderVsDocConflict: false,
+          hasBranchConflict: false,
+          isUnresolvable: true,
+          issueCode: BranchIssueCode.INDIRECT_CYCLE,
+        };
+      } else {
+        const orig = this.entriesById.get(targetId);
+        if (!orig) {
+          res = {
+            journalEntryId: je.id,
+            headerBranchId: headerBranch,
+            docBranchId: null,
+            effectiveBranchId: null,
+            hasHeaderVsDocConflict: false,
+            hasBranchConflict: false,
+            isUnresolvable: true,
+            issueCode: BranchIssueCode.DANGLING_TARGET,
+          };
+        } else {
+          const origStatus = (orig.status ?? 'posted').trim().toLowerCase();
+          if (origStatus !== 'posted' && origStatus !== 'reversed') {
+            res = {
+              journalEntryId: je.id,
+              headerBranchId: headerBranch,
+              docBranchId: null,
+              effectiveBranchId: null,
+              hasHeaderVsDocConflict: false,
+              hasBranchConflict: false,
+              isUnresolvable: true,
+              issueCode: BranchIssueCode.DRAFT_IN_CHAIN,
+            };
+          } else if (depth >= 5) {
+            res = {
+              journalEntryId: je.id,
+              headerBranchId: headerBranch,
+              docBranchId: null,
+              effectiveBranchId: null,
+              hasHeaderVsDocConflict: false,
+              hasBranchConflict: false,
+              isUnresolvable: true,
+              issueCode: BranchIssueCode.DEPTH_EXCEEDED,
+            };
+          } else {
+            visited.add(orig.id);
+            const origRes = this.resolveEntryInternal(orig, depth + 1, visited);
+            if (origRes.issueCode != null && origRes.issueCode !== BranchIssueCode.UNRESOLVABLE_BRANCH) {
+              res = {
+                journalEntryId: je.id,
+                headerBranchId: headerBranch,
+                docBranchId: origRes.effectiveBranchId,
+                effectiveBranchId: null,
+                hasHeaderVsDocConflict: origRes.hasBranchConflict,
+                hasBranchConflict: origRes.hasBranchConflict,
+                isUnresolvable: true,
+                issueCode: origRes.issueCode,
+              };
+            } else {
+              const docBranch = origRes.effectiveBranchId;
+              const conflict = headerBranch != null && docBranch != null && headerBranch !== docBranch;
+              const effective = conflict ? null : headerBranch ?? docBranch;
+              const issue: BranchIssueCodeType | null = conflict
+                ? BranchIssueCode.BRANCH_CONFLICT
+                : effective == null
+                ? BranchIssueCode.UNRESOLVABLE_BRANCH
+                : null;
+              res = {
+                journalEntryId: je.id,
+                headerBranchId: headerBranch,
+                docBranchId: docBranch,
+                effectiveBranchId: effective,
+                hasHeaderVsDocConflict: conflict,
+                hasBranchConflict: conflict,
+                isUnresolvable: effective == null,
+                issueCode: issue,
+              };
+            }
+          }
+        }
+      }
+    } else {
+      const docBranch = this.resolveNonReversalDocBranch(je);
+      const conflict = headerBranch != null && docBranch != null && headerBranch !== docBranch;
+      const effective = conflict ? null : headerBranch ?? docBranch;
+      const issue: BranchIssueCodeType | null = conflict
+        ? BranchIssueCode.BRANCH_CONFLICT
+        : effective == null
+        ? BranchIssueCode.UNRESOLVABLE_BRANCH
+        : null;
+      res = {
+        journalEntryId: je.id,
+        headerBranchId: headerBranch,
+        docBranchId: docBranch,
+        effectiveBranchId: effective,
+        hasHeaderVsDocConflict: conflict,
+        hasBranchConflict: conflict,
+        isUnresolvable: effective == null,
+        issueCode: issue,
+      };
+    }
+
     if (depth === 0) {
       this.jeCache.set(je.id, res);
     }
@@ -239,9 +368,7 @@ export class BackendBranchResolver {
     entries: SimpleJournalEntryForBranch[]
   ): Map<number, JeBranchResolution> {
     for (const je of entries) {
-      if (!this.entriesById.has(je.id)) {
-        this.entriesById.set(je.id, je);
-      }
+      this.entriesById.set(je.id, je);
     }
     const result = new Map<number, JeBranchResolution>();
     for (const je of entries) {
@@ -262,21 +389,32 @@ export class BackendBranchResolver {
     const hasHeaderVsLineConflict =
       headerBranch != null && lineBranch != null && headerBranch !== lineBranch;
     const hasLineVsDocConflict =
-      headerBranch == null && lineBranch != null && docBranch != null && lineBranch !== docBranch;
+      lineBranch != null && docBranch != null && lineBranch !== docBranch;
+    const chainOrHeaderIssue =
+      jeRes.issueCode != null && jeRes.issueCode !== BranchIssueCode.UNRESOLVABLE_BRANCH;
     const hasAnyConflict =
-      hasHeaderVsLineConflict || hasLineVsDocConflict || jeRes.hasHeaderVsDocConflict;
+      hasHeaderVsLineConflict || hasLineVsDocConflict || jeRes.hasBranchConflict;
 
     const effectiveBranchId =
-      hasHeaderVsLineConflict || hasLineVsDocConflict
+      hasAnyConflict || chainOrHeaderIssue
         ? null
         : lineBranch ?? headerBranch ?? docBranch;
+
+    const issueCode: BranchIssueCodeType | null = hasAnyConflict
+      ? BranchIssueCode.BRANCH_CONFLICT
+      : chainOrHeaderIssue
+      ? jeRes.issueCode
+      : effectiveBranchId == null
+      ? BranchIssueCode.UNRESOLVABLE_BRANCH
+      : null;
 
     return {
       effectiveBranchId,
       hasHeaderVsLineConflict,
       hasLineVsDocConflict,
       hasAnyConflict,
-      isUnresolvable: effectiveBranchId == null && !hasAnyConflict,
+      isUnresolvable: effectiveBranchId == null && !hasAnyConflict && !chainOrHeaderIssue,
+      issueCode,
     };
   }
 
@@ -305,7 +443,7 @@ export class BackendBranchResolver {
       safeFindMany<any>(db.inventoryAdjustment, { select: { id: true, branchId: true, warehouseId: true } }),
       safeFindMany<any>(db.warehouseTransfer, { select: { id: true, branchId: true, fromWarehouseId: true, toWarehouseId: true } }),
       safeFindMany<SimpleJournalEntryForBranch>(db.journalEntry, {
-        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true },
+        select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true, status: true },
       }),
     ]);
 
