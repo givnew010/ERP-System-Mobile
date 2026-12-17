@@ -2436,25 +2436,28 @@ class ReportingEngine(private val engine: AccountingEngine) {
             (filter.fromDate == null || it.date >= filter.fromDate) &&
                 (filter.toDate == null || it.date <= filter.toDate)
         }
-        val excludedTaxSources = setOf(
-            "INVOICE_SALES", "SALES_INVOICE", "SALES_RETURN",
-            "INVOICE_PURCHASE", "PURCHASE_INVOICE", "PURCHASE_RETURN", "EXPENSE"
+        val manualOpeningSources = setOf(
+            "MANUAL", "OPENING", "OPENING_BALANCE", "OPENING_BALANCE_BATCH"
         )
         val manualJesById = periodJes
             .filter { je ->
-                if (je.sourceType in excludedTaxSources) return@filter false
-                if (je.sourceType == "REVERSAL" && je.reversalOfId != null) {
-                    var orig = allJesById[je.reversalOfId]
-                    val visited = hashSetOf(je.id)
-                    var hop = 0
-                    while (orig != null && orig.sourceType == "REVERSAL" && orig.reversalOfId != null && hop < 5) {
-                        if (!visited.add(orig.id)) break
-                        orig = allJesById[orig.reversalOfId]
-                        hop++
+                if (je.sourceType == "REVERSAL") {
+                    if (je.reversalOfId != null) {
+                        var orig = allJesById[je.reversalOfId]
+                        val visited = hashSetOf(je.id)
+                        var hop = 0
+                        while (orig != null && orig.sourceType == "REVERSAL" && orig.reversalOfId != null && hop < 5) {
+                            if (!visited.add(orig.id)) break
+                            orig = allJesById[orig.reversalOfId]
+                            hop++
+                        }
+                        orig == null || orig.sourceType in manualOpeningSources
+                    } else {
+                        true
                     }
-                    if (orig?.sourceType in excludedTaxSources) return@filter false
+                } else {
+                    je.sourceType in manualOpeningSources
                 }
-                true
             }
             .associateBy { it.id }
 
@@ -2648,6 +2651,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val purchItemsByInv = dao.getAllPurchaseInvoiceItems().groupBy { it.invoiceId }
         val purchRetItemsById = dao.getAllPurchaseReturnItems().groupBy { it.purchaseReturnId }
 
+        val financialPeriods = dao.getFinancialPeriods()
         val allNonDraftJes = dao.getJournalEntries().filter { it.status == "posted" || it.status == "reversed" }
         val allJesById = allNonDraftJes.associateBy { it.id }
         val allLines = dao.getAllJournalLines()
@@ -3398,7 +3402,18 @@ class ReportingEngine(private val engine: AccountingEngine) {
             "INVOICE_SALES", "SALES_INVOICE", "SALES_RETURN",
             "INVOICE_PURCHASE", "PURCHASE_INVOICE", "PURCHASE_RETURN", "EXPENSE"
         )
-        val automatedTaxSources = subledgerTaxSources + "REVERSAL"
+        val manualOpeningSources = setOf(
+            "MANUAL", "OPENING", "OPENING_BALANCE", "OPENING_BALANCE_BATCH"
+        )
+        fun resolveJePeriodKey(entry: JournalEntryEntity): String {
+            entry.financialPeriodId?.let { return "PID:$it" }
+            val matched = financialPeriods.firstOrNull { fp ->
+                fp.startDate.isNotBlank() && fp.endDate.isNotBlank() &&
+                    entry.date >= fp.startDate && entry.date <= fp.endDate
+            }
+            if (matched != null) return "PID:${matched.id}"
+            return "YM:${entry.date.take(7)}"
+        }
         val manualAdjByAcc = HashMap<Int, BigDecimal>()
 
         for (je in allPeriodNonDraftJes) {
@@ -3408,7 +3423,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             }
             if (jeTaxLines.isEmpty()) continue
 
-            if (je.sourceType !in automatedTaxSources) {
+            if (je.sourceType in manualOpeningSources) {
                 var grossMove = BigDecimal.ZERO
                 for (l in jeTaxLines) {
                     val lDebit = MoneyMath.bdExact(l.debit)
@@ -3447,7 +3462,12 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     rootOrig = allJesById[rootOrig.reversalOfId]
                     hop++
                 }
-                if (rootOrig == null || rootOrig.sourceType !in subledgerTaxSources) {
+                val isCrossPeriod = rootOrig != null && (
+                    (filter.fromDate != null && rootOrig.date < filter.fromDate) ||
+                        (filter.toDate != null && rootOrig.date > filter.toDate) ||
+                        resolveJePeriodKey(rootOrig) != resolveJePeriodKey(je)
+                    )
+                if (rootOrig == null || rootOrig.sourceType in manualOpeningSources) {
                     var grossMove = BigDecimal.ZERO
                     for (l in jeTaxLines) {
                         val lDebit = MoneyMath.bdExact(l.debit)
@@ -3463,11 +3483,15 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     }
                     discrepancies += TaxReconciliationDiscrepancyDto(
                         severity = "WARNING",
-                        sourceType = "REVERSAL",
+                        sourceType = if (isCrossPeriod) "REVERSAL_CROSS_PERIOD" else "REVERSAL",
                         sourceId = je.id,
                         documentNo = je.entryNo,
                         date = je.date,
-                        description = "قيد عكس يدوي يؤثر على حساب الضريبة (${je.description})",
+                        description = if (isCrossPeriod && rootOrig != null) {
+                            "قيد عكس يدوي/تسوية عبر الفترة (${rootOrig.date}) يؤثر على حساب الضريبة (${je.description})"
+                        } else {
+                            "قيد عكس يدوي يؤثر على حساب الضريبة (${je.description})"
+                        },
                         expectedAmount = 0.0,
                         recordedAmount = round2(grossMove),
                         difference = round2(grossMove),
@@ -3475,17 +3499,37 @@ class ReportingEngine(private val engine: AccountingEngine) {
                         recordedAmountDecimal = fmtDec(grossMove),
                         differenceDecimal = fmtDec(grossMove)
                     )
-                } else if ((filter.fromDate != null && rootOrig.date < filter.fromDate) || (filter.toDate != null && rootOrig.date > filter.toDate)) {
+                } else if (rootOrig.sourceType in subledgerTaxSources) {
+                    if (isCrossPeriod) {
+                        val grossMove = jeTaxLines.fold(BigDecimal.ZERO) { a, l ->
+                            a.add(MoneyMath.bdExact(l.debit)).add(MoneyMath.bdExact(l.credit))
+                        }
+                        discrepancies += TaxReconciliationDiscrepancyDto(
+                            severity = "WARNING",
+                            sourceType = "REVERSAL_CROSS_PERIOD",
+                            sourceId = je.id,
+                            documentNo = je.entryNo,
+                            date = je.date,
+                            description = "قيد عكس مستند ضريبي (${rootOrig.sourceType}) مرحّل في فترة سابقة (${rootOrig.date})",
+                            expectedAmount = 0.0,
+                            recordedAmount = round2(grossMove),
+                            difference = round2(grossMove),
+                            expectedAmountDecimal = "0.00",
+                            recordedAmountDecimal = fmtDec(grossMove),
+                            differenceDecimal = fmtDec(grossMove)
+                        )
+                    }
+                } else if (je.status == "posted") {
                     val grossMove = jeTaxLines.fold(BigDecimal.ZERO) { a, l ->
                         a.add(MoneyMath.bdExact(l.debit)).add(MoneyMath.bdExact(l.credit))
                     }
                     discrepancies += TaxReconciliationDiscrepancyDto(
-                        severity = "WARNING",
-                        sourceType = "REVERSAL_CROSS_PERIOD",
+                        severity = "ERROR",
+                        sourceType = rootOrig.sourceType,
                         sourceId = je.id,
                         documentNo = je.entryNo,
                         date = je.date,
-                        description = "قيد عكس مستند ضريبي (${rootOrig.sourceType}) مرحّل في فترة سابقة (${rootOrig.date})",
+                        description = "قيد عكس لمصدر ضريبي غير مرتبط بمستند (${rootOrig.sourceType} #${rootOrig.sourceId})",
                         expectedAmount = 0.0,
                         recordedAmount = round2(grossMove),
                         difference = round2(grossMove),
@@ -3501,7 +3545,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     "INVOICE_PURCHASE", "PURCHASE_INVOICE" -> je.sourceId in postedPurchIdsInScope
                     "PURCHASE_RETURN" -> je.sourceId in postedPurchRetIdsInScope
                     "EXPENSE" -> je.sourceId in postedExpIdsInScope
-                    else -> true
+                    else -> false
                 }
                 if (!inScope) {
                     val grossMove = jeTaxLines.fold(BigDecimal.ZERO) { a, l ->

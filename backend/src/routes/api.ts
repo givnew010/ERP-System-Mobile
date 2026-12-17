@@ -748,6 +748,7 @@ router.post(
     const body = parseBody(currencySchema, req, res);
     if (!body) return;
     const no = await nextSequence('currency');
+    const decimalScale = body.decimal ?? body.decimalPlaces ?? 2;
     const exRateDec = resolveDecInput(body.exchangeRate, (body as any).exchangeRateDecimal, 1).toDecimalPlaces(
       6,
       Prisma.Decimal.ROUND_HALF_UP
@@ -758,7 +759,7 @@ router.post(
         code: body.code.toUpperCase(),
         name: body.name,
         symbol: body.symbol ?? null,
-        decimal: body.decimal,
+        decimal: decimalScale,
         exchangeRate: exRateDec,
         isDefault: body.isDefault,
       },
@@ -774,6 +775,9 @@ router.put(
     if (!id) return res.status(400).json({ error: 'معرف العملة غير صالح' });
     const body = parseBody(currencySchema, req, res);
     if (!body) return;
+    const existingCurr = await prisma.currency.findUnique({ where: { id } });
+    if (!existingCurr) return res.status(404).json({ error: 'العملة غير موجودة' });
+    const decimalScale = body.decimal ?? body.decimalPlaces ?? existingCurr.decimal ?? 2;
     const exRateDec = resolveDecInput(body.exchangeRate, (body as any).exchangeRateDecimal, 1).toDecimalPlaces(
       6,
       Prisma.Decimal.ROUND_HALF_UP
@@ -784,7 +788,7 @@ router.put(
         code: body.code.toUpperCase(),
         name: body.name,
         symbol: body.symbol ?? null,
-        decimal: body.decimal,
+        decimal: decimalScale,
         exchangeRate: exRateDec,
         isDefault: body.isDefault,
       },
@@ -1848,7 +1852,13 @@ router.post(
         taxAmount: dec(aggregate.taxAmountDecimal),
         netAmount: dec(aggregate.netAmountDecimal),
         baseNetAmount: baseNetAmountDec,
-        paidAmount: 0,
+        paidAmount: Prisma.Decimal.max(
+          0,
+          Prisma.Decimal.min(
+            dec(aggregate.netAmountDecimal),
+            resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+          )
+        ).toDecimalPlaces(Math.max(0, Math.min(6, Number(currency.decimal ?? 2))), Prisma.Decimal.ROUND_HALF_UP),
         note: body.note ?? null,
         items: {
           create: salesItemsData,
@@ -1981,6 +1991,15 @@ router.put(
         taxAmount: dec(aggregate.taxAmountDecimal),
         netAmount: dec(aggregate.netAmountDecimal),
         baseNetAmount: baseNetAmountDec,
+        paidAmount: Prisma.Decimal.max(
+          0,
+          Prisma.Decimal.min(
+            dec(aggregate.netAmountDecimal),
+            body.paidAmount !== undefined || (body as any).paidAmountDecimal !== undefined
+              ? resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+              : dec(existing.paidAmount ?? 0)
+          )
+        ).toDecimalPlaces(Math.max(0, Math.min(6, Number(currency.decimal ?? 2))), Prisma.Decimal.ROUND_HALF_UP),
         note: body.note ?? null,
         items: {
           create: updatedSalesItems,
@@ -2174,7 +2193,13 @@ router.post(
         taxAmount: dec(aggregate.taxAmountDecimal),
         netAmount: dec(aggregate.netAmountDecimal),
         baseNetAmount: baseNetAmountDec,
-        paidAmount: 0,
+        paidAmount: Prisma.Decimal.max(
+          0,
+          Prisma.Decimal.min(
+            dec(aggregate.netAmountDecimal),
+            resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+          )
+        ).toDecimalPlaces(Math.max(0, Math.min(6, Number(currency.decimal ?? 2))), Prisma.Decimal.ROUND_HALF_UP),
         note: body.note ?? null,
         status: 'draft',
         items: {
@@ -2296,6 +2321,15 @@ router.put(
         taxAmount: dec(aggregate.taxAmountDecimal),
         netAmount: dec(aggregate.netAmountDecimal),
         baseNetAmount: baseNetAmountDec,
+        paidAmount: Prisma.Decimal.max(
+          0,
+          Prisma.Decimal.min(
+            dec(aggregate.netAmountDecimal),
+            body.paidAmount !== undefined || (body as any).paidAmountDecimal !== undefined
+              ? resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+              : dec(existing.paidAmount ?? 0)
+          )
+        ).toDecimalPlaces(Math.max(0, Math.min(6, Number(currency.decimal ?? 2))), Prisma.Decimal.ROUND_HALF_UP),
         note: body.note ?? null,
         items: {
           create: body.items.map((i, idx) => {

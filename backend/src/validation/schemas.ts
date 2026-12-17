@@ -207,7 +207,8 @@ export const currencySchema = z.object({
   code: z.string().trim().min(2).max(10),
   name: z.string().trim().min(1).max(100),
   symbol: optText(12),
-  decimal: z.number().int().min(0).max(6).default(2),
+  decimal: z.number().int().min(0).max(6).optional(),
+  decimalPlaces: z.number().int().min(0).max(6).optional(),
   exchangeRate: decNum({ gtZero: true, max: 1_000_000 }).default(1),
   exchangeRateDecimal: optDecStr(),
   isDefault: z.boolean().default(false),
@@ -359,6 +360,8 @@ export const salesInvoiceSchema = z.object({
   taxRateDecimal: optDecStr(),
   isTaxInclusive: z.boolean().optional().nullable(),
   isTaxExempt: z.boolean().optional().nullable(),
+  paidAmount: decNum({ min: 0, max: 1_000_000_000 }).optional().nullable(),
+  paidAmountDecimal: optDecStr(),
   note: optText(500),
   items: z.array(salesInvoiceItemSchema).min(1).max(200),
 });
@@ -400,6 +403,8 @@ export const purchaseInvoiceSchema = z.object({
   taxRateDecimal: optDecStr(),
   isTaxInclusive: z.boolean().optional().nullable(),
   isTaxExempt: z.boolean().optional().nullable(),
+  paidAmount: decNum({ min: 0, max: 1_000_000_000 }).optional().nullable(),
+  paidAmountDecimal: optDecStr(),
   note: optText(500),
   items: z.array(purchaseInvoiceItemSchema).min(1).max(200),
 });

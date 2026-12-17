@@ -186,7 +186,8 @@ data class CurrencyDto(
     val decimalPlaces: Int = 2,
     val exchangeRate: Double = 1.0,
     val isDefault: Boolean = false,
-    val exchangeRateDecimal: String? = null
+    val exchangeRateDecimal: String? = null,
+    val decimal: Int? = null
 )
 
 @JsonClass(generateAdapter = true)

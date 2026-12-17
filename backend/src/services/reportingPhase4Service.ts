@@ -3019,14 +3019,11 @@ async function computeTaxReportInternal(
     return true;
   });
 
-  const excludedTaxSources = new Set([
-    'INVOICE_SALES',
-    'SALES_INVOICE',
-    'SALES_RETURN',
-    'INVOICE_PURCHASE',
-    'PURCHASE_INVOICE',
-    'PURCHASE_RETURN',
-    'EXPENSE',
+  const manualOpeningSources = new Set([
+    'MANUAL',
+    'OPENING',
+    'OPENING_BALANCE',
+    'OPENING_BALANCE_BATCH',
   ]);
 
   const resolveRootRevSource = (startJeId: number, firstOrigId: number): string => {
@@ -3046,13 +3043,15 @@ async function computeTaxReportInternal(
   let manualTaxAdjustments = new Prisma.Decimal(0);
   for (const je of periodJes) {
     const src = je.sourceType ?? 'MANUAL';
-    if (excludedTaxSources.has(src)) continue;
     if (src === 'REVERSAL') {
       const jeRes = jeResMap.get(je.id);
       if (jeRes?.issueCode && brokenIssueCodes.has(jeRes.issueCode)) continue;
-      if (je.reversalOfId != null && excludedTaxSources.has(resolveRootRevSource(je.id, je.reversalOfId))) {
+      const rootSrc = je.reversalOfId != null ? resolveRootRevSource(je.id, je.reversalOfId) : '';
+      if (rootSrc && !manualOpeningSources.has(rootSrc)) {
         continue;
       }
+    } else if (!manualOpeningSources.has(src)) {
+      continue;
     }
     for (const ml of je.lines ?? []) {
       if (!allTaxSet.has(ml.accountId)) continue;
@@ -3255,7 +3254,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   if (filter.toDate) dateFilter.lte = toUtcDateOnly(filter.toDate);
   const hasDateFilter = Boolean(filter.fromDate || filter.toDate);
 
-  const [taxConfigs, sysOutMap, sysInMap, allAccounts, sales, sRets, purchs, pRets, exps, allNonDraftJes] =
+  const [taxConfigs, sysOutMap, sysInMap, allAccounts, sales, sRets, purchs, pRets, exps, allNonDraftJes, financialPeriods] =
     await Promise.all([
       prisma.taxConfig.findMany(),
       prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.TAX_OUTPUT } }),
@@ -3284,6 +3283,9 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         where: { status: { in: ['posted', 'reversed'] } },
         include: { lines: true },
       }),
+      typeof (prisma as any).financialPeriod?.findMany === 'function'
+        ? (prisma as any).financialPeriod.findMany({ orderBy: { id: 'asc' } })
+        : Promise.resolve([]),
     ]);
 
   const accById = new Map(allAccounts.map((a) => [a.id, a]));
@@ -4149,7 +4151,23 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   }
 
   // 2. Period Tax Journal Lines & Manual/Reversal/Orphan Inspection
-  const automatedTaxSources = new Set([...subledgerTaxSources, 'REVERSAL']);
+  const manualOpeningSources = new Set([
+    'MANUAL',
+    'OPENING',
+    'OPENING_BALANCE',
+    'OPENING_BALANCE_BATCH',
+  ]);
+  const resolveJePeriodKey = (entry: { date: Date | string; financialPeriodId?: number | null }) => {
+    if (entry.financialPeriodId != null) return `PID:${entry.financialPeriodId}`;
+    const dtStr = formatDateIso(entry.date);
+    const matched = (financialPeriods as any[]).find((fp: any) => {
+      const s = formatDateIso(fp.startDate);
+      const e = formatDateIso(fp.endDate);
+      return Boolean(s && e && dtStr >= s && dtStr <= e);
+    });
+    if (matched) return `PID:${matched.id}`;
+    return `YM:${dtStr.slice(0, 7)}`;
+  };
   const manualAdjByAcc = new Map<number, Prisma.Decimal>();
   const jeDebitByAcc = new Map<number, Prisma.Decimal>();
   const jeCreditByAcc = new Map<number, Prisma.Decimal>();
@@ -4174,7 +4192,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     }
 
     const src = je.sourceType ?? 'MANUAL';
-    if (!automatedTaxSources.has(src)) {
+    if (manualOpeningSources.has(src)) {
       let grossMove = new Prisma.Decimal(0);
       for (const l of scopedTaxLines) {
         grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
@@ -4209,7 +4227,14 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         rootOrig = allJesById.get(rootOrig.reversalOfId);
         hop++;
       }
-      if (!rootOrig || !subledgerTaxSources.has(rootOrig.sourceType ?? '')) {
+      const origDt = rootOrig ? formatDateIso(rootOrig.date) : '';
+      const isCrossPeriod = Boolean(
+        rootOrig &&
+          ((filter.fromDate && origDt < filter.fromDate) ||
+            (filter.toDate && origDt > filter.toDate) ||
+            resolveJePeriodKey(rootOrig) !== resolveJePeriodKey(je))
+      );
+      if (!rootOrig || manualOpeningSources.has(rootOrig.sourceType ?? '')) {
         let grossMove = new Prisma.Decimal(0);
         for (const l of scopedTaxLines) {
           grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
@@ -4221,11 +4246,13 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         }
         discrepancies.push({
           severity: 'WARNING',
-          sourceType: 'REVERSAL',
+          sourceType: isCrossPeriod ? 'REVERSAL_CROSS_PERIOD' : 'REVERSAL',
           sourceId: je.id,
           documentNo: je.entryNo ?? je.id,
           date: dt,
-          description: `قيد عكس يدوي يؤثر على حساب الضريبة (${je.description ?? ''})`,
+          description: isCrossPeriod
+            ? `قيد عكس يدوي/تسوية عبر الفترة (${origDt}) يؤثر على حساب الضريبة (${je.description ?? ''})`
+            : `قيد عكس يدوي يؤثر على حساب الضريبة (${je.description ?? ''})`,
           expectedAmount: 0,
           recordedAmount: round2Dec(grossMove),
           difference: round2Dec(grossMove),
@@ -4233,9 +4260,8 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
           recordedAmountDecimal: formatExactDec(grossMove),
           differenceDecimal: formatExactDec(grossMove),
         });
-      } else {
-        const origDt = formatDateIso(rootOrig.date);
-        if ((filter.fromDate && origDt < filter.fromDate) || (filter.toDate && origDt > filter.toDate)) {
+      } else if (subledgerTaxSources.has(rootOrig.sourceType ?? '')) {
+        if (isCrossPeriod) {
           let grossMove = new Prisma.Decimal(0);
           for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
           discrepancies.push({
@@ -4253,9 +4279,26 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
             differenceDecimal: formatExactDec(grossMove),
           });
         }
+      } else if (je.status === 'posted') {
+        let grossMove = new Prisma.Decimal(0);
+        for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
+        discrepancies.push({
+          severity: 'ERROR',
+          sourceType: rootOrig.sourceType ?? 'REVERSAL',
+          sourceId: je.id,
+          documentNo: je.entryNo ?? je.id,
+          date: dt,
+          description: `قيد عكس لمصدر ضريبي غير مرتبط بمستند (${rootOrig.sourceType ?? 'UNKNOWN'} #${rootOrig.sourceId ?? 0})`,
+          expectedAmount: 0,
+          recordedAmount: round2Dec(grossMove),
+          difference: round2Dec(grossMove),
+          expectedAmountDecimal: '0.00',
+          recordedAmountDecimal: formatExactDec(grossMove),
+          differenceDecimal: formatExactDec(grossMove),
+        });
       }
     } else if (je.status === 'posted') {
-      let inScope = true;
+      let inScope = false;
       if (src === 'INVOICE_SALES' || src === 'SALES_INVOICE')
         inScope = je.sourceId != null && postedSalesIdsInScope.has(je.sourceId);
       else if (src === 'SALES_RETURN')

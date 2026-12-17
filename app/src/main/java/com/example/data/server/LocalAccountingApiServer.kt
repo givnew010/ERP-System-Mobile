@@ -789,7 +789,8 @@ class LocalAccountingApiServer(
                     decimalPlaces = it.decimalPlaces,
                     exchangeRate = it.exchangeRate.toDouble(),
                     isDefault = it.isDefault,
-                    exchangeRateDecimal = MoneyMath.formatDecimal(it.exchangeRate, 0)
+                    exchangeRateDecimal = MoneyMath.formatDecimal(it.exchangeRate, 0),
+                    decimal = it.decimalPlaces
                 )
             })
         }
@@ -800,7 +801,7 @@ class LocalAccountingApiServer(
             if (dto.name.isBlank() || dto.code.isBlank() || rateBd <= BigDecimal.ZERO) {
                 throw HttpValidationException("بيانات العملة وسعر الصرف غير صالحة")
             }
-            val decPlaces = dto.decimalPlaces.coerceIn(0, 6)
+            val decPlaces = (dto.decimal ?: dto.decimalPlaces).coerceIn(0, 6)
             val no = engine.nextSeq("currency")
             val id = dao.insertCurrency(
                 CurrencyEntity(
@@ -822,7 +823,8 @@ class LocalAccountingApiServer(
                     symbol = dto.symbol.trim(),
                     decimalPlaces = decPlaces,
                     exchangeRate = rateBd.toDouble(),
-                    exchangeRateDecimal = MoneyMath.formatDecimal(rateBd, 0)
+                    exchangeRateDecimal = MoneyMath.formatDecimal(rateBd, 0),
+                    decimal = decPlaces
                 )
             )
         }
@@ -836,7 +838,7 @@ class LocalAccountingApiServer(
             }
             val existing = dao.getCurrencies().firstOrNull { it.id == id }
                 ?: throw HttpNotFoundException("العملة غير موجودة")
-            val decPlaces = dto.decimalPlaces.coerceIn(0, 6)
+            val decPlaces = (dto.decimal ?: dto.decimalPlaces).coerceIn(0, 6)
             dao.updateCurrency(
                 CurrencyEntity(
                     id = id,
@@ -858,7 +860,8 @@ class LocalAccountingApiServer(
                     symbol = dto.symbol.trim(),
                     decimalPlaces = decPlaces,
                     exchangeRate = rateBd.toDouble(),
-                    exchangeRateDecimal = MoneyMath.formatDecimal(rateBd, 0)
+                    exchangeRateDecimal = MoneyMath.formatDecimal(rateBd, 0),
+                    decimal = decPlaces
                 )
             )
         }

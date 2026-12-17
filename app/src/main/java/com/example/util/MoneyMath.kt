@@ -47,16 +47,11 @@ object MoneyMath {
     }
 
     fun resolveDtoDecimal(doubleVal: Double, decimalStr: String?): BigDecimal {
-        val parsed = bdOrNull(decimalStr) ?: return bdExact(doubleVal)
-        return if (kotlin.math.abs(parsed.toDouble() - doubleVal) <= 1e-6) parsed else bdExact(doubleVal)
+        return bdOrNull(decimalStr) ?: bdExact(doubleVal)
     }
 
     fun resolveOptionalDtoDecimal(doubleVal: Double?, decimalStr: String?): BigDecimal? {
-        val parsed = bdOrNull(decimalStr)
-        if (parsed != null && doubleVal != null) {
-            return if (kotlin.math.abs(parsed.toDouble() - doubleVal) <= 1e-6) parsed else bdExact(doubleVal)
-        }
-        return parsed ?: doubleVal?.let(::bdExact)
+        return bdOrNull(decimalStr) ?: doubleVal?.let(::bdExact)
     }
 
     fun round2(value: BigDecimal): BigDecimal =

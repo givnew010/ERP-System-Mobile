@@ -14,6 +14,8 @@ export function num(v: unknown, fallback = 0): number {
 }
 
 function clampScale(raw: unknown, fallback = 2): number {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw === 'string' && raw.trim() === '') return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(0, Math.min(6, Math.trunc(n)));
@@ -26,13 +28,15 @@ function fmtScale(v: unknown, scale: number, fallback = 0): string {
 
 export function mapCurrencyDto(c: any) {
   const rateDec = dec(c.exchangeRate ?? 1);
+  const decimalScale = clampScale(c.decimal ?? c.decimalPlaces, 2);
   return {
     id: c.id,
     no: c.no ?? c.id,
     code: c.code,
     name: c.name,
     symbol: c.symbol ?? c.code,
-    decimalPlaces: clampScale(c.decimal, 2),
+    decimal: decimalScale,
+    decimalPlaces: decimalScale,
     exchangeRate: rateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
     exchangeRateDecimal: formatExactDec(rateDec),
     isDefault: Boolean(c.isDefault),

@@ -484,7 +484,10 @@ export async function reverseReceiptVoucher(
     for (const a of v.allocations) {
       const inv = await tx.invoiceSales.findUnique({ where: { id: a.salesInvoiceId } });
       if (inv) {
-        const reverted = Math.max(0, roundMoney(Number(inv.paidAmount) - Number(a.allocatedAmount)));
+        const reverted = Prisma.Decimal.max(
+          0,
+          dec(inv.paidAmount).sub(dec(a.allocatedAmount))
+        ).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
         await tx.invoiceSales.update({
           where: { id: inv.id },
           data: { paidAmount: reverted },
@@ -1056,7 +1059,10 @@ export async function reversePaymentVoucher(
       for (const a of v.allocations) {
         const inv = await tx.invoicePurchase.findUnique({ where: { id: a.purchaseInvoiceId } });
         if (inv) {
-          const reverted = Math.max(0, roundMoney(Number(inv.paidAmount) - Number(a.allocatedAmount)));
+          const reverted = Prisma.Decimal.max(
+            0,
+            dec(inv.paidAmount).sub(dec(a.allocatedAmount))
+          ).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
           await tx.invoicePurchase.update({
             where: { id: inv.id },
             data: { paidAmount: reverted },

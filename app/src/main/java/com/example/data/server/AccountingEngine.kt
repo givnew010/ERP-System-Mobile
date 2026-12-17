@@ -831,6 +831,14 @@ class AccountingEngine(internal val db: AppDatabase) {
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
         val whBranchId = wh.branchId ?: dto.branchId ?: 1
 
+        val existingDraftSales = if (dto.id > 0) dao.getSalesInvoiceById(dto.id) else null
+        val requestedPaidSales = MoneyMath.bdOrNull(dto.paidAmountDecimal)
+            ?: if (dto.paidAmount > 0.0) MoneyMath.bdExact(dto.paidAmount) else (existingDraftSales?.paidAmount ?: BigDecimal.ZERO)
+        val preservedPaidSales = MoneyMath.round(
+            requestedPaidSales.max(BigDecimal.ZERO).min(taxAgg.netAmountBd),
+            dec
+        )
+
         val invId = db.withTransaction {
             val entity = InvoiceSalesEntity(
                 id = dto.id,
@@ -857,7 +865,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 taxAmount = taxAgg.taxAmountBd,
                 netAmount = taxAgg.netAmountBd,
                 baseNetAmount = baseNetBd,
-                paidAmount = BigDecimal.ZERO,
+                paidAmount = preservedPaidSales,
                 financialPeriodId = periodId,
                 note = dto.note
             )
@@ -1217,7 +1225,11 @@ class AccountingEngine(internal val db: AppDatabase) {
                 )
             }
 
-            val paidAmt = if (inv.paymentType == "credit") BigDecimal.ZERO else inv.netAmount
+            val existingPaid = MoneyMath.round(
+                inv.paidAmount.max(BigDecimal.ZERO).min(inv.netAmount),
+                curr.decimalPlaces.coerceIn(0, 6)
+            )
+            val paidAmt = if (inv.paymentType == "credit") existingPaid else inv.netAmount
             dao.updateSalesInvoice(
                 inv.copy(
                     status = "posted",
@@ -1766,6 +1778,14 @@ class AccountingEngine(internal val db: AppDatabase) {
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
         val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
 
+        val existingDraftPurch = if (dto.id > 0) dao.getPurchaseInvoiceById(dto.id) else null
+        val requestedPaidPurch = MoneyMath.bdOrNull(dto.paidAmountDecimal)
+            ?: if (dto.paidAmount > 0.0) MoneyMath.bdExact(dto.paidAmount) else (existingDraftPurch?.paidAmount ?: BigDecimal.ZERO)
+        val preservedPaidPurch = MoneyMath.round(
+            requestedPaidPurch.max(BigDecimal.ZERO).min(taxAgg.netAmountBd),
+            decimals
+        )
+
         val id = db.withTransaction {
             val entity = InvoicePurchaseEntity(
                 id = dto.id,
@@ -1792,7 +1812,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 taxAmount = taxAgg.taxAmountBd,
                 netAmount = taxAgg.netAmountBd,
                 baseNetAmount = baseNet,
-                paidAmount = BigDecimal.ZERO,
+                paidAmount = preservedPaidPurch,
                 financialPeriodId = periodId,
                 note = dto.note
             )
@@ -2108,7 +2128,11 @@ class AccountingEngine(internal val db: AppDatabase) {
                 )
             )
 
-            val paidAmt = if (inv.paymentType == "credit") BigDecimal.ZERO else inv.netAmount
+            val existingPaid = MoneyMath.round(
+                inv.paidAmount.max(BigDecimal.ZERO).min(inv.netAmount),
+                curr.decimalPlaces.coerceIn(0, 6)
+            )
+            val paidAmt = if (inv.paymentType == "credit") existingPaid else inv.netAmount
             dao.updatePurchaseInvoice(
                 inv.copy(
                     status = "posted",

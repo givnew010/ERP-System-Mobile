@@ -300,28 +300,46 @@ async function accumulateGlBalanceRow(
   year: number,
   month: number,
   branchId: number | null,
-  d4: number,
-  c4: number
+  d4: number | Prisma.Decimal,
+  c4: number | Prisma.Decimal
 ) {
   const debitDec = dec(d4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
   const creditDec = dec(c4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
   const rawFn = (db as unknown as { $executeRaw?: Function }).$executeRaw;
   if (
-    branchId !== null &&
     Boolean(process.env.DATABASE_URL?.trim()) &&
     !(db as unknown as { __isUnitMock?: boolean }).__isUnitMock &&
     typeof rawFn === 'function'
   ) {
     const debitStr = debitDec.toFixed(4);
     const creditStr = creditDec.toFixed(4);
-    await (db as any).$executeRaw`
-      INSERT INTO "GlBalance" ("accountId", "year", "month", "branchId", "debit", "credit", "opening")
-      VALUES (${accountId}, ${year}, ${month}, ${branchId}, CAST(${debitStr} AS DECIMAL(18,4)), CAST(${creditStr} AS DECIMAL(18,4)), 0)
-      ON CONFLICT ("accountId", "year", "month", "branchId")
-      DO UPDATE SET
-        "debit" = "GlBalance"."debit" + EXCLUDED."debit",
-        "credit" = "GlBalance"."credit" + EXCLUDED."credit"
-    `;
+    if (branchId !== null) {
+      await (db as any).$executeRaw`
+        INSERT INTO "GlBalance" ("accountId", "year", "month", "branchId", "debit", "credit", "opening")
+        VALUES (${accountId}, ${year}, ${month}, ${branchId}, CAST(${debitStr} AS DECIMAL(18,4)), CAST(${creditStr} AS DECIMAL(18,4)), 0)
+        ON CONFLICT ("accountId", "year", "month", "branchId")
+        DO UPDATE SET
+          "debit" = "GlBalance"."debit" + EXCLUDED."debit",
+          "credit" = "GlBalance"."credit" + EXCLUDED."credit"
+      `;
+    } else {
+      await (db as any).$executeRaw`SELECT pg_advisory_xact_lock(${accountId}, ${year * 100 + month})`;
+      const updatedCount: number = await (db as any).$executeRaw`
+        UPDATE "GlBalance"
+        SET "debit" = "GlBalance"."debit" + CAST(${debitStr} AS DECIMAL(18,4)),
+            "credit" = "GlBalance"."credit" + CAST(${creditStr} AS DECIMAL(18,4))
+        WHERE "accountId" = ${accountId}
+          AND "year" = ${year}
+          AND "month" = ${month}
+          AND "branchId" IS NULL
+      `;
+      if (updatedCount === 0) {
+        await (db as any).$executeRaw`
+          INSERT INTO "GlBalance" ("accountId", "year", "month", "branchId", "debit", "credit", "opening")
+          VALUES (${accountId}, ${year}, ${month}, NULL, CAST(${debitStr} AS DECIMAL(18,4)), CAST(${creditStr} AS DECIMAL(18,4)), 0)
+        `;
+      }
+    }
     return;
   }
 
@@ -337,8 +355,8 @@ async function accumulateGlBalanceRow(
     await db.glBalance.update({
       where: { id: existing.id },
       data: {
-        debit: { increment: debitDec.toNumber() },
-        credit: { increment: creditDec.toNumber() },
+        debit: { increment: debitDec },
+        credit: { increment: creditDec },
       },
     });
   } else {
@@ -348,8 +366,8 @@ async function accumulateGlBalanceRow(
         year,
         month,
         branchId,
-        debit: debitDec.toNumber(),
-        credit: creditDec.toNumber(),
+        debit: debitDec,
+        credit: creditDec,
       },
     });
   }
@@ -464,8 +482,8 @@ export async function createBalancedJournalEntry(
 
   for (const line of params.lines) {
     const lineBranchId = line.branchId ?? params.branchId ?? null;
-    const d4 = roundMoney(line.debit, 4);
-    const c4 = roundMoney(line.credit, 4);
+    const d4 = dec(line.debit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const c4 = dec(line.credit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
     await accumulateGlBalanceRow(db, line.accountId, year, month, lineBranchId, d4, c4);
   }
 
@@ -487,8 +505,8 @@ export async function updateGlBalanceForEntry(
   const month = entryDate.getUTCMonth() + 1;
   for (const line of lines) {
     const lineBranchId = line.branchId ?? branchId ?? null;
-    const d = roundMoney(line.debit, 4);
-    const c = roundMoney(line.credit, 4);
+    const d = dec(line.debit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const c = dec(line.credit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
     await accumulateGlBalanceRow(db, line.accountId, year, month, lineBranchId, d, c);
   }
 }
@@ -855,14 +873,19 @@ export async function postSalesInvoice(
       tx
     );
 
-    const paidAmt = invoice.paymentType === 'credit' ? 0 : invoice.netAmount;
+    const netAmtDec = dec(invoice.netAmount);
+    const existingPaidDec = Prisma.Decimal.max(
+      0,
+      Prisma.Decimal.min(netAmtDec, dec(invoice.paidAmount ?? 0))
+    ).toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP);
+    const paidAmt = invoice.paymentType === 'credit' ? existingPaidDec : netAmtDec;
     const updated = await tx.invoiceSales.update({
       where: { id: invoice.id },
       data: {
         status: 'posted',
         currencyId: currency.id,
-        exchangeRate: fxRate,
-        baseNetAmount: baseNet,
+        exchangeRate: dec(fxRate).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP),
+        baseNetAmount: baseNetDec,
         paidAmount: paidAmt,
         financialPeriodId: period.id,
       },
@@ -1227,14 +1250,19 @@ export async function postPurchaseInvoice(
       tx
     );
 
-    const paidAmt = invoice.paymentType === 'credit' ? 0 : invoice.netAmount;
+    const netAmtDec = dec(invoice.netAmount);
+    const existingPaidDec = Prisma.Decimal.max(
+      0,
+      Prisma.Decimal.min(netAmtDec, dec(invoice.paidAmount ?? 0))
+    ).toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP);
+    const paidAmt = invoice.paymentType === 'credit' ? existingPaidDec : netAmtDec;
     const updated = await tx.invoicePurchase.update({
       where: { id: invoice.id },
       data: {
         status: 'posted',
         currencyId: currency.id,
-        exchangeRate: fxRate,
-        baseNetAmount: baseNet,
+        exchangeRate: dec(fxRate).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP),
+        baseNetAmount: baseNetDec,
         paidAmount: paidAmt,
         financialPeriodId: period.id,
       },
