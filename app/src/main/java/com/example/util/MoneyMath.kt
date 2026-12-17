@@ -46,12 +46,30 @@ object MoneyMath {
         }
     }
 
+    private val DTO_DIVERGENCE_TOL = BigDecimal("0.01")
+
     fun resolveDtoDecimal(doubleVal: Double, decimalStr: String?): BigDecimal {
-        return bdOrNull(decimalStr) ?: bdExact(doubleVal)
+        val strBd = bdOrNull(decimalStr)
+        val dblBd = bdExact(doubleVal)
+        if (strBd == null) return dblBd
+        if (dblBd.compareTo(ZERO) == 0) return strBd
+        return if (strBd.subtract(dblBd).abs() <= DTO_DIVERGENCE_TOL) strBd else dblBd
+    }
+
+    fun resolveExchangeRateDecimal(doubleVal: Double, decimalStr: String?): BigDecimal {
+        val strBd = bdOrNull(decimalStr)
+        val dblBd = bdExact(doubleVal)
+        if (strBd == null) return dblBd
+        if (dblBd.compareTo(ZERO) == 0 || dblBd.compareTo(BigDecimal.ONE) == 0) return strBd
+        return if (strBd.subtract(dblBd).abs() <= DTO_DIVERGENCE_TOL) strBd else dblBd
     }
 
     fun resolveOptionalDtoDecimal(doubleVal: Double?, decimalStr: String?): BigDecimal? {
-        return bdOrNull(decimalStr) ?: doubleVal?.let(::bdExact)
+        val strBd = bdOrNull(decimalStr)
+        val dblBd = doubleVal?.let(::bdExact)
+        if (strBd == null) return dblBd
+        if (dblBd == null || dblBd.compareTo(ZERO) == 0) return strBd
+        return if (strBd.subtract(dblBd).abs() <= DTO_DIVERGENCE_TOL) strBd else dblBd
     }
 
     fun round2(value: BigDecimal): BigDecimal =

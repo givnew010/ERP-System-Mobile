@@ -799,7 +799,7 @@ class AccountingEngine(internal val db: AppDatabase) {
         }
         val wh = inventory.requireActiveWarehouse(dto.warehouseId)
         val dateStr = dto.date.ifBlank { today() }
-        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val reqFxBd = MoneyMath.resolveExchangeRateDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
         val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
         val dec = curr.decimalPlaces.coerceIn(0, 6)
         val no = if (dto.id > 0) {
@@ -1253,7 +1253,7 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
         }
         val dateStr = dto.date.ifBlank { today() }
-        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val reqFxBd = MoneyMath.resolveExchangeRateDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
         val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
         val no = if (dto.id > 0) {
             dao.getSalesReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
@@ -1740,7 +1740,7 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
         }
         val dateStr = dto.date.ifBlank { today() }
-        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val reqFxBd = MoneyMath.resolveExchangeRateDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
         val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
         val no = if (dto.id > 0) {
             dao.getPurchaseInvoiceById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_invoice", 101)
@@ -2156,7 +2156,7 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
         }
         val dateStr = dto.date.ifBlank { today() }
-        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val reqFxBd = MoneyMath.resolveExchangeRateDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
         val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
         val no = if (dto.id > 0) {
             dao.getPurchaseReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)

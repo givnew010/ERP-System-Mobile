@@ -3462,11 +3462,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     rootOrig = allJesById[rootOrig.reversalOfId]
                     hop++
                 }
-                val isCrossPeriod = rootOrig != null && (
-                    (filter.fromDate != null && rootOrig.date < filter.fromDate) ||
-                        (filter.toDate != null && rootOrig.date > filter.toDate) ||
-                        resolveJePeriodKey(rootOrig) != resolveJePeriodKey(je)
-                    )
+                val isCrossPeriod = rootOrig != null &&
+                    resolveJePeriodKey(rootOrig) != resolveJePeriodKey(je)
                 if (rootOrig == null || rootOrig.sourceType in manualOpeningSources) {
                     var grossMove = BigDecimal.ZERO
                     for (l in jeTaxLines) {

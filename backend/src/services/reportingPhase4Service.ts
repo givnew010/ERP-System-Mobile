@@ -2499,7 +2499,7 @@ async function computeTaxReportInternal(
       fx
     );
     const taxB = toBaseDecExact(inv.taxAmount, fx);
-    const netB = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
+    const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
     const rate = Number(inv.taxRate ?? 0.15);
     const tCode = inv.taxCode || (inv.isTaxExempt ? 'EXEMPT' : rate === 0 ? 'ZERO' : 'VAT15');
     const tType = inv.taxType || (inv.isTaxExempt ? 'EXEMPT' : rate === 0 ? 'ZERO_RATED' : 'VAT');
@@ -2518,7 +2518,7 @@ async function computeTaxReportInternal(
     const items = inv.items ?? [];
     if (
       items.length > 0 &&
-      items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)
+      items.some((i) => dec(i.taxableAmount ?? 0).gt(0) || dec(i.taxAmount ?? 0).gt(0) || i.isTaxExempt)
     ) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
@@ -2609,11 +2609,11 @@ async function computeTaxReportInternal(
     const fx = ret.exchangeRate ?? 1;
     const dt = formatDateIso(ret.date);
     const taxableB = toBaseDecExact(
-      Number(ret.taxableAmount ?? 0) > 0 || ret.isTaxInclusive ? ret.taxableAmount : ret.total,
+      dec(ret.taxableAmount ?? 0).gt(0) || ret.isTaxInclusive ? ret.taxableAmount : ret.total,
       fx
     );
     const taxB = toBaseDecExact(ret.taxAmount, fx);
-    const netB = Number(ret.baseNetAmount ?? 0) > 0 ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
+    const netB = dec(ret.baseNetAmount ?? 0).gt(0) ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
     const rate = Number(ret.taxRate ?? 0.15);
     const tCode = ret.taxCode || 'VAT15';
     const tType = ret.taxType || 'VAT';
@@ -2630,12 +2630,12 @@ async function computeTaxReportInternal(
       defaultInId
     );
     const items = ret.items ?? [];
-    if (items.length > 0 && items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0)) {
+    if (items.length > 0 && items.some((i) => dec(i.taxableAmount ?? 0).gt(0) || dec(i.taxAmount ?? 0).gt(0))) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
       for (const it of items) {
         const lt = toBaseDecExact(
-          Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? it.taxableAmount : it.total,
+          dec(it.taxableAmount ?? 0).gt(0) || it.isTaxInclusive ? it.taxableAmount : it.total,
           fx
         );
         const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
@@ -2723,7 +2723,7 @@ async function computeTaxReportInternal(
       fx
     );
     const taxB = toBaseDecExact(inv.taxAmount, fx);
-    const netB = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
+    const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
     const rate = Number(inv.taxRate ?? 0.15);
     const tCode = inv.taxCode || 'VAT15';
     const tType = inv.taxType || 'VAT';
@@ -2742,7 +2742,7 @@ async function computeTaxReportInternal(
     const items = inv.items ?? [];
     if (
       items.length > 0 &&
-      items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0 || i.isTaxExempt)
+      items.some((i) => dec(i.taxableAmount ?? 0).gt(0) || dec(i.taxAmount ?? 0).gt(0) || i.isTaxExempt)
     ) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
@@ -2833,11 +2833,11 @@ async function computeTaxReportInternal(
     const fx = ret.exchangeRate ?? 1;
     const dt = formatDateIso(ret.date);
     const taxableB = toBaseDecExact(
-      Number(ret.taxableAmount ?? 0) > 0 || ret.isTaxInclusive ? ret.taxableAmount : ret.total,
+      dec(ret.taxableAmount ?? 0).gt(0) || ret.isTaxInclusive ? ret.taxableAmount : ret.total,
       fx
     );
     const taxB = toBaseDecExact(ret.taxAmount, fx);
-    const netB = Number(ret.baseNetAmount ?? 0) > 0 ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
+    const netB = dec(ret.baseNetAmount ?? 0).gt(0) ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
     const rate = Number(ret.taxRate ?? 0.15);
     const tCode = ret.taxCode || 'VAT15';
     const tType = ret.taxType || 'VAT';
@@ -2854,12 +2854,12 @@ async function computeTaxReportInternal(
       defaultInId
     );
     const items = ret.items ?? [];
-    if (items.length > 0 && items.some((i) => Number(i.taxableAmount ?? 0) > 0 || Number(i.taxAmount ?? 0) > 0)) {
+    if (items.length > 0 && items.some((i) => dec(i.taxableAmount ?? 0).gt(0) || dec(i.taxAmount ?? 0).gt(0))) {
       const seen = new Set<string>();
       let sumItemTax = new Prisma.Decimal(0);
       for (const it of items) {
         const lt = toBaseDecExact(
-          Number(it.taxableAmount ?? 0) > 0 || it.isTaxInclusive ? it.taxableAmount : it.total,
+          dec(it.taxableAmount ?? 0).gt(0) || it.isTaxInclusive ? it.taxableAmount : it.total,
           fx
         );
         const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
@@ -2940,11 +2940,11 @@ async function computeTaxReportInternal(
     const fx = exp.exchangeRate ?? 1;
     const dt = formatDateIso(exp.date);
     const taxableB = toBaseDecExact(
-      Number(exp.taxableAmount ?? 0) > 0 || exp.isTaxInclusive ? exp.taxableAmount : exp.amount,
+      dec(exp.taxableAmount ?? 0).gt(0) || exp.isTaxInclusive ? exp.taxableAmount : exp.amount,
       fx
     );
     const taxB = toBaseDecExact(exp.taxAmount, fx);
-    const netB = Number(exp.baseNetAmount ?? 0) > 0 ? dec(exp.baseNetAmount) : toBaseDecExact(exp.netAmount, fx);
+    const netB = dec(exp.baseNetAmount ?? 0).gt(0) ? dec(exp.baseNetAmount) : toBaseDecExact(exp.netAmount, fx);
     const rate = Number(exp.taxRate ?? 0);
     const tCode = exp.taxCode || (!isExactZeroDec(taxB) ? 'VAT15' : 'ZERO');
     const tType = exp.taxType || (!isExactZeroDec(taxB) ? 'VAT' : 'ZERO_RATED');
@@ -3745,7 +3745,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       defaultInId
     );
     const items = inv.items ?? [];
-    if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+    if (items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
         const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
@@ -3820,7 +3820,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       defaultInId
     );
     const items = ret.items ?? [];
-    if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+    if (items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
         const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
@@ -3899,7 +3899,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       defaultInId
     );
     const items = inv.items ?? [];
-    if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+    if (items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
         const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
@@ -3982,7 +3982,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       defaultInId
     );
     const items = ret.items ?? [];
-    if (items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+    if (items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
       let sumLt = new Prisma.Decimal(0);
       for (const it of items) {
         const lt = toBaseDecExact(it.taxAmount ?? 0, fx);
@@ -4229,10 +4229,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       }
       const origDt = rootOrig ? formatDateIso(rootOrig.date) : '';
       const isCrossPeriod = Boolean(
-        rootOrig &&
-          ((filter.fromDate && origDt < filter.fromDate) ||
-            (filter.toDate && origDt > filter.toDate) ||
-            resolveJePeriodKey(rootOrig) !== resolveJePeriodKey(je))
+        rootOrig && resolveJePeriodKey(rootOrig) !== resolveJePeriodKey(je)
       );
       if (!rootOrig || manualOpeningSources.has(rootOrig.sourceType ?? '')) {
         let grossMove = new Prisma.Decimal(0);

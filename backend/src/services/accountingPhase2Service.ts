@@ -711,16 +711,16 @@ export async function reverseJournalEntry(
         userId,
         createdBy: actorName,
         currencyId: je.currencyId,
-        exchangeRate: Number(je.exchangeRate ?? 1),
+        exchangeRate: dec(je.exchangeRate ?? 1),
         reversalOfId: je.id,
         lines: je.lines.map((l) => ({
           accountId: l.accountId,
-          debit: Number(l.credit),
-          credit: Number(l.debit),
+          debit: dec(l.credit),
+          credit: dec(l.debit),
           currencyId: l.currencyId,
-          exchangeRate: Number(l.exchangeRate ?? 1),
-          foreignDebit: Number(l.foreignCredit ?? 0),
-          foreignCredit: Number(l.foreignDebit ?? 0),
+          exchangeRate: dec(l.exchangeRate ?? 1),
+          foreignDebit: dec(l.foreignCredit ?? 0),
+          foreignCredit: dec(l.foreignDebit ?? 0),
           customerId: l.customerId,
           supplierId: l.supplierId,
           invoiceNo: l.invoiceNo,
@@ -996,20 +996,21 @@ export async function postOpeningBalance(
 
     let totalD = new Prisma.Decimal(0);
     let totalC = new Prisma.Decimal(0);
-    const jeLines = batch.lines.map((l) => {
-      const dbAmt = roundMoney(l.debitBase);
-      const cbAmt = roundMoney(l.creditBase);
-      totalD = totalD.add(dec(dbAmt));
-      totalC = totalC.add(dec(cbAmt));
+    const jeLines: any[] = batch.lines.map((l) => {
+      const dbDec = dec(l.debitBase).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const cbDec = dec(l.creditBase).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      totalD = totalD.add(dbDec);
+      totalC = totalC.add(cbDec);
+      const curScale = Math.max(0, Math.min(6, Number(l.currency?.decimal ?? 2)));
       const isForeign = !l.currency.isDefault;
       return {
         accountId: l.accountId,
-        debit: dbAmt,
-        credit: cbAmt,
+        debit: dbDec,
+        credit: cbDec,
         currencyId: l.currencyId,
-        exchangeRate: Number(l.exchangeRate),
-        foreignDebit: isForeign ? roundMoney(l.debitForeign) : 0,
-        foreignCredit: isForeign ? roundMoney(l.creditForeign) : 0,
+        exchangeRate: dec(l.exchangeRate),
+        foreignDebit: isForeign ? dec(l.debitForeign).toDecimalPlaces(curScale, Prisma.Decimal.ROUND_HALF_UP) : 0,
+        foreignCredit: isForeign ? dec(l.creditForeign).toDecimalPlaces(curScale, Prisma.Decimal.ROUND_HALF_UP) : 0,
         customerId: l.customerId,
         supplierId: l.supplierId,
         note: l.note ?? `رصيد افتتاحي #${batch.no}`,
@@ -1024,8 +1025,8 @@ export async function postOpeningBalance(
       const offsetAccId = await getSystemAccountId(SystemAccountKey.OPENING_EQUITY, tx);
       jeLines.push({
         accountId: offsetAccId,
-        debit: diff.lt(0) ? diff.abs().toNumber() : 0,
-        credit: diff.gt(0) ? diff.toNumber() : 0,
+        debit: diff.lt(0) ? diff.abs() : 0,
+        credit: diff.gt(0) ? diff : 0,
         currencyId: 1,
         exchangeRate: 1,
         foreignDebit: 0,
@@ -1052,21 +1053,21 @@ export async function postOpeningBalance(
 
     for (const l of batch.lines) {
       if (l.targetType === 'CUSTOMER' && l.customerId) {
-        const delta = roundMoney(Number(l.debitBase) - Number(l.creditBase));
+        const deltaDec = dec(l.debitBase).sub(dec(l.creditBase)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         await tx.customer.update({
           where: { id: l.customerId },
           data: {
-            currentBalance: { increment: delta },
-            openingBalance: { increment: delta },
+            currentBalance: { increment: deltaDec },
+            openingBalance: { increment: deltaDec },
           },
         });
       } else if (l.targetType === 'SUPPLIER' && l.supplierId) {
-        const delta = roundMoney(Number(l.creditBase) - Number(l.debitBase));
+        const deltaDec = dec(l.creditBase).sub(dec(l.debitBase)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         await tx.supplier.update({
           where: { id: l.supplierId },
           data: {
-            currentBalance: { increment: delta },
-            openingBalance: { increment: delta },
+            currentBalance: { increment: deltaDec },
+            openingBalance: { increment: deltaDec },
           },
         });
       }
@@ -1134,12 +1135,12 @@ export async function reverseOpeningBalance(
         reversalOfId: origJe.id,
         lines: origJe.lines.map((l) => ({
           accountId: l.accountId,
-          debit: Number(l.credit),
-          credit: Number(l.debit),
+          debit: dec(l.credit),
+          credit: dec(l.debit),
           currencyId: l.currencyId,
-          exchangeRate: Number(l.exchangeRate ?? 1),
-          foreignDebit: Number(l.foreignCredit ?? 0),
-          foreignCredit: Number(l.foreignDebit ?? 0),
+          exchangeRate: dec(l.exchangeRate ?? 1),
+          foreignDebit: dec(l.foreignCredit ?? 0),
+          foreignCredit: dec(l.foreignDebit ?? 0),
           customerId: l.customerId,
           supplierId: l.supplierId,
           branchId: l.branchId ?? origJe.branchId,
@@ -1156,21 +1157,21 @@ export async function reverseOpeningBalance(
 
     for (const l of batch.lines) {
       if (l.targetType === 'CUSTOMER' && l.customerId) {
-        const delta = roundMoney(Number(l.debitBase) - Number(l.creditBase));
+        const deltaDec = dec(l.debitBase).sub(dec(l.creditBase)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         await tx.customer.update({
           where: { id: l.customerId },
           data: {
-            currentBalance: { decrement: delta },
-            openingBalance: { decrement: delta },
+            currentBalance: { decrement: deltaDec },
+            openingBalance: { decrement: deltaDec },
           },
         });
       } else if (l.targetType === 'SUPPLIER' && l.supplierId) {
-        const delta = roundMoney(Number(l.creditBase) - Number(l.debitBase));
+        const deltaDec = dec(l.creditBase).sub(dec(l.debitBase)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         await tx.supplier.update({
           where: { id: l.supplierId },
           data: {
-            currentBalance: { decrement: delta },
-            openingBalance: { decrement: delta },
+            currentBalance: { decrement: deltaDec },
+            openingBalance: { decrement: deltaDec },
           },
         });
       }

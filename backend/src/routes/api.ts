@@ -1870,7 +1870,57 @@ router.post(
         currency: true,
       },
     });
-    res.status(201).json(mapSalesInvoiceDto(created));
+    const dto = mapSalesInvoiceDto(created);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
+    if (scale > 2) {
+      const exactPaidDec = Prisma.Decimal.max(
+        0,
+        Prisma.Decimal.min(
+          dec(aggregate.netAmountDecimal),
+          resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+        )
+      ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const exactRemDec =
+        body.paymentType === 'credit'
+          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
+          : new Prisma.Decimal(0);
+      dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
+      dto.totalAmountDecimal = aggregate.totalAmountDecimal;
+      dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
+      dto.discountTotalDecimal = aggregate.discountTotalDecimal;
+      dto.taxableAmount = dec(aggregate.taxableAmountDecimal).toNumber();
+      dto.taxableAmountDecimal = aggregate.taxableAmountDecimal;
+      dto.taxAmount = dec(aggregate.taxAmountDecimal).toNumber();
+      dto.taxAmountDecimal = aggregate.taxAmountDecimal;
+      dto.netAmount = dec(aggregate.netAmountDecimal).toNumber();
+      dto.netAmountDecimal = aggregate.netAmountDecimal;
+      dto.baseNetAmount = baseNetAmountDec.toNumber();
+      dto.baseNetAmountDecimal = baseNetAmountDec.toFixed(2);
+      dto.paidAmount = exactPaidDec.toNumber();
+      dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
+      dto.remainingAmount = exactRemDec.toNumber();
+      dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.items = dto.items.map((itDto: any, idx: number) => {
+        const lr = aggregate.lines[idx];
+        const reqItem = resolvedStocks[idx]?.item as any;
+        const pDec = reqItem ? resolveDecInput(reqItem.price, reqItem.priceDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.price);
+        const dDec = reqItem ? resolveDecInput(reqItem.discount, reqItem.discountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.discount);
+        return lr
+          ? {
+              ...itDto,
+              price: pDec.toNumber(),
+              priceDecimal: pDec.toFixed(scale),
+              discount: dDec.toNumber(),
+              discountDecimal: dDec.toFixed(scale),
+              taxableAmount: dec(lr.taxableAmountDecimal).toNumber(),
+              taxableAmountDecimal: lr.taxableAmountDecimal,
+              taxAmount: dec(lr.taxAmountDecimal).toNumber(),
+              taxAmountDecimal: lr.taxAmountDecimal,
+            }
+          : itDto;
+      });
+    }
+    res.status(201).json(dto);
   })
 );
 router.put(
@@ -2011,7 +2061,59 @@ router.put(
         currency: true,
       },
     });
-    res.json(mapSalesInvoiceDto(updated));
+    const dto = mapSalesInvoiceDto(updated);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
+    if (scale > 2) {
+      const exactPaidDec = Prisma.Decimal.max(
+        0,
+        Prisma.Decimal.min(
+          dec(aggregate.netAmountDecimal),
+          body.paidAmount !== undefined || (body as any).paidAmountDecimal !== undefined
+            ? resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+            : dec(existing.paidAmount ?? 0)
+        )
+      ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const exactRemDec =
+        body.paymentType === 'credit'
+          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
+          : new Prisma.Decimal(0);
+      dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
+      dto.totalAmountDecimal = aggregate.totalAmountDecimal;
+      dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
+      dto.discountTotalDecimal = aggregate.discountTotalDecimal;
+      dto.taxableAmount = dec(aggregate.taxableAmountDecimal).toNumber();
+      dto.taxableAmountDecimal = aggregate.taxableAmountDecimal;
+      dto.taxAmount = dec(aggregate.taxAmountDecimal).toNumber();
+      dto.taxAmountDecimal = aggregate.taxAmountDecimal;
+      dto.netAmount = dec(aggregate.netAmountDecimal).toNumber();
+      dto.netAmountDecimal = aggregate.netAmountDecimal;
+      dto.baseNetAmount = baseNetAmountDec.toNumber();
+      dto.baseNetAmountDecimal = baseNetAmountDec.toFixed(2);
+      dto.paidAmount = exactPaidDec.toNumber();
+      dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
+      dto.remainingAmount = exactRemDec.toNumber();
+      dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.items = dto.items.map((itDto: any, idx: number) => {
+        const lr = aggregate.lines[idx];
+        const reqItem = resolvedStocks[idx]?.item as any;
+        const pDec = reqItem ? resolveDecInput(reqItem.price, reqItem.priceDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.price);
+        const dDec = reqItem ? resolveDecInput(reqItem.discount, reqItem.discountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.discount);
+        return lr
+          ? {
+              ...itDto,
+              price: pDec.toNumber(),
+              priceDecimal: pDec.toFixed(scale),
+              discount: dDec.toNumber(),
+              discountDecimal: dDec.toFixed(scale),
+              taxableAmount: dec(lr.taxableAmountDecimal).toNumber(),
+              taxableAmountDecimal: lr.taxableAmountDecimal,
+              taxAmount: dec(lr.taxAmountDecimal).toNumber(),
+              taxAmountDecimal: lr.taxAmountDecimal,
+            }
+          : itDto;
+      });
+    }
+    res.json(dto);
   })
 );
 router.post(
@@ -2236,7 +2338,57 @@ router.post(
         currency: true,
       },
     });
-    res.status(201).json(mapPurchaseInvoiceDto(created));
+    const dto = mapPurchaseInvoiceDto(created);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
+    if (scale > 2) {
+      const exactPaidDec = Prisma.Decimal.max(
+        0,
+        Prisma.Decimal.min(
+          dec(aggregate.netAmountDecimal),
+          resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+        )
+      ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const exactRemDec =
+        body.paymentType === 'credit'
+          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
+          : new Prisma.Decimal(0);
+      dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
+      dto.totalAmountDecimal = aggregate.totalAmountDecimal;
+      dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
+      dto.discountTotalDecimal = aggregate.discountTotalDecimal;
+      dto.taxableAmount = dec(aggregate.taxableAmountDecimal).toNumber();
+      dto.taxableAmountDecimal = aggregate.taxableAmountDecimal;
+      dto.taxAmount = dec(aggregate.taxAmountDecimal).toNumber();
+      dto.taxAmountDecimal = aggregate.taxAmountDecimal;
+      dto.netAmount = dec(aggregate.netAmountDecimal).toNumber();
+      dto.netAmountDecimal = aggregate.netAmountDecimal;
+      dto.baseNetAmount = baseNetAmountDec.toNumber();
+      dto.baseNetAmountDecimal = baseNetAmountDec.toFixed(2);
+      dto.paidAmount = exactPaidDec.toNumber();
+      dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
+      dto.remainingAmount = exactRemDec.toNumber();
+      dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.items = dto.items.map((itDto: any, idx: number) => {
+        const lr = aggregate.lines[idx];
+        const reqItem = body.items[idx] as any;
+        const pDec = reqItem ? resolveDecInput(reqItem.price, reqItem.priceDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.price);
+        const dDec = reqItem ? resolveDecInput(reqItem.discount, reqItem.discountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.discount);
+        return lr
+          ? {
+              ...itDto,
+              price: pDec.toNumber(),
+              priceDecimal: pDec.toFixed(scale),
+              discount: dDec.toNumber(),
+              discountDecimal: dDec.toFixed(scale),
+              taxableAmount: dec(lr.taxableAmountDecimal).toNumber(),
+              taxableAmountDecimal: lr.taxableAmountDecimal,
+              taxAmount: dec(lr.taxAmountDecimal).toNumber(),
+              taxAmountDecimal: lr.taxAmountDecimal,
+            }
+          : itDto;
+      });
+    }
+    res.status(201).json(dto);
   })
 );
 router.put(
@@ -2365,7 +2517,59 @@ router.put(
         currency: true,
       },
     });
-    res.json(mapPurchaseInvoiceDto(updated));
+    const dto = mapPurchaseInvoiceDto(updated);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
+    if (scale > 2) {
+      const exactPaidDec = Prisma.Decimal.max(
+        0,
+        Prisma.Decimal.min(
+          dec(aggregate.netAmountDecimal),
+          body.paidAmount !== undefined || (body as any).paidAmountDecimal !== undefined
+            ? resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
+            : dec(existing.paidAmount ?? 0)
+        )
+      ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const exactRemDec =
+        body.paymentType === 'credit'
+          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
+          : new Prisma.Decimal(0);
+      dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
+      dto.totalAmountDecimal = aggregate.totalAmountDecimal;
+      dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
+      dto.discountTotalDecimal = aggregate.discountTotalDecimal;
+      dto.taxableAmount = dec(aggregate.taxableAmountDecimal).toNumber();
+      dto.taxableAmountDecimal = aggregate.taxableAmountDecimal;
+      dto.taxAmount = dec(aggregate.taxAmountDecimal).toNumber();
+      dto.taxAmountDecimal = aggregate.taxAmountDecimal;
+      dto.netAmount = dec(aggregate.netAmountDecimal).toNumber();
+      dto.netAmountDecimal = aggregate.netAmountDecimal;
+      dto.baseNetAmount = baseNetAmountDec.toNumber();
+      dto.baseNetAmountDecimal = baseNetAmountDec.toFixed(2);
+      dto.paidAmount = exactPaidDec.toNumber();
+      dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
+      dto.remainingAmount = exactRemDec.toNumber();
+      dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.items = dto.items.map((itDto: any, idx: number) => {
+        const lr = aggregate.lines[idx];
+        const reqItem = body.items[idx] as any;
+        const pDec = reqItem ? resolveDecInput(reqItem.price, reqItem.priceDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.price);
+        const dDec = reqItem ? resolveDecInput(reqItem.discount, reqItem.discountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : dec(itDto.discount);
+        return lr
+          ? {
+              ...itDto,
+              price: pDec.toNumber(),
+              priceDecimal: pDec.toFixed(scale),
+              discount: dDec.toNumber(),
+              discountDecimal: dDec.toFixed(scale),
+              taxableAmount: dec(lr.taxableAmountDecimal).toNumber(),
+              taxableAmountDecimal: lr.taxableAmountDecimal,
+              taxAmount: dec(lr.taxAmountDecimal).toNumber(),
+              taxAmountDecimal: lr.taxAmountDecimal,
+            }
+          : itDto;
+      });
+    }
+    res.json(dto);
   })
 );
 router.post(

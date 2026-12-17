@@ -2268,7 +2268,7 @@ export async function postSalesReturn(
       });
     }
 
-    const totalCostNum = totalRestoredCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+    const totalCostDec = totalRestoredCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const creditAccountId = sr.paymentType === 'cash' ? cashId : sr.paymentType === 'transfer' ? bankId : arId;
     const fxRateDec = dec(sr.exchangeRate).gt(0) && !currency.isDefault ? dec(sr.exchangeRate) : dec(fxRate);
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
@@ -2281,39 +2281,36 @@ export async function postSalesReturn(
     let baseSubDec = toBaseDec(taxableForeignDec, fxRateDec, 2);
     const diffDec = baseNetDec.sub(baseSubDec.add(baseTaxDec)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     if (!diffDec.isZero()) baseSubDec = baseSubDec.add(diffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const baseNet = baseNetDec.toNumber();
-    const baseTax = baseTaxDec.toNumber();
-    const baseSub = baseSubDec.toNumber();
 
     if (sr.paymentType === 'credit') {
       await tx.customer.update({
         where: { id: sr.customerId },
-        data: { currentBalance: { decrement: baseNet } },
+        data: { currentBalance: { decrement: baseNetDec } },
       });
     }
 
     const lines: any[] = [
       {
         accountId: salesReturnAccId,
-        debit: baseSub,
+        debit: baseSubDec,
         credit: 0,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         invoiceNo: sr.invoiceNo,
         note: `مردود مبيعات #${sr.invoiceNo ?? sr.id}`,
       },
       {
         accountId: creditAccountId,
         debit: 0,
-        credit: baseNet,
+        credit: baseNetDec,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         customerId: sr.customerId,
         invoiceNo: sr.invoiceNo,
         note: `تسوية عميل مردود #${sr.invoiceNo ?? sr.id}`,
       },
     ];
-    if (baseTax > 0) {
+    if (baseTaxDec.gt(0)) {
       const groupedTax = new Map<number, Prisma.Decimal>();
       const resolveOutAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
@@ -2325,17 +2322,17 @@ export async function postSalesReturn(
         }
         return taxOutputId;
       };
-      if (sr.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+      if (sr.items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
         for (const it of sr.items) {
           const tAmt = dec(it.taxAmount ?? 0);
           if (tAmt.lte(0)) continue;
           const accId = await resolveOutAcc(it.taxConfigId ?? sr.taxConfigId);
-          groupedTax.set(accId, (groupedTax.get(accId) ?? new Prisma.Decimal(0)).add(tAmt.mul(dec(fxRate))));
+          groupedTax.set(accId, (groupedTax.get(accId) ?? new Prisma.Decimal(0)).add(tAmt.mul(fxRateDec)));
         }
       }
       const roundedTax = new Map<number, Prisma.Decimal>();
       if (groupedTax.size === 0) {
-        roundedTax.set(await resolveOutAcc(sr.taxConfigId), dec(baseTax));
+        roundedTax.set(await resolveOutAcc(sr.taxConfigId), baseTaxDec);
       } else {
         let sumG = new Prisma.Decimal(0);
         for (const [accId, raw] of groupedTax.entries()) {
@@ -2343,7 +2340,7 @@ export async function postSalesReturn(
           sumG = sumG.add(rounded);
           roundedTax.set(accId, rounded);
         }
-        const tDiff = dec(baseTax).sub(sumG).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const tDiff = baseTaxDec.sub(sumG).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         if (!tDiff.isZero()) {
           const k = roundedTax.keys().next().value as number;
           roundedTax.set(k, (roundedTax.get(k) ?? new Prisma.Decimal(0)).add(tDiff).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP));
@@ -2353,20 +2350,20 @@ export async function postSalesReturn(
         if (amt.lte(0)) continue;
         lines.push({
           accountId: accId,
-          debit: amt.toNumber(),
+          debit: amt,
           credit: 0,
           currencyId: currency.id,
-          exchangeRate: fxRate,
+          exchangeRate: fxRateDec,
           invoiceNo: sr.invoiceNo,
           note: `عكس ضريبة مبيعات (${sr.taxName || ''})`.trim(),
         });
       }
     }
-    if (totalCostNum > 0) {
+    if (totalCostDec.gt(0)) {
       lines.push(
         {
           accountId: inventoryId,
-          debit: totalCostNum,
+          debit: totalCostDec,
           credit: 0,
           invoiceNo: sr.invoiceNo,
           note: 'إعادة تكلفة بضاعة مرتجعة للمخزون',
@@ -2374,7 +2371,7 @@ export async function postSalesReturn(
         {
           accountId: cogsId,
           debit: 0,
-          credit: totalCostNum,
+          credit: totalCostDec,
           invoiceNo: sr.invoiceNo,
           note: 'تخفيض تكلفة البضاعة المباعة',
         }
@@ -2392,7 +2389,7 @@ export async function postSalesReturn(
         userId,
         createdBy: actorName ?? undefined,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period.id,
         lines,
       },
@@ -2401,7 +2398,7 @@ export async function postSalesReturn(
 
     const updated = await tx.salesReturn.update({
       where: { id: sr.id },
-      data: { status: 'posted', baseNetAmount: baseNet, financialPeriodId: period.id },
+      data: { status: 'posted', baseNetAmount: baseNetDec, financialPeriodId: period.id },
       include: { items: true, customer: true, currency: true },
     });
     await recordAuditLog('SalesReturn', 'POST', userId, sr, updated, tx);
@@ -2528,7 +2525,6 @@ export async function postPurchaseReturn(
     }
 
     const invCostDec = totalCreditInventoryCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const invCostNum = invCostDec.toNumber();
     const debitAccountId = pr.paymentType === 'cash' ? cashId : pr.paymentType === 'transfer' ? bankId : apId;
     const fxRateDec = dec(pr.exchangeRate).gt(0) && !currency.isDefault ? dec(pr.exchangeRate) : dec(fxRate);
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
@@ -2541,57 +2537,54 @@ export async function postPurchaseReturn(
     let baseSubDec = toBaseDec(taxableForeignDec, fxRateDec, 2);
     const diffDec = baseNetDec.sub(baseSubDec.add(baseTaxDec)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     if (!diffDec.isZero()) baseSubDec = baseSubDec.add(diffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const baseNet = baseNetDec.toNumber();
-    const baseTax = baseTaxDec.toNumber();
 
     if (pr.paymentType === 'credit') {
       await tx.supplier.update({
         where: { id: pr.supplierId },
-        data: { currentBalance: { decrement: baseNet } },
+        data: { currentBalance: { decrement: baseNetDec } },
       });
     }
 
     const lines: any[] = [
       {
         accountId: debitAccountId,
-        debit: baseNet,
+        debit: baseNetDec,
         credit: 0,
         currencyId: currency.id,
-        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+        exchangeRate: fxRateDec,
         supplierId: pr.supplierId,
         invoiceNo: pr.invoiceNo,
         note: `مردود مشتريات #${pr.invoiceNo ?? pr.id}`,
       },
     ];
-    if (invCostNum > 0) {
+    if (invCostDec.gt(0)) {
       lines.push({
         accountId: inventoryId,
         debit: 0,
-        credit: invCostNum,
+        credit: invCostDec,
         invoiceNo: pr.invoiceNo,
         note: 'تخفيض المخزون بالمتوسط المرجح',
       });
     }
     const varianceDec = baseSubDec.sub(invCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const variance = varianceDec.toNumber();
     if (varianceDec.gt(new Prisma.Decimal('0.009'))) {
       lines.push({
         accountId: purchaseReturnAccId,
         debit: 0,
-        credit: variance,
+        credit: varianceDec,
         invoiceNo: pr.invoiceNo,
         note: 'فارق تكلفة مردود مشتريات',
       });
     } else if (varianceDec.lt(new Prisma.Decimal('-0.009'))) {
       lines.push({
         accountId: purchaseReturnAccId,
-        debit: varianceDec.abs().toNumber(),
+        debit: varianceDec.abs(),
         credit: 0,
         invoiceNo: pr.invoiceNo,
         note: 'فارق تكلفة مردود مشتريات',
       });
     }
-    if (baseTax > 0) {
+    if (baseTaxDec.gt(0)) {
       const groupedTax = new Map<number, Prisma.Decimal>();
       const resolveInAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
@@ -2603,17 +2596,17 @@ export async function postPurchaseReturn(
         }
         return taxInputId;
       };
-      if (pr.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+      if (pr.items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
         for (const it of pr.items) {
           const tAmt = dec(it.taxAmount ?? 0);
           if (tAmt.lte(0)) continue;
           const accId = await resolveInAcc(it.taxConfigId ?? pr.taxConfigId);
-          groupedTax.set(accId, (groupedTax.get(accId) ?? new Prisma.Decimal(0)).add(tAmt.mul(dec(fxRate))));
+          groupedTax.set(accId, (groupedTax.get(accId) ?? new Prisma.Decimal(0)).add(tAmt.mul(fxRateDec)));
         }
       }
       const roundedTax = new Map<number, Prisma.Decimal>();
       if (groupedTax.size === 0) {
-        roundedTax.set(await resolveInAcc(pr.taxConfigId), dec(baseTax));
+        roundedTax.set(await resolveInAcc(pr.taxConfigId), baseTaxDec);
       } else {
         let sumG = new Prisma.Decimal(0);
         for (const [accId, raw] of groupedTax.entries()) {
@@ -2621,7 +2614,7 @@ export async function postPurchaseReturn(
           sumG = sumG.add(rounded);
           roundedTax.set(accId, rounded);
         }
-        const tDiff = dec(baseTax).sub(sumG).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const tDiff = baseTaxDec.sub(sumG).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         if (!tDiff.isZero()) {
           const k = roundedTax.keys().next().value as number;
           roundedTax.set(k, (roundedTax.get(k) ?? new Prisma.Decimal(0)).add(tDiff).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP));
@@ -2632,9 +2625,9 @@ export async function postPurchaseReturn(
         lines.push({
           accountId: accId,
           debit: 0,
-          credit: amt.toNumber(),
+          credit: amt,
           currencyId: currency.id,
-          exchangeRate: fxRate,
+          exchangeRate: fxRateDec,
           invoiceNo: pr.invoiceNo,
           note: `عكس ضريبة مدخلات (${pr.taxName || ''})`.trim(),
         });
@@ -2652,7 +2645,7 @@ export async function postPurchaseReturn(
         userId,
         createdBy: actorName ?? undefined,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period.id,
         lines,
       },
@@ -2661,7 +2654,7 @@ export async function postPurchaseReturn(
 
     const updated = await tx.purchaseReturn.update({
       where: { id: pr.id },
-      data: { status: 'posted', baseNetAmount: baseNet, financialPeriodId: period.id },
+      data: { status: 'posted', baseNetAmount: baseNetDec, financialPeriodId: period.id },
       include: { items: true, supplier: true, currency: true },
     });
     await recordAuditLog('PurchaseReturn', 'POST', userId, pr, updated, tx);

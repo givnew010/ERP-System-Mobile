@@ -26,6 +26,101 @@ function fmtScale(v: unknown, scale: number, fallback = 0): string {
   return d.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toFixed(scale);
 }
 
+const DB_2DP_ROUNDING_TOL = new Prisma.Decimal('0.0051');
+
+function computeLineDecimalsAtScale(it: any, scale: number) {
+  const qDec = dec(it.quantity ?? 0);
+  const pDec = dec(it.price ?? 0);
+  const dDec = dec(it.discount ?? 0);
+  const grossRaw = qDec.mul(pDec);
+  const netAfterDiscRaw = Prisma.Decimal.max(0, grossRaw.sub(dDec));
+  const trDec = it.taxRate !== undefined && it.taxRate !== null ? dec(it.taxRate) : dec('0.15');
+  const taxType = String(it.taxType ?? 'VAT').toUpperCase();
+  const isIncl = Boolean(it.isTaxInclusive);
+  const isEx = Boolean(it.isTaxExempt);
+  const effRate = isEx || taxType === 'EXEMPT' || taxType === 'ZERO_RATED' ? new Prisma.Decimal(0) : trDec;
+
+  let taxable: Prisma.Decimal;
+  let tax: Prisma.Decimal;
+  let net: Prisma.Decimal;
+  if (effRate.lte(0)) {
+    taxable = netAfterDiscRaw.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    tax = new Prisma.Decimal(0);
+    net = taxable;
+  } else if (isIncl) {
+    net = netAfterDiscRaw.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    taxable = net.div(new Prisma.Decimal(1).add(effRate)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    tax = net.sub(taxable).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  } else {
+    taxable = netAfterDiscRaw.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    tax = taxable.mul(effRate).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    net = taxable.add(tax).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  }
+  return {
+    gross: grossRaw.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP),
+    disc: dDec.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP),
+    taxable,
+    tax,
+    net,
+  };
+}
+
+function recoverHighScaleInvoice(inv: any, scale: number, hasItemDiscount = true) {
+  const items: any[] = Array.isArray(inv.items) ? inv.items : [];
+  if (scale <= 2 || items.length === 0) return null;
+
+  let sumGross = new Prisma.Decimal(0);
+  let sumDisc = new Prisma.Decimal(0);
+  let sumTaxable = new Prisma.Decimal(0);
+  let sumTax = new Prisma.Decimal(0);
+  let sumNet = new Prisma.Decimal(0);
+  const recoveredItems: Array<{ taxable: Prisma.Decimal; tax: Prisma.Decimal; matched: boolean }> = [];
+  let allItemsMatched = true;
+
+  for (const it of items) {
+    const comp = computeLineDecimalsAtScale(
+      hasItemDiscount ? it : { ...it, discount: 0 },
+      scale
+    );
+    const storedTa = dec(it.taxableAmount ?? 0);
+    const storedTx = dec(it.taxAmount ?? 0);
+    const taMatched = storedTa.sub(comp.taxable.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)).abs().lte(DB_2DP_ROUNDING_TOL);
+    const txMatched = storedTx.sub(comp.tax.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)).abs().lte(DB_2DP_ROUNDING_TOL);
+    const matched = taMatched && txMatched;
+    if (!matched) allItemsMatched = false;
+
+    const effTa = matched ? comp.taxable : storedTa.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const effTx = matched ? comp.tax : storedTx.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    recoveredItems.push({ taxable: effTa, tax: effTx, matched });
+
+    sumGross = sumGross.add(comp.gross).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    sumDisc = sumDisc.add(comp.disc).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    sumTaxable = sumTaxable.add(effTa).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    sumTax = sumTax.add(effTx).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    sumNet = sumNet.add(matched ? comp.net : effTa.add(effTx)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  }
+
+  const headerTol = DB_2DP_ROUNDING_TOL.mul(items.length).add(new Prisma.Decimal('0.005'));
+  const storedTaxable = dec(inv.taxableAmount ?? 0);
+  const storedTax = dec(inv.taxAmount ?? 0);
+  const storedNet = dec(inv.netAmount ?? 0);
+  const headerMatches =
+    allItemsMatched &&
+    storedTaxable.sub(sumTaxable.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)).abs().lte(headerTol) &&
+    storedTax.sub(sumTax.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)).abs().lte(headerTol) &&
+    storedNet.sub(sumNet.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)).abs().lte(headerTol);
+
+  return {
+    headerMatches,
+    totalAmount: sumGross,
+    discountTotal: sumDisc,
+    taxableAmount: sumTaxable,
+    taxAmount: sumTax,
+    netAmount: sumNet,
+    items: recoveredItems,
+  };
+}
+
 export function mapCurrencyDto(c: any) {
   const rateDec = dec(c.exchangeRate ?? 1);
   const decimalScale = clampScale(c.decimal ?? c.decimalPlaces, 2);
@@ -186,20 +281,39 @@ export function mapProductDto(p: any) {
 }
 
 export function mapSalesInvoiceDto(inv: any) {
-  const scale = clampScale(inv.currency?.decimal, 2);
-  const netDec = dec(inv.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const paidDec = dec(inv.paidAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const scale = clampScale(inv.currency?.decimal ?? inv.currency?.decimalPlaces, 2);
+  const recovered = recoverHighScaleInvoice(inv, scale, true);
+  const useRecoveredHeader = Boolean(recovered?.headerMatches);
+  const netDec = useRecoveredHeader
+    ? recovered!.netAmount
+    : dec(inv.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const rawPaid = dec(inv.paidAmount ?? 0);
+  const paidMatchesNet =
+    useRecoveredHeader &&
+    rawPaid.sub(dec(inv.netAmount ?? 0)).abs().lte(DB_2DP_ROUNDING_TOL) &&
+    rawPaid.gt(0);
+  const paidDec = paidMatchesNet
+    ? netDec
+    : rawPaid.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const remDec =
     inv.paymentType === 'credit'
       ? Prisma.Decimal.max(0, netDec.sub(paidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
       : new Prisma.Decimal(0);
   const fxDec = dec(inv.exchangeRate ?? 1);
-  const totDec = dec(inv.totalAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const discDec = dec(inv.discountTotal ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const taxDec = dec(inv.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const totDec = useRecoveredHeader
+    ? recovered!.totalAmount
+    : dec(inv.totalAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const discDec = useRecoveredHeader
+    ? recovered!.discountTotal
+    : dec(inv.discountTotal ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxDec = useRecoveredHeader
+    ? recovered!.taxAmount
+    : dec(inv.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const baseNetDec = dec(inv.baseNetAmount ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const taxRateDec = inv.taxRate !== undefined && inv.taxRate !== null ? dec(inv.taxRate) : dec('0.15');
-  const taxableDec = dec(inv.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxableDec = useRecoveredHeader
+    ? recovered!.taxableAmount
+    : dec(inv.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 
   return {
     id: inv.id,
@@ -243,14 +357,19 @@ export function mapSalesInvoiceDto(inv: any) {
     isTaxExempt: Boolean(inv.isTaxExempt),
     taxableAmount: taxableDec.toNumber(),
     taxableAmountDecimal: fmtScale(taxableDec, scale),
-    items: (inv.items ?? []).map((it: any) => {
+    items: (inv.items ?? []).map((it: any, idx: number) => {
       const fDec = dec(it.factor ?? 1);
       const qDec = dec(it.quantity ?? 0);
       const pDec = dec(it.price ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const dDec = dec(it.discount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const trDec = it.taxRate !== undefined && it.taxRate !== null ? dec(it.taxRate) : dec('0.15');
-      const taDec = dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const txDec = dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const recItem = recovered?.items[idx];
+      const taDec = recItem
+        ? recItem.taxable
+        : dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const txDec = recItem
+        ? recItem.tax
+        : dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       return {
         id: it.id,
         productStockId: it.productStockId,
@@ -287,21 +406,40 @@ export function mapSalesInvoiceDto(inv: any) {
 }
 
 export function mapPurchaseInvoiceDto(inv: any) {
-  const scale = clampScale(inv.currency?.decimal, 2);
-  const netDec = dec(inv.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const paidDec = dec(inv.paidAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const scale = clampScale(inv.currency?.decimal ?? inv.currency?.decimalPlaces, 2);
+  const recovered = recoverHighScaleInvoice(inv, scale, true);
+  const useRecoveredHeader = Boolean(recovered?.headerMatches);
+  const netDec = useRecoveredHeader
+    ? recovered!.netAmount
+    : dec(inv.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const rawPaid = dec(inv.paidAmount ?? 0);
+  const paidMatchesNet =
+    useRecoveredHeader &&
+    rawPaid.sub(dec(inv.netAmount ?? 0)).abs().lte(DB_2DP_ROUNDING_TOL) &&
+    rawPaid.gt(0);
+  const paidDec = paidMatchesNet
+    ? netDec
+    : rawPaid.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const paymentType = inv.paymentType ?? 'cash';
   const remDec =
     paymentType === 'credit'
       ? Prisma.Decimal.max(0, netDec.sub(paidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
       : new Prisma.Decimal(0);
   const fxDec = dec(inv.exchangeRate ?? 1);
-  const totDec = dec(inv.totalAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const discDec = dec(inv.discountTotal ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const taxDec = dec(inv.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const totDec = useRecoveredHeader
+    ? recovered!.totalAmount
+    : dec(inv.totalAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const discDec = useRecoveredHeader
+    ? recovered!.discountTotal
+    : dec(inv.discountTotal ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxDec = useRecoveredHeader
+    ? recovered!.taxAmount
+    : dec(inv.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const baseNetDec = dec(inv.baseNetAmount ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const taxRateDec = inv.taxRate !== undefined && inv.taxRate !== null ? dec(inv.taxRate) : dec('0.15');
-  const taxableDec = dec(inv.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxableDec = useRecoveredHeader
+    ? recovered!.taxableAmount
+    : dec(inv.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 
   return {
     id: inv.id,
@@ -345,14 +483,19 @@ export function mapPurchaseInvoiceDto(inv: any) {
     isTaxExempt: Boolean(inv.isTaxExempt),
     taxableAmount: taxableDec.toNumber(),
     taxableAmountDecimal: fmtScale(taxableDec, scale),
-    items: (inv.items ?? []).map((it: any) => {
+    items: (inv.items ?? []).map((it: any, idx: number) => {
       const fDec = dec(it.productUnit?.factor ?? 1);
       const qDec = dec(it.quantity ?? 0);
       const pDec = dec(it.price ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const dDec = dec(it.discount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const trDec = it.taxRate !== undefined && it.taxRate !== null ? dec(it.taxRate) : dec('0.15');
-      const taDec = dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const txDec = dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const recItem = recovered?.items[idx];
+      const taDec = recItem
+        ? recItem.taxable
+        : dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const txDec = recItem
+        ? recItem.tax
+        : dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       return {
         id: it.id,
         productStockId: 0,
@@ -389,14 +532,24 @@ export function mapPurchaseInvoiceDto(inv: any) {
 }
 
 export function mapSalesReturnDto(ret: any) {
-  const scale = clampScale(ret.currency?.decimal, 2);
+  const scale = clampScale(ret.currency?.decimal ?? ret.currency?.decimalPlaces, 2);
+  const recovered = recoverHighScaleInvoice(ret, scale, false);
+  const useRecoveredHeader = Boolean(recovered?.headerMatches);
   const fxDec = dec(ret.exchangeRate ?? 1);
-  const totDec = dec(ret.total ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const taxDec = dec(ret.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const netDec = dec(ret.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const totDec = useRecoveredHeader
+    ? recovered!.taxableAmount
+    : dec(ret.total ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxDec = useRecoveredHeader
+    ? recovered!.taxAmount
+    : dec(ret.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const netDec = useRecoveredHeader
+    ? recovered!.netAmount
+    : dec(ret.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const baseNetDec = dec(ret.baseNetAmount ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const taxRateDec = ret.taxRate !== undefined && ret.taxRate !== null ? dec(ret.taxRate) : dec('0.15');
-  const taxableDec = dec(ret.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxableDec = useRecoveredHeader
+    ? recovered!.taxableAmount
+    : dec(ret.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 
   return {
     id: ret.id,
@@ -436,13 +589,18 @@ export function mapSalesReturnDto(ret: any) {
     isTaxExempt: Boolean(ret.isTaxExempt),
     taxableAmount: taxableDec.toNumber(),
     taxableAmountDecimal: fmtScale(taxableDec, scale),
-    items: (ret.items ?? []).map((it: any) => {
+    items: (ret.items ?? []).map((it: any, idx: number) => {
       const fDec = dec(it.productUnit?.factor ?? 1);
       const qDec = dec(it.quantity ?? 0);
       const pDec = dec(it.price ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const trDec = it.taxRate !== undefined && it.taxRate !== null ? dec(it.taxRate) : dec('0.15');
-      const taDec = dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const txDec = dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const recItem = recovered?.items[idx];
+      const taDec = recItem
+        ? recItem.taxable
+        : dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const txDec = recItem
+        ? recItem.tax
+        : dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       return {
         id: it.id,
         productStockId: 0,
@@ -479,14 +637,24 @@ export function mapSalesReturnDto(ret: any) {
 }
 
 export function mapPurchaseReturnDto(ret: any) {
-  const scale = clampScale(ret.currency?.decimal, 2);
+  const scale = clampScale(ret.currency?.decimal ?? ret.currency?.decimalPlaces, 2);
+  const recovered = recoverHighScaleInvoice(ret, scale, false);
+  const useRecoveredHeader = Boolean(recovered?.headerMatches);
   const fxDec = dec(ret.exchangeRate ?? 1);
-  const totDec = dec(ret.total ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const taxDec = dec(ret.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const netDec = dec(ret.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const totDec = useRecoveredHeader
+    ? recovered!.taxableAmount
+    : dec(ret.total ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxDec = useRecoveredHeader
+    ? recovered!.taxAmount
+    : dec(ret.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const netDec = useRecoveredHeader
+    ? recovered!.netAmount
+    : dec(ret.netAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const baseNetDec = dec(ret.baseNetAmount ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const taxRateDec = ret.taxRate !== undefined && ret.taxRate !== null ? dec(ret.taxRate) : dec('0.15');
-  const taxableDec = dec(ret.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxableDec = useRecoveredHeader
+    ? recovered!.taxableAmount
+    : dec(ret.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 
   return {
     id: ret.id,
@@ -526,13 +694,18 @@ export function mapPurchaseReturnDto(ret: any) {
     isTaxExempt: Boolean(ret.isTaxExempt),
     taxableAmount: taxableDec.toNumber(),
     taxableAmountDecimal: fmtScale(taxableDec, scale),
-    items: (ret.items ?? []).map((it: any) => {
+    items: (ret.items ?? []).map((it: any, idx: number) => {
       const fDec = dec(it.productUnit?.factor ?? 1);
       const qDec = dec(it.quantity ?? 0);
       const pDec = dec(it.price ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const trDec = it.taxRate !== undefined && it.taxRate !== null ? dec(it.taxRate) : dec('0.15');
-      const taDec = dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const txDec = dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const recItem = recovered?.items[idx];
+      const taDec = recItem
+        ? recItem.taxable
+        : dec(it.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const txDec = recItem
+        ? recItem.tax
+        : dec(it.taxAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       return {
         id: it.id,
         productStockId: 0,

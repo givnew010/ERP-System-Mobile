@@ -380,7 +380,7 @@ export async function postReceiptVoucher(
         userId,
         createdBy: actorName,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period.id,
         lines: jeLines,
       },
@@ -457,16 +457,16 @@ export async function reverseReceiptVoucher(
         userId,
         createdBy: actorName,
         currencyId: v.currencyId,
-        exchangeRate: Number(v.exchangeRate),
+        exchangeRate: dec(v.exchangeRate),
         reversalOfId: origJe.id,
         lines: origJe.lines.map((l) => ({
           accountId: l.accountId,
-          debit: Number(l.credit),
-          credit: Number(l.debit),
+          debit: dec(l.credit),
+          credit: dec(l.debit),
           currencyId: l.currencyId,
-          exchangeRate: Number(l.exchangeRate ?? 1),
-          foreignDebit: Number(l.foreignCredit ?? 0),
-          foreignCredit: Number(l.foreignDebit ?? 0),
+          exchangeRate: dec(l.exchangeRate ?? 1),
+          foreignDebit: dec(l.foreignCredit ?? 0),
+          foreignCredit: dec(l.foreignDebit ?? 0),
           customerId: l.customerId,
           supplierId: l.supplierId,
           branchId: l.branchId ?? v.branchId,
@@ -495,15 +495,16 @@ export async function reverseReceiptVoucher(
       }
     }
 
-    const arCreditSum = roundMoney(
-      origJe.lines
-        .filter((l) => l.account.code === '1103')
-        .reduce((s, l) => s + Number(l.credit), 0)
-    );
-    const revertBal = arCreditSum > 0 ? arCreditSum : roundMoney(v.baseAmount);
+    const arCreditSumDec = origJe.lines
+      .filter((l) => l.account.code === '1103')
+      .reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const revertBalDec = arCreditSumDec.gt(0)
+      ? arCreditSumDec
+      : dec(v.baseAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     await tx.customer.update({
       where: { id: v.customerId },
-      data: { currentBalance: { increment: revertBal } },
+      data: { currentBalance: { increment: revertBalDec } },
     });
 
     await tx.receiptVoucher.update({
@@ -958,7 +959,7 @@ export async function postPaymentVoucher(
         userId,
         createdBy: actorName,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period.id,
         lines: jeLines,
       },
@@ -1031,16 +1032,16 @@ export async function reversePaymentVoucher(
         userId,
         createdBy: actorName,
         currencyId: v.currencyId,
-        exchangeRate: Number(v.exchangeRate),
+        exchangeRate: dec(v.exchangeRate),
         reversalOfId: origJe.id,
         lines: origJe.lines.map((l) => ({
           accountId: l.accountId,
-          debit: Number(l.credit),
-          credit: Number(l.debit),
+          debit: dec(l.credit),
+          credit: dec(l.debit),
           currencyId: l.currencyId,
-          exchangeRate: Number(l.exchangeRate ?? 1),
-          foreignDebit: Number(l.foreignCredit ?? 0),
-          foreignCredit: Number(l.foreignDebit ?? 0),
+          exchangeRate: dec(l.exchangeRate ?? 1),
+          foreignDebit: dec(l.foreignCredit ?? 0),
+          foreignCredit: dec(l.foreignDebit ?? 0),
           customerId: l.customerId,
           supplierId: l.supplierId,
           branchId: l.branchId ?? v.branchId,
@@ -1069,15 +1070,16 @@ export async function reversePaymentVoucher(
           });
         }
       }
-      const apDebitSum = roundMoney(
-        origJe.lines
-          .filter((l) => l.account.code === '2101')
-          .reduce((s, l) => s + Number(l.debit), 0)
-      );
-      const revertBal = apDebitSum > 0 ? apDebitSum : roundMoney(v.baseAmount);
+      const apDebitSumDec = origJe.lines
+        .filter((l) => l.account.code === '2101')
+        .reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0))
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const revertBalDec = apDebitSumDec.gt(0)
+        ? apDebitSumDec
+        : dec(v.baseAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       await tx.supplier.update({
         where: { id: v.supplierId },
-        data: { currentBalance: { increment: revertBal } },
+        data: { currentBalance: { increment: revertBalDec } },
       });
     }
 
@@ -1366,41 +1368,42 @@ export async function postExpense(
     let baseExpDec = toBaseDec(e.amount, fxRateDec, 2);
     const diffDec = baseNetDec.sub(baseExpDec.add(baseTaxDec)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     if (!diffDec.isZero()) baseExpDec = baseExpDec.add(diffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-    const baseNet = baseNetDec.toNumber();
-    const baseTax = baseTaxDec.toNumber();
-    const baseExp = baseExpDec.toNumber();
+
+    const foreignExpDec = dec(e.amount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const foreignNetDec = dec(e.netAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const foreignTaxDec = dec(e.taxAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 
     const jeLines: any[] = [
       {
         accountId: e.expenseAccountId,
-        debit: baseExp,
+        debit: baseExpDec,
         credit: 0,
         currencyId: currency.id,
-        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-        foreignDebit: isForeign ? dec(e.amount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber() : 0,
+        exchangeRate: fxRateDec,
+        foreignDebit: isForeign ? foreignExpDec : 0,
         foreignCredit: 0,
         note: e.note ?? e.expenseAccount.name,
       },
       {
         accountId: creditAccountId,
         debit: 0,
-        credit: baseNet,
+        credit: baseNetDec,
         currencyId: currency.id,
-        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+        exchangeRate: fxRateDec,
         foreignDebit: 0,
-        foreignCredit: isForeign ? dec(e.netAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber() : 0,
+        foreignCredit: isForeign ? foreignNetDec : 0,
         note: e.paymentMode === 'PAID' ? `دفع مصروف #${e.no}` : `مصروف مستحق #${e.no}`,
       },
     ];
-    if (baseTax > 0) {
+    if (baseTaxDec.gt(0)) {
       const taxInId = await resolveTaxAccountId(e.taxConfigId, false, tx);
       jeLines.push({
         accountId: taxInId,
-        debit: baseTax,
+        debit: baseTaxDec,
         credit: 0,
         currencyId: currency.id,
-        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-        foreignDebit: isForeign ? dec(e.taxAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber() : 0,
+        exchangeRate: fxRateDec,
+        foreignDebit: isForeign ? foreignTaxDec : 0,
         foreignCredit: 0,
         note: `ضريبة مدخلات مصروف #${e.no} (${e.taxCode || ''})`.trim(),
       });
@@ -1417,7 +1420,7 @@ export async function postExpense(
         userId,
         createdBy: actorName,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period.id,
         lines: jeLines,
       },
@@ -1428,7 +1431,7 @@ export async function postExpense(
       where: { id: e.id },
       data: {
         status: 'posted',
-        baseNetAmount: baseNet,
+        baseNetAmount: baseNetDec,
         financialPeriodId: period.id,
         journalEntryId: je.id,
         postedAt: new Date(),
@@ -1488,16 +1491,16 @@ export async function reverseExpense(
         userId,
         createdBy: actorName,
         currencyId: e.currencyId,
-        exchangeRate: Number(e.exchangeRate),
+        exchangeRate: dec(e.exchangeRate),
         reversalOfId: origJe.id,
         lines: origJe.lines.map((l) => ({
           accountId: l.accountId,
-          debit: Number(l.credit),
-          credit: Number(l.debit),
+          debit: dec(l.credit),
+          credit: dec(l.debit),
           currencyId: l.currencyId,
-          exchangeRate: Number(l.exchangeRate ?? 1),
-          foreignDebit: Number(l.foreignCredit ?? 0),
-          foreignCredit: Number(l.foreignDebit ?? 0),
+          exchangeRate: dec(l.exchangeRate ?? 1),
+          foreignDebit: dec(l.foreignCredit ?? 0),
+          foreignCredit: dec(l.foreignDebit ?? 0),
           branchId: l.branchId ?? e.branchId,
           note: `عكس: ${l.note ?? ''}`.trim(),
         })),

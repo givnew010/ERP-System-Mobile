@@ -871,7 +871,34 @@ phase3Routes.post(
         currency: true,
       },
     });
-    res.status(201).json(mapSalesReturnDto(created));
+    const dto = mapSalesReturnDto(created);
+    if (scale > 2) {
+      dto.totalAmount = sumTaxableDec.toNumber();
+      dto.totalAmountDecimal = sumTaxableDec.toFixed(scale);
+      dto.taxableAmount = sumTaxableDec.toNumber();
+      dto.taxableAmountDecimal = sumTaxableDec.toFixed(scale);
+      dto.taxAmount = sumTaxDec.toNumber();
+      dto.taxAmountDecimal = sumTaxDec.toFixed(scale);
+      dto.netAmount = sumNetDec.toNumber();
+      dto.netAmountDecimal = sumNetDec.toFixed(scale);
+      dto.baseNetAmount = baseNetAmountDec.toNumber();
+      dto.baseNetAmountDecimal = baseNetAmountDec.toFixed(2);
+      dto.items = dto.items.map((itDto: any, idx: number) => {
+        const ic = itemsCreate[idx];
+        return ic
+          ? {
+              ...itDto,
+              price: dec(ic.price).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+              priceDecimal: dec(ic.price).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toFixed(scale),
+              taxableAmount: dec(ic.taxableAmount).toNumber(),
+              taxableAmountDecimal: dec(ic.taxableAmount).toFixed(scale),
+              taxAmount: dec(ic.taxAmount).toNumber(),
+              taxAmountDecimal: dec(ic.taxAmount).toFixed(scale),
+            }
+          : itDto;
+      });
+    }
+    res.status(201).json(dto);
   })
 );
 
@@ -1166,7 +1193,34 @@ phase3Routes.post(
         currency: true,
       },
     });
-    res.status(201).json(mapPurchaseReturnDto(created));
+    const dto = mapPurchaseReturnDto(created);
+    if (scale > 2) {
+      dto.totalAmount = sumTaxableDec.toNumber();
+      dto.totalAmountDecimal = sumTaxableDec.toFixed(scale);
+      dto.taxableAmount = sumTaxableDec.toNumber();
+      dto.taxableAmountDecimal = sumTaxableDec.toFixed(scale);
+      dto.taxAmount = sumTaxDec.toNumber();
+      dto.taxAmountDecimal = sumTaxDec.toFixed(scale);
+      dto.netAmount = sumNetDec.toNumber();
+      dto.netAmountDecimal = sumNetDec.toFixed(scale);
+      dto.baseNetAmount = baseNetAmountDec.toNumber();
+      dto.baseNetAmountDecimal = baseNetAmountDec.toFixed(2);
+      dto.items = dto.items.map((itDto: any, idx: number) => {
+        const ic = itemsCreate[idx];
+        return ic
+          ? {
+              ...itDto,
+              price: dec(ic.price).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+              priceDecimal: dec(ic.price).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toFixed(scale),
+              taxableAmount: dec(ic.taxableAmount).toNumber(),
+              taxableAmountDecimal: dec(ic.taxableAmount).toFixed(scale),
+              taxAmount: dec(ic.taxAmount).toNumber(),
+              taxAmountDecimal: dec(ic.taxAmount).toFixed(scale),
+            }
+          : itDto;
+      });
+    }
+    res.status(201).json(dto);
   })
 );
 
