@@ -121,7 +121,7 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         state.salesInvoices.filter { it.status == "posted" && it.customerId == customerId && it.remainingAmount > 0.005 }
     }
     val selCurrency = state.currencies.firstOrNull { it.id == currencyId }
-    val allocSumBd = MoneyMath.sumBd(allocations) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+    val allocSumBd = MoneyMath.sumBd(allocations.map { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) })
     val parsedAmtBd = MoneyMath.bdOrNull(amountStr) ?: allocSumBd
     val parsedRateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
     val parsedAmt = parsedAmtBd.toDouble()
@@ -324,7 +324,7 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     allocations = allocations,
                     onChange = { updated ->
                         allocations = updated
-                        val sumBd = MoneyMath.sumBd(updated) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+                        val sumBd = MoneyMath.sumBd(updated.map { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) })
                         if (sumBd > BigDecimal.ZERO) amountStr = sumBd.stripTrailingZeros().toPlainString()
                     }
                 )
@@ -443,7 +443,7 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         state.expenses.filter { it.status == "posted" && it.paymentMode == "UNPAID" }
     }
     val selCurrency = state.currencies.firstOrNull { it.id == currencyId }
-    val allocSumBd = MoneyMath.sumBd(allocations) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+    val allocSumBd = MoneyMath.sumBd(allocations.map { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) })
     val parsedAmtBd = MoneyMath.bdOrNull(amountStr) ?: allocSumBd
     val parsedRateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
     val parsedAmt = parsedAmtBd.toDouble()
@@ -704,7 +704,7 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     allocations = allocations,
                     onChange = { updated ->
                         allocations = updated
-                        val sumBd = MoneyMath.sumBd(updated) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+                        val sumBd = MoneyMath.sumBd(updated.map { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) })
                         if (sumBd > BigDecimal.ZERO) amountStr = sumBd.stripTrailingZeros().toPlainString()
                     }
                 )
