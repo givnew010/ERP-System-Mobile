@@ -34,7 +34,9 @@ import com.example.ui.theme.CreditGreen
 import com.example.ui.theme.DebitCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.CsvHelper
+import com.example.util.MoneyMath
 import com.example.util.PrintHelper
+import java.math.BigDecimal
 
 @Composable
 fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
@@ -173,9 +175,9 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         barcode = p?.barcode ?: ""
         categoryId = p?.categoryId ?: (state.categories.firstOrNull()?.id ?: 1)
         warehouseId = p?.warehouseId ?: (state.warehouses.firstOrNull()?.id ?: 1)
-        currentQty = p?.currentQuantity?.toString() ?: "0"
+        currentQty = p?.currentQuantityDecimal?.takeIf { it.isNotBlank() } ?: p?.currentQuantity?.toString() ?: "0"
         unitPrecision = (p?.unitPrecision ?: 2).toString()
-        minStockLevel = (p?.minStockLevel ?: 5.0).toString()
+        minStockLevel = p?.minStockLevelDecimal?.takeIf { it.isNotBlank() } ?: (p?.minStockLevel ?: 5.0).toString()
         trackBatch = p?.trackBatch ?: false
         trackExpiry = p?.trackExpiry ?: false
         allowNegativeOverride = p?.allowNegativeStock
@@ -185,7 +187,19 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
         productTaxConfigId = p?.taxConfigId
         productIsTaxExempt = p?.isTaxExempt ?: false
         productUnits = if (p != null && p.units.isNotEmpty()) p.units else listOf(
-            ProductUnitDto(unitId = state.units.firstOrNull()?.id ?: 1, unitName = state.units.firstOrNull()?.name ?: "حبة", isBaseUnit = true, factor = 1.0, salePrice = 100.0, purchasePrice = 70.0, costPrice = 70.0)
+            ProductUnitDto(
+                unitId = state.units.firstOrNull()?.id ?: 1,
+                unitName = state.units.firstOrNull()?.name ?: "حبة",
+                isBaseUnit = true,
+                factor = 1.0,
+                salePrice = 100.0,
+                purchasePrice = 70.0,
+                costPrice = 70.0,
+                factorDecimal = "1",
+                salePriceDecimal = "100",
+                purchasePriceDecimal = "70",
+                costPriceDecimal = "70"
+            )
         )
     }
 
@@ -232,6 +246,8 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
+                    val qtyBd = MoneyMath.bdOrNull(currentQty) ?: BigDecimal.ZERO
+                    val minBd = MoneyMath.bdOrNull(minStockLevel) ?: BigDecimal("5")
                     vm.saveProduct(
                         ProductDto(
                             id = editingId,
@@ -240,18 +256,20 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             barcode = barcode.trim().ifBlank { null },
                             categoryId = categoryId,
                             warehouseId = warehouseId,
-                            currentQuantity = currentQty.toDoubleOrNull() ?: 0.0,
+                            currentQuantity = qtyBd.toDouble(),
                             unitPrecision = (unitPrecision.toIntOrNull() ?: 2).coerceIn(0, 6),
                             trackBatch = trackBatch,
                             trackExpiry = trackExpiry,
                             allowNegativeStock = allowNegativeOverride,
-                            minStockLevel = minStockLevel.toDoubleOrNull() ?: 5.0,
+                            minStockLevel = minBd.toDouble(),
                             isStopped = isStopped,
                             expiryDate = expiryDate.ifBlank { null },
                             notes = notes.ifBlank { null },
                             units = productUnits,
                             taxConfigId = productTaxConfigId,
-                            isTaxExempt = productIsTaxExempt
+                            isTaxExempt = productIsTaxExempt,
+                            currentQuantityDecimal = qtyBd.stripTrailingZeros().toPlainString(),
+                            minStockLevelDecimal = minBd.stripTrailingZeros().toPlainString()
                         )
                     )
                     mode = ScreenMode.VIEW
@@ -489,7 +507,19 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     onClick = {
                         val nextUnit = state.units.firstOrNull { u -> productUnits.none { it.unitId == u.id } } ?: state.units.firstOrNull()
                         if (nextUnit != null) {
-                            productUnits = productUnits + ProductUnitDto(unitId = nextUnit.id, unitName = nextUnit.name, isBaseUnit = false, factor = 1.0, salePrice = 0.0, purchasePrice = 0.0, costPrice = 0.0)
+                            productUnits = productUnits + ProductUnitDto(
+                                unitId = nextUnit.id,
+                                unitName = nextUnit.name,
+                                isBaseUnit = false,
+                                factor = 1.0,
+                                salePrice = 0.0,
+                                purchasePrice = 0.0,
+                                costPrice = 0.0,
+                                factorDecimal = "1",
+                                salePriceDecimal = "0",
+                                purchasePriceDecimal = "0",
+                                costPriceDecimal = "0"
+                            )
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -519,8 +549,14 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                                 modifier = Modifier.weight(1.5f)
                             )
                             CompactTextField(
-                                value = pu.factor.toString(),
-                                onValueChange = { v -> productUnits = productUnits.toMutableList().also { it[idx] = pu.copy(factor = v.toDoubleOrNull() ?: 1.0) } },
+                                value = pu.factorDecimal?.takeIf { it.isNotBlank() } ?: pu.factor.toString(),
+                                onValueChange = { v ->
+                                    val clean = v.trim()
+                                    val bd = MoneyMath.bdOrNull(clean)
+                                    productUnits = productUnits.toMutableList().also {
+                                        it[idx] = pu.copy(factor = bd?.toDouble() ?: 1.0, factorDecimal = clean)
+                                    }
+                                },
                                 label = "المكافئ",
                                 keyboardType = KeyboardType.Decimal,
                                 modifier = Modifier.weight(1f)
@@ -536,17 +572,32 @@ fun ProductsScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CompactTextField(
-                                value = pu.salePrice.toString(),
-                                onValueChange = { v -> productUnits = productUnits.toMutableList().also { it[idx] = pu.copy(salePrice = v.toDoubleOrNull() ?: 0.0) } },
+                                value = pu.salePriceDecimal?.takeIf { it.isNotBlank() } ?: pu.salePrice.toString(),
+                                onValueChange = { v ->
+                                    val clean = v.trim()
+                                    val bd = MoneyMath.bdOrNull(clean)
+                                    productUnits = productUnits.toMutableList().also {
+                                        it[idx] = pu.copy(salePrice = bd?.toDouble() ?: 0.0, salePriceDecimal = clean)
+                                    }
+                                },
                                 label = "سعر البيع",
                                 keyboardType = KeyboardType.Decimal,
                                 modifier = Modifier.weight(1f)
                             )
                             CompactTextField(
-                                value = pu.purchasePrice.toString(),
+                                value = pu.purchasePriceDecimal?.takeIf { it.isNotBlank() } ?: pu.purchasePrice.toString(),
                                 onValueChange = { v ->
-                                    val p = v.toDoubleOrNull() ?: 0.0
-                                    productUnits = productUnits.toMutableList().also { it[idx] = pu.copy(purchasePrice = p, costPrice = p) }
+                                    val clean = v.trim()
+                                    val bd = MoneyMath.bdOrNull(clean)
+                                    val p = bd?.toDouble() ?: 0.0
+                                    productUnits = productUnits.toMutableList().also {
+                                        it[idx] = pu.copy(
+                                            purchasePrice = p,
+                                            costPrice = p,
+                                            purchasePriceDecimal = clean,
+                                            costPriceDecimal = clean
+                                        )
+                                    }
                                 },
                                 label = "سعر الشراء",
                                 keyboardType = KeyboardType.Decimal,

@@ -78,16 +78,25 @@ export function areBalanced(
   return d.eq(c);
 }
 
-export function computeTaxAndNet(
-  taxableAmount: number,
-  taxRate = 0.15,
+export function computeTaxAndNetDec(
+  taxableAmount: number | string | Prisma.Decimal,
+  taxRate: number | string | Prisma.Decimal = '0.15',
   decimals = 2
-): { taxAmount: number; netAmount: number } {
+): { taxAmountDec: Prisma.Decimal; netAmountDec: Prisma.Decimal } {
   const taxable = dec(taxableAmount).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
   const clamped = taxable.lt(0) ? new Prisma.Decimal(0) : taxable;
   const tax = clamped.mul(dec(taxRate)).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
   const net = clamped.add(tax).toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP);
-  return { taxAmount: tax.toNumber(), netAmount: net.toNumber() };
+  return { taxAmountDec: tax, netAmountDec: net };
+}
+
+export function computeTaxAndNet(
+  taxableAmount: number | string | Prisma.Decimal,
+  taxRate: number | string | Prisma.Decimal = 0.15,
+  decimals = 2
+): { taxAmount: number; netAmount: number } {
+  const { taxAmountDec, netAmountDec } = computeTaxAndNetDec(taxableAmount, taxRate, decimals);
+  return { taxAmount: taxAmountDec.toNumber(), netAmount: netAmountDec.toNumber() };
 }
 
 export function toUtcDateOnly(input: Date | string): Date {
@@ -294,6 +303,48 @@ export interface JournalLineSpec {
   note?: string | null;
 }
 
+interface GlBalanceBucket {
+  accountId: number;
+  branchId: number | null;
+  debit: Prisma.Decimal;
+  credit: Prisma.Decimal;
+}
+
+function aggregateSortedGlBalanceBuckets(
+  defaultBranchId: number | null | undefined,
+  lines: Array<{
+    accountId: number;
+    debit: number | string | Prisma.Decimal;
+    credit: number | string | Prisma.Decimal;
+    branchId?: number | null;
+  }>
+): GlBalanceBucket[] {
+  const buckets = new Map<string, GlBalanceBucket>();
+  for (const line of lines) {
+    const lineBranchId = line.branchId ?? defaultBranchId ?? null;
+    const d4 = dec(line.debit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const c4 = dec(line.credit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    if (d4.eq(0) && c4.eq(0)) continue;
+    const key = `${line.accountId}:${lineBranchId ?? 'NULL'}`;
+    const existing = buckets.get(key);
+    if (existing) {
+      existing.debit = existing.debit.add(d4);
+      existing.credit = existing.credit.add(c4);
+    } else {
+      buckets.set(key, {
+        accountId: line.accountId,
+        branchId: lineBranchId,
+        debit: d4,
+        credit: c4,
+      });
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => {
+    if (a.accountId !== b.accountId) return a.accountId - b.accountId;
+    return (a.branchId ?? -1) - (b.branchId ?? -1);
+  });
+}
+
 async function accumulateGlBalanceRow(
   db: DbClient,
   accountId: number,
@@ -305,10 +356,11 @@ async function accumulateGlBalanceRow(
 ) {
   const debitDec = dec(d4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
   const creditDec = dec(c4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  const isUnitMock = Boolean((db as unknown as { __isUnitMock?: boolean }).__isUnitMock);
   const rawFn = (db as unknown as { $executeRaw?: Function }).$executeRaw;
   if (
     Boolean(process.env.DATABASE_URL?.trim()) &&
-    !(db as unknown as { __isUnitMock?: boolean }).__isUnitMock &&
+    !isUnitMock &&
     typeof rawFn === 'function'
   ) {
     const debitStr = debitDec.toFixed(4);
@@ -341,6 +393,49 @@ async function accumulateGlBalanceRow(
       }
     }
     return;
+  }
+
+  if (!isUnitMock) {
+    if (branchId !== null && typeof db.glBalance?.upsert === 'function') {
+      await db.glBalance.upsert({
+        where: { accountId_year_month_branchId: { accountId, year, month, branchId } },
+        update: {
+          debit: { increment: debitDec },
+          credit: { increment: creditDec },
+        },
+        create: {
+          accountId,
+          year,
+          month,
+          branchId,
+          debit: debitDec,
+          credit: creditDec,
+        },
+      });
+      return;
+    }
+    if (typeof db.glBalance?.updateMany === 'function') {
+      const updated = await db.glBalance.updateMany({
+        where: { accountId, year, month, branchId },
+        data: {
+          debit: { increment: debitDec },
+          credit: { increment: creditDec },
+        },
+      });
+      if (updated.count === 0) {
+        await db.glBalance.create({
+          data: {
+            accountId,
+            year,
+            month,
+            branchId,
+            debit: debitDec,
+            credit: creditDec,
+          },
+        });
+      }
+      return;
+    }
   }
 
   const existing = await db.glBalance.findFirst({
@@ -482,11 +577,17 @@ export async function createBalancedJournalEntry(
       include: { lines: { include: { account: true } } },
     });
 
-    for (const line of params.lines) {
-      const lineBranchId = line.branchId ?? params.branchId ?? null;
-      const d4 = dec(line.debit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-      const c4 = dec(line.credit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-      await accumulateGlBalanceRow(tx, line.accountId, year, month, lineBranchId, d4, c4);
+    const buckets = aggregateSortedGlBalanceBuckets(params.branchId ?? null, params.lines);
+    for (const bucket of buckets) {
+      await accumulateGlBalanceRow(
+        tx,
+        bucket.accountId,
+        year,
+        month,
+        bucket.branchId,
+        bucket.debit,
+        bucket.credit
+      );
     }
 
     return entry;
@@ -508,20 +609,37 @@ export async function updateGlBalanceForEntry(
   branchId: number | null,
   lines: Array<{
     accountId: number;
-    debit: number | Prisma.Decimal;
-    credit: number | Prisma.Decimal;
+    debit: number | string | Prisma.Decimal;
+    credit: number | string | Prisma.Decimal;
     branchId?: number | null;
   }>,
-  db: DbClient
+  db: DbClient = prisma
 ) {
   const year = entryDate.getUTCFullYear();
   const month = entryDate.getUTCMonth() + 1;
-  for (const line of lines) {
-    const lineBranchId = line.branchId ?? branchId ?? null;
-    const d = dec(line.debit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-    const c = dec(line.credit).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-    await accumulateGlBalanceRow(db, line.accountId, year, month, lineBranchId, d, c);
+  const buckets = aggregateSortedGlBalanceBuckets(branchId, lines);
+  const execute = async (tx: DbClient) => {
+    for (const bucket of buckets) {
+      await accumulateGlBalanceRow(
+        tx,
+        bucket.accountId,
+        year,
+        month,
+        bucket.branchId,
+        bucket.debit,
+        bucket.credit
+      );
+    }
+  };
+  if (
+    typeof (db as unknown as { $transaction?: Function }).$transaction === 'function' &&
+    !(db as unknown as { __isUnitMock?: boolean }).__isUnitMock
+  ) {
+    return (db as unknown as { $transaction: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T> }).$transaction(
+      execute
+    );
   }
+  return execute(db);
 }
 
 async function ensureBackendInventoryPolicy(db: DbClient = prisma) {

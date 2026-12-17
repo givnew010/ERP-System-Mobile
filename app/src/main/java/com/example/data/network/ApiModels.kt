@@ -891,6 +891,7 @@ data class JournalLineDto(
     val customerId: Int? = null,
     val supplierId: Int? = null,
     val invoiceNo: Int? = null,
+    val branchId: Int? = null,
     val note: String? = null,
     val debitDecimal: String? = null,
     val creditDecimal: String? = null,

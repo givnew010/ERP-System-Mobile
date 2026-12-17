@@ -1575,13 +1575,25 @@ class LocalAccountingApiServer(
         // Journal Entries (Manual Draft, Post, Reverse)
         method == "GET" && path == "/journal-entries" -> {
             auth.requireAnyView(AppSection.JOURNAL_ENTRIES, AppSection.REPORTS_FINANCIAL, AppSection.FISCAL_PERIODS)
-            val list = phase2.getJournalEntries().filter { auth.filterBranchMatch(it.branchId) }
+            val assigned = auth.entity.branchId
+            val list = phase2.getJournalEntries().filter { je ->
+                if (auth.canAccessAllBranches || assigned == null) true
+                else je.branchId == assigned ||
+                    je.lines.any { l -> l.branchId == assigned } ||
+                    (je.branchId == null && je.lines.all { l -> l.branchId == null })
+            }
             200 to listToJson(list)
         }
         method == "POST" && path == "/journal-entries" -> {
             auth.requireAction(AppSection.JOURNAL_ENTRIES, PermissionAction.ADD)
             val req = fromJson<JournalEntrySaveRequest>(body)
-            val effBranch = if (auth.canAccessAllBranches) (req.branchId ?: 1) else auth.entity.branchId
+            val lineBranches = req.lines.mapNotNull { it.branchId }.distinct()
+            lineBranches.forEach { auth.requireBranchMatch(it) }
+            val effBranch = if (auth.canAccessAllBranches) {
+                if (lineBranches.size > 1) null else (req.branchId ?: lineBranches.firstOrNull() ?: 1)
+            } else {
+                auth.entity.branchId
+            }
             auth.requireBranchMatch(effBranch)
             201 to toJson(phase2.saveManualJournalEntry(req.copy(id = 0, branchId = effBranch), auth.entity.username))
         }
@@ -1590,6 +1602,7 @@ class LocalAccountingApiServer(
             val id = parsePositiveId(path.removePrefix("/journal-entries/").removeSuffix("/post"))
             val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
             auth.requireBranchMatch(existing.branchId)
+            dao.getJournalLinesByEntry(id).mapNotNull { it.branchId }.distinct().forEach { auth.requireBranchMatch(it) }
             200 to toJson(phase2.postJournalEntry(id, auth.entity.username))
         }
         method == "POST" && path.startsWith("/journal-entries/") && path.endsWith("/reverse") -> {
@@ -1597,6 +1610,7 @@ class LocalAccountingApiServer(
             val id = parsePositiveId(path.removePrefix("/journal-entries/").removeSuffix("/reverse"))
             val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
             auth.requireBranchMatch(existing.branchId)
+            dao.getJournalLinesByEntry(id).mapNotNull { it.branchId }.distinct().forEach { auth.requireBranchMatch(it) }
             val req = if (body.isBlank()) ReversalRequest() else fromJson<ReversalRequest>(body)
             200 to toJson(phase2.reverseJournalEntry(id, req, auth.entity.username))
         }
@@ -1605,14 +1619,24 @@ class LocalAccountingApiServer(
             val id = parsePositiveId(path.substringAfterLast("/"))
             val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
             auth.requireBranchMatch(existing.branchId)
+            dao.getJournalLinesByEntry(id).mapNotNull { it.branchId }.distinct().forEach { auth.requireBranchMatch(it) }
             val req = fromJson<JournalEntrySaveRequest>(body)
-            200 to toJson(phase2.saveManualJournalEntry(req.copy(id = id, branchId = existing.branchId), auth.entity.username))
+            val lineBranches = req.lines.mapNotNull { it.branchId }.distinct()
+            lineBranches.forEach { auth.requireBranchMatch(it) }
+            val effBranch = if (auth.canAccessAllBranches) {
+                if (lineBranches.size > 1) null else (req.branchId ?: existing.branchId)
+            } else {
+                existing.branchId ?: auth.entity.branchId
+            }
+            auth.requireBranchMatch(effBranch)
+            200 to toJson(phase2.saveManualJournalEntry(req.copy(id = id, branchId = effBranch), auth.entity.username))
         }
         method == "DELETE" && path.startsWith("/journal-entries/") -> {
             auth.requireAction(AppSection.JOURNAL_ENTRIES, PermissionAction.DELETE)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val existing = dao.getJournalEntryById(id) ?: throw HttpNotFoundException("القيد غير موجود")
             auth.requireBranchMatch(existing.branchId)
+            dao.getJournalLinesByEntry(id).mapNotNull { it.branchId }.distinct().forEach { auth.requireBranchMatch(it) }
             phase2.deleteDraftJournalEntry(id, auth.entity.username)
             200 to toJson(ApiStatusResponse(true, "تم حذف مسودة القيد"))
         }

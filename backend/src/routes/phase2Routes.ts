@@ -202,7 +202,21 @@ phase2Routes.post(
     const auth = req.auth!;
     const body = parseBody(manualJournalEntrySchema, req, res);
     if (!body) return;
-    const effBranch = canAccessAllBranches(auth) ? (body.branchId ?? 1) : auth.branchId;
+    const lineBranches = Array.from(
+      new Set(
+        body.lines
+          .map((l) => l.branchId)
+          .filter((b): b is number => b !== null && b !== undefined)
+      )
+    );
+    for (const lb of lineBranches) {
+      if (!(await enforceBranchAccess(req, res, lb))) return;
+    }
+    const effBranch = canAccessAllBranches(auth)
+      ? lineBranches.length > 1
+        ? null
+        : body.branchId ?? lineBranches[0] ?? 1
+      : auth.branchId;
     if (!(await enforceBranchAccess(req, res, effBranch))) return;
     const saved = await saveManualJournalEntry(
       null,
@@ -220,15 +234,39 @@ phase2Routes.put(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف القيد غير صالح' });
-    const existing = await prisma.journalEntry.findUnique({ where: { id } });
+    const existing = await prisma.journalEntry.findUnique({
+      where: { id },
+      include: { lines: { select: { branchId: true } } },
+    });
     if (!existing) return res.status(404).json({ error: 'القيد المحاسبي غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    for (const l of existing.lines) {
+      if (!(await enforceBranchAccess(req, res, l.branchId))) return;
+    }
     const body = parseBody(manualJournalEntrySchema, req, res);
     if (!body) return;
+    const lineBranches = Array.from(
+      new Set(
+        body.lines
+          .map((l) => l.branchId)
+          .filter((b): b is number => b !== null && b !== undefined)
+      )
+    );
+    for (const lb of lineBranches) {
+      if (!(await enforceBranchAccess(req, res, lb))) return;
+    }
     const auth = req.auth!;
+    const effBranch = canAccessAllBranches(auth)
+      ? lineBranches.length > 1
+        ? null
+        : body.branchId !== undefined
+        ? body.branchId
+        : existing.branchId
+      : existing.branchId ?? auth.branchId;
+    if (!(await enforceBranchAccess(req, res, effBranch))) return;
     const saved = await saveManualJournalEntry(
       id,
-      { ...body, branchId: existing.branchId },
+      { ...body, branchId: effBranch },
       auth.id,
       auth.username
     );
@@ -242,9 +280,15 @@ phase2Routes.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف القيد غير صالح' });
-    const existing = await prisma.journalEntry.findUnique({ where: { id } });
+    const existing = await prisma.journalEntry.findUnique({
+      where: { id },
+      include: { lines: { select: { branchId: true } } },
+    });
     if (!existing) return res.status(404).json({ error: 'القيد المحاسبي غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    for (const l of existing.lines) {
+      if (!(await enforceBranchAccess(req, res, l.branchId))) return;
+    }
     await deleteDraftJournalEntry(id, req.auth!.id);
     res.json({ ok: true, message: 'تم حذف مسودة القيد' });
   })
@@ -256,9 +300,15 @@ phase2Routes.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف القيد غير صالح' });
-    const existing = await prisma.journalEntry.findUnique({ where: { id } });
+    const existing = await prisma.journalEntry.findUnique({
+      where: { id },
+      include: { lines: { select: { branchId: true } } },
+    });
     if (!existing) return res.status(404).json({ error: 'القيد المحاسبي غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    for (const l of existing.lines) {
+      if (!(await enforceBranchAccess(req, res, l.branchId))) return;
+    }
     res.json(await postManualJournalEntry(id, req.auth!.id));
   })
 );
@@ -269,9 +319,15 @@ phase2Routes.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف القيد غير صالح' });
-    const existing = await prisma.journalEntry.findUnique({ where: { id } });
+    const existing = await prisma.journalEntry.findUnique({
+      where: { id },
+      include: { lines: { select: { branchId: true } } },
+    });
     if (!existing) return res.status(404).json({ error: 'القيد المحاسبي غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    for (const l of existing.lines) {
+      if (!(await enforceBranchAccess(req, res, l.branchId))) return;
+    }
     const body = parseOptionalReversalBody(req, res);
     if (!body) return;
     const auth = req.auth!;

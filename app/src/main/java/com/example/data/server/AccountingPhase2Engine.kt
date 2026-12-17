@@ -361,6 +361,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 customerId = it.customerId,
                 supplierId = it.supplierId,
                 invoiceNo = it.invoiceNo,
+                branchId = it.branchId,
                 note = it.note,
                 debitDecimal = MoneyMath.formatDecimal(it.debit),
                 creditDecimal = MoneyMath.formatDecimal(it.credit),
@@ -465,14 +466,18 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     customerId = line.customerId,
                     supplierId = line.supplierId,
                     invoiceNo = line.invoiceNo,
+                    branchId = line.branchId,
                     note = line.note?.trim()
                 )
             )
         }
 
+        val distinctLineBranches = validatedLines.mapNotNull { it.branchId }.distinct()
+        val isMultiBranch = distinctLineBranches.size > 1
+
         val savedId = db.withTransaction {
             val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
-            val resolvedBranchId: Int?
+            val resolvedHeaderBranchId: Int?
             val targetId = if (req.id > 0) {
                 val existing = dao.getJournalEntryById(req.id)
                     ?: throw IllegalStateException("القيد المحاسبي غير موجود")
@@ -482,7 +487,11 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 if (existing.sourceType != "MANUAL") {
                     throw IllegalStateException("لا يمكن تعديل القيود التلقائية يدوياً")
                 }
-                resolvedBranchId = req.branchId ?: existing.branchId
+                resolvedHeaderBranchId = if (isMultiBranch) {
+                    null
+                } else {
+                    req.branchId ?: existing.branchId ?: distinctLineBranches.firstOrNull()
+                }
                 val eNo = if (existing.entryNo > 0) existing.entryNo else engine.nextSeq("journal_entry")
                 dao.updateJournalEntry(
                     existing.copy(
@@ -493,13 +502,17 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         financialPeriodId = periodId,
                         currencyId = curr.id,
                         exchangeRate = fxRate,
-                        branchId = resolvedBranchId
+                        branchId = resolvedHeaderBranchId
                     )
                 )
                 dao.deleteJournalLinesByEntry(req.id)
                 req.id
             } else {
-                resolvedBranchId = req.branchId ?: 1
+                resolvedHeaderBranchId = if (isMultiBranch) {
+                    null
+                } else {
+                    req.branchId ?: distinctLineBranches.firstOrNull() ?: 1
+                }
                 val eNo = engine.nextSeq("journal_entry")
                 dao.insertJournalEntry(
                     JournalEntryEntity(
@@ -514,12 +527,17 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         currencyId = curr.id,
                         exchangeRate = fxRate,
                         createdBy = actor,
-                        branchId = resolvedBranchId
+                        branchId = resolvedHeaderBranchId
                     )
                 ).toInt()
             }
             for (vl in validatedLines) {
-                dao.insertJournalLine(vl.copy(journalEntryId = targetId, branchId = resolvedBranchId))
+                dao.insertJournalLine(
+                    vl.copy(
+                        journalEntryId = targetId,
+                        branchId = vl.branchId ?: resolvedHeaderBranchId
+                    )
+                )
             }
             engine.audit("JournalEntry", if (req.id > 0) "UPDATE_DRAFT" else "CREATE_DRAFT", "حفظ مسودة قيد يومية: $desc", actor)
             targetId

@@ -306,12 +306,24 @@ export function computeProportionalReturnLine(params: {
   );
 }
 
-export function comparePeriodAmounts(current: number, previous: number, decimals = 2) {
-  const cur = roundMoney(current, decimals);
-  const prev = roundMoney(previous, decimals);
-  const diff = roundMoney(dec(cur).sub(dec(prev)), decimals);
-  const percentChange = prev === 0 ? null : roundMoney(dec(diff).div(dec(Math.abs(prev))).mul(100), 2);
-  return { current: cur, previous: prev, difference: diff, percentChange };
+export function comparePeriodAmounts(
+  current: number | string | Prisma.Decimal,
+  previous: number | string | Prisma.Decimal,
+  decimals = 2
+) {
+  const scale = Math.max(0, Math.min(6, decimals));
+  const curDec = dec(current).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const prevDec = dec(previous).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const diffDec = curDec.sub(prevDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const percentChange = prevDec.isZero()
+    ? null
+    : diffDec.div(prevDec.abs()).mul(100).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+  return {
+    current: curDec.toNumber(),
+    previous: prevDec.toNumber(),
+    difference: diffDec.toNumber(),
+    percentChange,
+  };
 }
 
 function datesOverlap(

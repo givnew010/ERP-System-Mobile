@@ -52,12 +52,23 @@ class BranchResolver(
     private val expenseBranches: Map<Int, Int?>,
     private val adjustmentBranches: Map<Int, Int?>,
     private val transferBranches: Map<Int, Int?>,
-    journalEntries: List<JournalEntryEntity> = emptyList()
+    journalEntries: List<JournalEntryEntity> = emptyList(),
+    journalLines: List<JournalLineEntity> = emptyList()
 ) {
     private val entriesById = HashMap<Int, JournalEntryEntity>().apply {
         for (je in journalEntries) put(je.id, je)
     }
     private val jeCache = HashMap<Int, JeBranchResolution>()
+    private val multiBranchJeIds: Set<Int> = HashSet<Int>().apply {
+        val lineBranchesByJe = HashMap<Int, HashSet<Int>>()
+        for (line in journalLines) {
+            val br = line.branchId ?: continue
+            lineBranchesByJe.getOrPut(line.journalEntryId) { HashSet() }.add(br)
+        }
+        for ((jeId, branches) in lineBranchesByJe) {
+            if (branches.size > 1) add(jeId)
+        }
+    }
 
     fun resolveDocumentBranch(docBranchId: Int?, docWarehouseId: Int? = null): Int? =
         docBranchId ?: docWarehouseId?.let { warehouses[it]?.branchId }
@@ -261,9 +272,16 @@ class BranchResolver(
         val lineBranch = line.branchId
         val docBranch = jeRes.docBranchId
 
-        val hasHeaderVsLineConflict = headerBranch != null && lineBranch != null && headerBranch != lineBranch
-        val hasLineVsDocConflict = lineBranch != null && docBranch != null && lineBranch != docBranch
         val chainOrHeaderIssue = jeRes.issueCode != null && jeRes.issueCode != BranchIssueCode.UNRESOLVABLE_BRANCH
+        val isMultiBranchSplit = je.id in multiBranchJeIds &&
+            docBranch == null &&
+            !jeRes.hasBranchConflict &&
+            !chainOrHeaderIssue
+        val hasHeaderVsLineConflict = !isMultiBranchSplit &&
+            headerBranch != null &&
+            lineBranch != null &&
+            headerBranch != lineBranch
+        val hasLineVsDocConflict = lineBranch != null && docBranch != null && lineBranch != docBranch
         val hasAnyConflict = hasHeaderVsLineConflict || hasLineVsDocConflict || jeRes.hasBranchConflict
 
         val effectiveBranchId = if (hasAnyConflict || chainOrHeaderIssue) {
@@ -330,6 +348,7 @@ class BranchResolver(
                     )
             }
             val journalEntries = dao.getJournalEntries()
+            val journalLines = dao.getAllJournalLines()
 
             return BranchResolver(
                 warehouses = warehouses,
@@ -342,7 +361,8 @@ class BranchResolver(
                 expenseBranches = expenseBranches,
                 adjustmentBranches = adjustmentBranches,
                 transferBranches = transferBranches,
-                journalEntries = journalEntries
+                journalEntries = journalEntries,
+                journalLines = journalLines
             )
         }
     }

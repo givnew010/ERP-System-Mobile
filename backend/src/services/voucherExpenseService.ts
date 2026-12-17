@@ -125,12 +125,12 @@ export async function saveReceiptVoucher(
     await requireCashOrBankAccount(input.cashAccountId, tx);
 
     const fxInDec = resolveDecInput(input.exchangeRate, input.exchangeRateDecimal, 1);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+    const { currency, exchangeRateDec: resolvedFxDec } = await resolveCurrencyAndRate(
       input.currencyId,
-      fxInDec.toNumber(),
+      fxInDec,
       tx
     );
-    const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : dec(fxRate);
+    const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : resolvedFxDec;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const amountDec = resolveDecInput(input.amount, input.amountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
     const baseAmountDec = toBaseDec(amountDec, fxRateDec, 2);
@@ -167,14 +167,14 @@ export async function saveReceiptVoucher(
       const aDec = resolveDecInput(a.allocatedAmount, a.allocatedAmountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       return {
         salesInvoiceId: a.invoiceId,
-        allocatedAmount: aDec.toNumber(),
-        allocatedBaseAmount: toBaseDec(aDec, fxRateDec, 2).toNumber(),
+        allocatedAmount: aDec,
+        allocatedBaseAmount: toBaseDec(aDec, fxRateDec, 2),
       };
     });
 
-    const amount = amountDec.toNumber();
-    const baseAmount = baseAmountDec.toNumber();
-    const effRate = fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+    const amount = amountDec;
+    const baseAmount = baseAmountDec;
+    const effRate = fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
     if (id && id > 0) {
       await tx.receiptVoucherAllocation.deleteMany({ where: { voucherId: id } });
       await tx.receiptVoucher.update({
@@ -623,18 +623,18 @@ export async function savePaymentVoucher(
     const dt = toUtcDateOnly(input.date);
     await requireCashOrBankAccount(input.cashAccountId, tx);
     const fxInDec = resolveDecInput(input.exchangeRate, input.exchangeRateDecimal, 1);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+    const { currency, exchangeRateDec: resolvedFxDec } = await resolveCurrencyAndRate(
       input.currencyId,
-      fxInDec.toNumber(),
+      fxInDec,
       tx
     );
-    const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : dec(fxRate);
+    const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : resolvedFxDec;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const amountDec = resolveDecInput(input.amount, input.amountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
     const baseAmountDec = toBaseDec(amountDec, fxRateDec, 2);
-    const amount = amountDec.toNumber();
-    const baseAmount = baseAmountDec.toNumber();
-    const effRate = fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+    const amount = amountDec;
+    const baseAmount = baseAmountDec;
+    const effRate = fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
 
     let resolvedTargetAccountId: number | null = null;
     if (input.voucherType === 'SUPPLIER') {
@@ -702,8 +702,8 @@ export async function savePaymentVoucher(
             const aDec = resolveDecInput(a.allocatedAmount, a.allocatedAmountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
             return {
               purchaseInvoiceId: a.invoiceId,
-              allocatedAmount: aDec.toNumber(),
-              allocatedBaseAmount: toBaseDec(aDec, fxRateDec, 2).toNumber(),
+              allocatedAmount: aDec,
+              allocatedBaseAmount: toBaseDec(aDec, fxRateDec, 2),
             };
           })
         : [];
@@ -1190,12 +1190,12 @@ export async function saveExpense(
     }
 
     const fxInDec = resolveDecInput(input.exchangeRate, input.exchangeRateDecimal, 1);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+    const { currency, exchangeRateDec: resolvedFxDec } = await resolveCurrencyAndRate(
       input.currencyId,
-      fxInDec.toNumber(),
+      fxInDec,
       tx
     );
-    const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : dec(fxRate);
+    const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : resolvedFxDec;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
 
     const hasConfigOrRate =
@@ -1267,16 +1267,16 @@ export async function saveExpense(
       paymentMode: input.paymentMode,
       cashAccountId: input.paymentMode === 'PAID' ? input.cashAccountId : null,
       currencyId: currency.id,
-      exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-      amount: amtDec.toNumber(),
+      exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP),
+      amount: amtDec,
       taxConfigId,
       taxCode,
-      taxRate: taxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+      taxRate: taxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP),
       isTaxInclusive,
       isTaxExempt,
-      taxAmount: taxDec.toNumber(),
-      netAmount: netDec.toNumber(),
-      baseNetAmount: baseNetDec.toNumber(),
+      taxAmount: taxDec,
+      netAmount: netDec,
+      baseNetAmount: baseNetDec,
       referenceNo: input.referenceNo ?? null,
       note: input.note ?? null,
       financialPeriodId: period?.id ?? null,
@@ -1354,12 +1354,12 @@ export async function postExpense(
         ? (await requireCashOrBankAccount(e.cashAccountId!, tx)).id
         : await getSystemAccountId(SystemAccountKey.ACCRUED_EXPENSES, tx);
 
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+    const { currency, exchangeRateDec: resolvedFxDec } = await resolveCurrencyAndRate(
       e.currencyId,
-      Number(e.exchangeRate),
+      e.exchangeRate,
       tx
     );
-    const fxRateDec = dec(e.exchangeRate).gt(0) && !currency.isDefault ? dec(e.exchangeRate) : dec(fxRate);
+    const fxRateDec = dec(e.exchangeRate).gt(0) && !currency.isDefault ? dec(e.exchangeRate) : resolvedFxDec;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const isForeign = !currency.isDefault;
 

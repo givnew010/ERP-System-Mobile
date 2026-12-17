@@ -27,6 +27,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.MoneyMath
 import com.example.util.PrintHelper
 import com.example.util.TaxMath
+import java.math.BigDecimal
 import java.util.Locale
 
 @Composable
@@ -80,14 +81,15 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         paymentMethod = "cash"
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
-        exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
+        exchangeRateStr = if (dc?.isDefault != false) "1" else (dc.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: dc.exchangeRate.toString())
         amountStr = ""; isAdvance = false; referenceNo = ""; note = ""; allocations = emptyList()
     }
 
     fun populateForm(v: ReceiptVoucherDto) {
         editingId = v.id; voucherNo = v.no; date = v.date; customerId = v.customerId
         cashAccountId = v.cashAccountId; paymentMethod = v.paymentMethod; currencyId = v.currencyId
-        exchangeRateStr = v.exchangeRate.toString(); amountStr = v.amount.toString()
+        exchangeRateStr = v.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: v.exchangeRate.toString()
+        amountStr = v.amountDecimal?.takeIf { it.isNotBlank() } ?: v.amount.toString()
         isAdvance = v.isAdvance; referenceNo = v.referenceNo ?: ""; note = v.note ?: ""
         allocations = v.allocations
     }
@@ -119,9 +121,12 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         state.salesInvoices.filter { it.status == "posted" && it.customerId == customerId && it.remainingAmount > 0.005 }
     }
     val selCurrency = state.currencies.firstOrNull { it.id == currencyId }
-    val parsedAmt = amountStr.toDoubleOrNull() ?: allocations.sumOf { it.allocatedAmount }
-    val parsedRate = exchangeRateStr.toDoubleOrNull() ?: 1.0
-    val basePreview = MoneyMath.toBase(parsedAmt, parsedRate)
+    val allocSumBd = MoneyMath.sumBd(allocations) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+    val parsedAmtBd = MoneyMath.bdOrNull(amountStr) ?: allocSumBd
+    val parsedRateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val parsedAmt = parsedAmtBd.toDouble()
+    val parsedRate = parsedRateBd.toDouble()
+    val basePreview = MoneyMath.toBase(parsedAmtBd, parsedRateBd).toDouble()
 
     MasterDetailScreen(
         title = "سندات القبض",
@@ -140,7 +145,7 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onNew = { vm.refreshNextNumbers(); prepareNew(); mode = ScreenMode.NEW },
             onEdit = if (selected != null && selected.status == "draft") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
-            onSave = if (customerId > 0 && cashAccountId > 0 && parsedAmt > 0.0) ({
+            onSave = if (customerId > 0 && cashAccountId > 0 && parsedAmtBd > BigDecimal.ZERO) ({
                 vm.saveReceiptVoucher(
                     ReceiptVoucherDto(
                         id = editingId,
@@ -155,7 +160,9 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         isAdvance = isAdvance,
                         referenceNo = referenceNo.trim().ifBlank { null },
                         note = note.trim().ifBlank { null },
-                        allocations = allocations.filter { it.allocatedAmount > 0.0 }
+                        allocations = allocations.filter { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) > BigDecimal.ZERO },
+                        exchangeRateDecimal = parsedRateBd.stripTrailingZeros().toPlainString(),
+                        amountDecimal = parsedAmtBd.stripTrailingZeros().toPlainString()
                     )
                 )
                 mode = ScreenMode.VIEW
@@ -167,7 +174,10 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     "سند قبض عميل", selected.no, selected.date, "العميل", selected.customerName,
                     selected.cashAccountName, selected.paymentMethod, selected.currencyCode,
                     selected.exchangeRate, selected.amount, selected.baseAmount,
-                    selected.status, selected.referenceNo, selected.note, selected.allocations
+                    selected.status, selected.referenceNo, selected.note, selected.allocations,
+                    exchangeRateDecimal = selected.exchangeRateDecimal,
+                    amountDecimal = selected.amountDecimal,
+                    baseAmountDecimal = selected.baseAmountDecimal
                 )
                 PrintHelper.printHtml(context, "سند_قبض_${selected.no}", html)
             }) else null
@@ -273,7 +283,7 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     optionLabel = { "${it.name} (${it.code})" },
                     onSelect = {
                         currencyId = it.id
-                        exchangeRateStr = if (it.isDefault) "1.0" else it.exchangeRate.toString()
+                        exchangeRateStr = if (it.isDefault) "1" else (it.exchangeRateDecimal?.takeIf { s -> s.isNotBlank() } ?: it.exchangeRate.toString())
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -305,12 +315,17 @@ fun ReceiptVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             if (openInvoices.isNotEmpty() && !isAdvance) {
                 InvoiceAllocationsEditor(
                     title = "الفواتير المستحقة للعميل (${openInvoices.size})",
-                    openInvoices = openInvoices.map { AllocCandidate(it.id, it.no, it.date, it.netAmount, it.paidAmount, it.remainingAmount, it.currencyCode) },
+                    openInvoices = openInvoices.map {
+                        AllocCandidate(
+                            it.id, it.no, it.date, it.netAmount, it.paidAmount, it.remainingAmount, it.currencyCode,
+                            it.netAmountDecimal, it.paidAmountDecimal, it.remainingAmountDecimal
+                        )
+                    },
                     allocations = allocations,
                     onChange = { updated ->
                         allocations = updated
-                        val sum = updated.sumOf { it.allocatedAmount }
-                        if (sum > 0.0) amountStr = MoneyMath.bd(sum).toPlainString()
+                        val sumBd = MoneyMath.sumBd(updated) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+                        if (sumBd > BigDecimal.ZERO) amountStr = sumBd.stripTrailingZeros().toPlainString()
                     }
                 )
             }
@@ -383,7 +398,7 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         targetAccountId = expenseAccounts.firstOrNull()?.id; expenseId = null; paymentMethod = "cash"
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
-        exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
+        exchangeRateStr = if (dc?.isDefault != false) "1" else (dc.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: dc.exchangeRate.toString())
         amountStr = ""; isAdvance = false; referenceNo = ""; note = ""; allocations = emptyList()
     }
 
@@ -391,8 +406,10 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         editingId = v.id; voucherNo = v.no; date = v.date; voucherType = v.voucherType
         supplierId = v.supplierId; payeeName = v.payeeName ?: ""; cashAccountId = v.cashAccountId
         targetAccountId = v.targetAccountId; expenseId = v.expenseId; paymentMethod = v.paymentMethod
-        currencyId = v.currencyId; exchangeRateStr = v.exchangeRate.toString()
-        amountStr = v.amount.toString(); isAdvance = v.isAdvance
+        currencyId = v.currencyId
+        exchangeRateStr = v.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: v.exchangeRate.toString()
+        amountStr = v.amountDecimal?.takeIf { it.isNotBlank() } ?: v.amount.toString()
+        isAdvance = v.isAdvance
         referenceNo = v.referenceNo ?: ""; note = v.note ?: ""; allocations = v.allocations
     }
 
@@ -426,9 +443,12 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         state.expenses.filter { it.status == "posted" && it.paymentMode == "UNPAID" }
     }
     val selCurrency = state.currencies.firstOrNull { it.id == currencyId }
-    val parsedAmt = amountStr.toDoubleOrNull() ?: allocations.sumOf { it.allocatedAmount }
-    val parsedRate = exchangeRateStr.toDoubleOrNull() ?: 1.0
-    val basePreview = MoneyMath.toBase(parsedAmt, parsedRate)
+    val allocSumBd = MoneyMath.sumBd(allocations) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+    val parsedAmtBd = MoneyMath.bdOrNull(amountStr) ?: allocSumBd
+    val parsedRateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val parsedAmt = parsedAmtBd.toDouble()
+    val parsedRate = parsedRateBd.toDouble()
+    val basePreview = MoneyMath.toBase(parsedAmtBd, parsedRateBd).toDouble()
 
     MasterDetailScreen(
         title = "سندات الصرف",
@@ -447,7 +467,7 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onNew = { vm.refreshNextNumbers(); prepareNew(); mode = ScreenMode.NEW },
             onEdit = if (selected != null && selected.status == "draft") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
-            onSave = if (cashAccountId > 0 && parsedAmt > 0.0) ({
+            onSave = if (cashAccountId > 0 && parsedAmtBd > BigDecimal.ZERO) ({
                 vm.savePaymentVoucher(
                     PaymentVoucherDto(
                         id = editingId,
@@ -466,7 +486,9 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         isAdvance = isAdvance,
                         referenceNo = referenceNo.trim().ifBlank { null },
                         note = note.trim().ifBlank { null },
-                        allocations = if (voucherType == "SUPPLIER") allocations.filter { it.allocatedAmount > 0.0 } else emptyList()
+                        allocations = if (voucherType == "SUPPLIER") allocations.filter { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) > BigDecimal.ZERO } else emptyList(),
+                        exchangeRateDecimal = parsedRateBd.stripTrailingZeros().toPlainString(),
+                        amountDecimal = parsedAmtBd.stripTrailingZeros().toPlainString()
                     )
                 )
                 mode = ScreenMode.VIEW
@@ -479,7 +501,10 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     "سند صرف", selected.no, selected.date, "المستفيد / المورد", party,
                     selected.cashAccountName, selected.paymentMethod, selected.currencyCode,
                     selected.exchangeRate, selected.amount, selected.baseAmount,
-                    selected.status, selected.referenceNo, selected.note, selected.allocations
+                    selected.status, selected.referenceNo, selected.note, selected.allocations,
+                    exchangeRateDecimal = selected.exchangeRateDecimal,
+                    amountDecimal = selected.amountDecimal,
+                    baseAmountDecimal = selected.baseAmountDecimal
                 )
                 PrintHelper.printHtml(context, "سند_صرف_${selected.no}", html)
             }) else null
@@ -579,9 +604,9 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                                 expenseId = eid
                                 unpaidPostedExpenses.firstOrNull { it.id == eid }?.let { exp ->
                                     targetAccountId = exp.expenseAccountId
-                                    amountStr = exp.netAmount.toString()
+                                    amountStr = exp.netAmountDecimal?.takeIf { it.isNotBlank() } ?: exp.netAmount.toString()
                                     currencyId = exp.currencyId
-                                    exchangeRateStr = exp.exchangeRate.toString()
+                                    exchangeRateStr = exp.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: exp.exchangeRate.toString()
                                     payeeName = exp.payeeName ?: ""
                                 }
                             }
@@ -635,7 +660,7 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     optionLabel = { "${it.name} (${it.code})" },
                     onSelect = {
                         currencyId = it.id
-                        exchangeRateStr = if (it.isDefault) "1.0" else it.exchangeRate.toString()
+                        exchangeRateStr = if (it.isDefault) "1" else (it.exchangeRateDecimal?.takeIf { s -> s.isNotBlank() } ?: it.exchangeRate.toString())
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -670,12 +695,17 @@ fun PaymentVouchersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             if (voucherType == "SUPPLIER" && openSupplierInvoices.isNotEmpty() && !isAdvance) {
                 InvoiceAllocationsEditor(
                     title = "فواتير المورد المستحقة (${openSupplierInvoices.size})",
-                    openInvoices = openSupplierInvoices.map { AllocCandidate(it.id, it.invoiceNo, it.date, it.netAmount, it.paidAmount, it.remainingAmount, it.currencyCode) },
+                    openInvoices = openSupplierInvoices.map {
+                        AllocCandidate(
+                            it.id, it.invoiceNo, it.date, it.netAmount, it.paidAmount, it.remainingAmount, it.currencyCode,
+                            it.netAmountDecimal, it.paidAmountDecimal, it.remainingAmountDecimal
+                        )
+                    },
                     allocations = allocations,
                     onChange = { updated ->
                         allocations = updated
-                        val sum = updated.sumOf { it.allocatedAmount }
-                        if (sum > 0.0) amountStr = MoneyMath.bd(sum).toPlainString()
+                        val sumBd = MoneyMath.sumBd(updated) { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) }
+                        if (sumBd > BigDecimal.ZERO) amountStr = sumBd.stripTrailingZeros().toPlainString()
                     }
                 )
             }
@@ -743,20 +773,22 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         cashAccountId = cashAccounts.firstOrNull { it.code.startsWith("1101") }?.id ?: cashAccounts.firstOrNull()?.id
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
-        exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
+        exchangeRateStr = if (dc?.isDefault != false) "1" else (dc.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: dc.exchangeRate.toString())
         val defTc = state.taxConfigs.filter { it.isActive }.let { list -> list.firstOrNull { it.isDefault } ?: list.firstOrNull() }
         selectedTaxConfigId = defTc?.id
         isTaxInclusive = defTc?.calculationMode == "INCLUSIVE"
-        amountStr = ""; taxStr = "0.0"; referenceNo = ""; note = ""
+        amountStr = ""; taxStr = "0"; referenceNo = ""; note = ""
     }
 
     fun populateForm(e: ExpenseDto) {
         editingId = e.id; expenseNo = e.no; date = e.date; expenseAccountId = e.expenseAccountId
         payeeName = e.payeeName ?: ""; paymentMode = e.paymentMode; cashAccountId = e.cashAccountId
-        currencyId = e.currencyId; exchangeRateStr = e.exchangeRate.toString()
+        currencyId = e.currencyId
+        exchangeRateStr = e.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: e.exchangeRate.toString()
         selectedTaxConfigId = e.taxConfigId
         isTaxInclusive = e.isTaxInclusive == true
-        amountStr = e.amount.toString(); taxStr = e.taxAmount.toString()
+        amountStr = e.amountDecimal?.takeIf { it.isNotBlank() } ?: e.amount.toString()
+        taxStr = e.taxAmountDecimal?.takeIf { it.isNotBlank() } ?: e.taxAmount.toString()
         referenceNo = e.referenceNo ?: ""; note = e.note ?: ""
     }
 
@@ -785,22 +817,27 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
 
     val selCurrency = state.currencies.firstOrNull { it.id == currencyId }
     val selTaxCfg = state.taxConfigs.firstOrNull { it.id == selectedTaxConfigId }
-    val amt = amountStr.toDoubleOrNull() ?: 0.0
-    val manualTax = taxStr.toDoubleOrNull() ?: 0.0
-    val (taxableAmt, tax, net) = if (selTaxCfg != null) {
-        TaxMath.computeAmountTax(
-            amount = amt,
-            taxRate = selTaxCfg.rate,
+    val amtBd = MoneyMath.bdOrNull(amountStr) ?: BigDecimal.ZERO
+    val manualTaxBd = MoneyMath.bdOrNull(taxStr) ?: BigDecimal.ZERO
+    val (taxableAmtBd, taxBd, netBd) = if (selTaxCfg != null) {
+        TaxMath.computeAmountTaxBd(
+            amount = amtBd,
+            taxRate = MoneyMath.resolveDtoDecimal(selTaxCfg.rate, selTaxCfg.rateDecimal),
             isInclusive = isTaxInclusive,
             isExempt = selTaxCfg.taxType.equals("EXEMPT", ignoreCase = true),
             taxType = selTaxCfg.taxType,
             decimals = selCurrency?.decimalPlaces ?: 2
         )
     } else {
-        Triple(amt, manualTax, MoneyMath.add(amt, manualTax))
+        Triple(amtBd, manualTaxBd, amtBd.add(manualTaxBd))
     }
-    val rate = exchangeRateStr.toDoubleOrNull() ?: 1.0
-    val baseNet = MoneyMath.toBase(net, rate)
+    val rateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val amt = amtBd.toDouble()
+    val taxableAmt = taxableAmtBd.toDouble()
+    val tax = taxBd.toDouble()
+    val net = netBd.toDouble()
+    val rate = rateBd.toDouble()
+    val baseNet = MoneyMath.toBase(netBd, rateBd).toDouble()
 
     MasterDetailScreen(
         title = "المصاريف والتكاليف",
@@ -819,7 +856,7 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onNew = { vm.refreshNextNumbers(); prepareNew(); mode = ScreenMode.NEW },
             onEdit = if (selected != null && selected.status == "draft") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
-            onSave = if (expenseAccountId > 0 && amt > 0.0 && (paymentMode == "UNPAID" || cashAccountId != null)) ({
+            onSave = if (expenseAccountId > 0 && amtBd > BigDecimal.ZERO && (paymentMode == "UNPAID" || cashAccountId != null)) ({
                 vm.saveExpense(
                     ExpenseDto(
                         id = editingId,
@@ -844,7 +881,13 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         isTaxInclusive = if (selTaxCfg != null) isTaxInclusive else null,
                         isTaxExempt = selTaxCfg?.taxType?.equals("EXEMPT", ignoreCase = true),
                         referenceNo = referenceNo.trim().ifBlank { null },
-                        note = note.trim().ifBlank { null }
+                        note = note.trim().ifBlank { null },
+                        exchangeRateDecimal = rateBd.stripTrailingZeros().toPlainString(),
+                        amountDecimal = amtBd.stripTrailingZeros().toPlainString(),
+                        taxAmountDecimal = taxBd.stripTrailingZeros().toPlainString(),
+                        netAmountDecimal = netBd.stripTrailingZeros().toPlainString(),
+                        taxRateDecimal = selTaxCfg?.let { it.rateDecimal ?: it.rate.toString() },
+                        taxableAmountDecimal = taxableAmtBd.stripTrailingZeros().toPlainString()
                     )
                 )
                 mode = ScreenMode.VIEW
@@ -945,7 +988,7 @@ fun ExpensesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     optionLabel = { "${it.name} (${it.code})" },
                     onSelect = {
                         currencyId = it.id
-                        exchangeRateStr = if (it.isDefault) "1.0" else it.exchangeRate.toString()
+                        exchangeRateStr = if (it.isDefault) "1" else (it.exchangeRateDecimal?.takeIf { s -> s.isNotBlank() } ?: it.exchangeRate.toString())
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -1044,7 +1087,10 @@ private data class AllocCandidate(
     val netAmount: Double,
     val paidAmount: Double,
     val remainingAmount: Double,
-    val currencyCode: String
+    val currencyCode: String,
+    val netAmountDecimal: String? = null,
+    val paidAmountDecimal: String? = null,
+    val remainingAmountDecimal: String? = null
 )
 
 @Composable
@@ -1057,6 +1103,14 @@ private fun InvoiceAllocationsEditor(
     SectionHeader(title)
     openInvoices.forEach { inv ->
         val existing = allocations.firstOrNull { it.invoiceId == inv.id }
+        val remBd = MoneyMath.resolveDtoDecimal(inv.remainingAmount, inv.remainingAmountDecimal)
+        val existingAmtBd = existing?.let { MoneyMath.resolveDtoDecimal(it.allocatedAmount, it.allocatedAmountDecimal) } ?: BigDecimal.ZERO
+        val fieldValue = when {
+            existing == null -> ""
+            !existing.allocatedAmountDecimal.isNullOrBlank() -> existing.allocatedAmountDecimal
+            existingAmtBd > BigDecimal.ZERO -> existingAmtBd.stripTrailingZeros().toPlainString()
+            else -> ""
+        }
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
@@ -1073,19 +1127,26 @@ private fun InvoiceAllocationsEditor(
                     Text("متبقي: ${fmtMoney(inv.remainingAmount)} ${inv.currencyCode}", style = MaterialTheme.typography.labelSmall)
                 }
                 CompactTextField(
-                    value = existing?.allocatedAmount?.let { if (it > 0) it.toString() else "" } ?: "",
+                    value = fieldValue,
                     onValueChange = { v ->
-                        val amt = (v.toDoubleOrNull() ?: 0.0).coerceAtMost(inv.remainingAmount)
+                        val clean = v.trim()
+                        val rawBd = MoneyMath.bdOrNull(clean) ?: BigDecimal.ZERO
+                        val amtBd = rawBd.coerceAtMost(remBd).max(BigDecimal.ZERO)
+                        val clampedStr = if (amtBd < rawBd) remBd.stripTrailingZeros().toPlainString() else clean
                         val others = allocations.filterNot { it.invoiceId == inv.id }
                         onChange(
-                            if (amt > 0.0) others + VoucherAllocationDto(
+                            if (amtBd > BigDecimal.ZERO) others + VoucherAllocationDto(
                                 invoiceId = inv.id,
                                 invoiceNo = inv.no,
                                 invoiceDate = inv.date,
                                 invoiceNetAmount = inv.netAmount,
                                 invoicePaidAmount = inv.paidAmount,
                                 invoiceRemainingAmount = inv.remainingAmount,
-                                allocatedAmount = amt
+                                allocatedAmount = amtBd.toDouble(),
+                                invoiceNetAmountDecimal = inv.netAmountDecimal ?: inv.netAmount.toString(),
+                                invoicePaidAmountDecimal = inv.paidAmountDecimal ?: inv.paidAmount.toString(),
+                                invoiceRemainingAmountDecimal = inv.remainingAmountDecimal ?: remBd.stripTrailingZeros().toPlainString(),
+                                allocatedAmountDecimal = clampedStr
                             ) else others
                         )
                     },
@@ -1104,7 +1165,11 @@ private fun InvoiceAllocationsEditor(
                                 invoiceNetAmount = inv.netAmount,
                                 invoicePaidAmount = inv.paidAmount,
                                 invoiceRemainingAmount = inv.remainingAmount,
-                                allocatedAmount = inv.remainingAmount
+                                allocatedAmount = remBd.toDouble(),
+                                invoiceNetAmountDecimal = inv.netAmountDecimal ?: inv.netAmount.toString(),
+                                invoicePaidAmountDecimal = inv.paidAmountDecimal ?: inv.paidAmount.toString(),
+                                invoiceRemainingAmountDecimal = inv.remainingAmountDecimal ?: remBd.stripTrailingZeros().toPlainString(),
+                                allocatedAmountDecimal = inv.remainingAmountDecimal?.takeIf { it.isNotBlank() } ?: remBd.stripTrailingZeros().toPlainString()
                             )
                         )
                     },

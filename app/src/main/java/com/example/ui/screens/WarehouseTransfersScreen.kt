@@ -22,7 +22,9 @@ import com.example.ui.PermissionAction
 import com.example.ui.components.*
 import com.example.ui.hasPermission
 import com.example.ui.theme.*
+import com.example.util.MoneyMath
 import com.example.util.PrintHelper
+import java.math.BigDecimal
 import kotlinx.coroutines.launch
 
 @Composable
@@ -85,16 +87,22 @@ fun WarehouseTransfersScreen(state: AccountingUiState, vm: AccountingViewModel) 
         val firstProd = state.products.firstOrNull()
         val firstUnit = firstProd?.units?.firstOrNull { it.isBaseUnit } ?: firstProd?.units?.firstOrNull()
         items = if (firstProd != null) {
-            val factor = firstUnit?.factor ?: 1.0
+            val factorBd = MoneyMath.resolveOptionalDtoDecimal(firstUnit?.factor, firstUnit?.factorDecimal) ?: BigDecimal.ONE
+            val costBd = MoneyMath.resolveDtoDecimal(firstProd.avgCostBase, firstProd.avgCostBaseDecimal)
+            val factorStr = factorBd.stripTrailingZeros().toPlainString()
             listOf(
                 WarehouseTransferItemDto(
                     productId = firstProd.id,
                     productName = firstProd.name,
                     unitName = firstUnit?.unitName ?: "حبة",
-                    factor = factor,
+                    factor = factorBd.toDouble(),
                     quantity = 1.0,
-                    baseQuantity = factor,
-                    unitCostBase = firstProd.avgCostBase
+                    baseQuantity = factorBd.toDouble(),
+                    unitCostBase = costBd.toDouble(),
+                    factorDecimal = factorStr,
+                    quantityDecimal = "1",
+                    baseQuantityDecimal = factorStr,
+                    unitCostBaseDecimal = costBd.stripTrailingZeros().toPlainString()
                 )
             )
         } else emptyList()
@@ -112,23 +120,36 @@ fun WarehouseTransfersScreen(state: AccountingUiState, vm: AccountingViewModel) 
 
     fun addOrIncrementByProduct(prod: ProductDto) {
         val u = prod.units.firstOrNull { it.isBaseUnit } ?: prod.units.firstOrNull()
-        val factor = u?.factor ?: 1.0
+        val factorBd = MoneyMath.resolveOptionalDtoDecimal(u?.factor, u?.factorDecimal) ?: BigDecimal.ONE
+        val costBd = MoneyMath.resolveDtoDecimal(prod.avgCostBase, prod.avgCostBaseDecimal)
         val mutable = items.toMutableList()
         val existingIdx = mutable.indexOfFirst { it.productId == prod.id && it.unitName == (u?.unitName ?: "حبة") }
         if (existingIdx >= 0) {
             val cur = mutable[existingIdx]
-            val newQty = cur.quantity + 1.0
-            mutable[existingIdx] = cur.copy(quantity = newQty, baseQuantity = newQty * cur.factor)
+            val curFactorBd = MoneyMath.resolveDtoDecimal(cur.factor, cur.factorDecimal)
+            val newQtyBd = MoneyMath.resolveDtoDecimal(cur.quantity, cur.quantityDecimal).add(BigDecimal.ONE)
+            val newBaseBd = newQtyBd.multiply(curFactorBd)
+            mutable[existingIdx] = cur.copy(
+                quantity = newQtyBd.toDouble(),
+                baseQuantity = newBaseBd.toDouble(),
+                quantityDecimal = newQtyBd.stripTrailingZeros().toPlainString(),
+                baseQuantityDecimal = newBaseBd.stripTrailingZeros().toPlainString()
+            )
         } else {
+            val factorStr = factorBd.stripTrailingZeros().toPlainString()
             mutable.add(
                 WarehouseTransferItemDto(
                     productId = prod.id,
                     productName = prod.name,
                     unitName = u?.unitName ?: "حبة",
-                    factor = factor,
+                    factor = factorBd.toDouble(),
                     quantity = 1.0,
-                    baseQuantity = factor,
-                    unitCostBase = prod.avgCostBase
+                    baseQuantity = factorBd.toDouble(),
+                    unitCostBase = costBd.toDouble(),
+                    factorDecimal = factorStr,
+                    quantityDecimal = "1",
+                    baseQuantityDecimal = factorStr,
+                    unitCostBaseDecimal = costBd.stripTrailingZeros().toPlainString()
                 )
             )
         }
@@ -437,15 +458,21 @@ fun WarehouseTransfersScreen(state: AccountingUiState, vm: AccountingViewModel) 
                     onClick = {
                         val p = state.products.firstOrNull() ?: return@OutlinedButton
                         val u = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
-                        val factor = u?.factor ?: 1.0
+                        val factorBd = MoneyMath.resolveOptionalDtoDecimal(u?.factor, u?.factorDecimal) ?: BigDecimal.ONE
+                        val costBd = MoneyMath.resolveDtoDecimal(p.avgCostBase, p.avgCostBaseDecimal)
+                        val factorStr = factorBd.stripTrailingZeros().toPlainString()
                         items = items + WarehouseTransferItemDto(
                             productId = p.id,
                             productName = p.name,
                             unitName = u?.unitName ?: "حبة",
-                            factor = factor,
+                            factor = factorBd.toDouble(),
                             quantity = 1.0,
-                            baseQuantity = factor,
-                            unitCostBase = p.avgCostBase
+                            baseQuantity = factorBd.toDouble(),
+                            unitCostBase = costBd.toDouble(),
+                            factorDecimal = factorStr,
+                            quantityDecimal = "1",
+                            baseQuantityDecimal = factorStr,
+                            unitCostBaseDecimal = costBd.stripTrailingZeros().toPlainString()
                         )
                     },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
@@ -482,15 +509,21 @@ fun WarehouseTransfersScreen(state: AccountingUiState, vm: AccountingViewModel) 
                                 searchMatcher = { p, q -> p.name.contains(q, true) || p.no.toString().contains(q) || (p.barcode ?: "").contains(q, true) },
                                 onSelect = { p ->
                                     val u = p.units.firstOrNull { it.isBaseUnit } ?: p.units.firstOrNull()
-                                    val factor = u?.factor ?: 1.0
+                                    val factorBd = MoneyMath.resolveOptionalDtoDecimal(u?.factor, u?.factorDecimal) ?: BigDecimal.ONE
+                                    val qtyBd = MoneyMath.resolveDtoDecimal(row.quantity, row.quantityDecimal)
+                                    val baseBd = qtyBd.multiply(factorBd)
+                                    val costBd = MoneyMath.resolveDtoDecimal(p.avgCostBase, p.avgCostBaseDecimal)
                                     items = items.toMutableList().also {
                                         it[idx] = row.copy(
                                             productId = p.id,
                                             productName = p.name,
                                             unitName = u?.unitName ?: "حبة",
-                                            factor = factor,
-                                            baseQuantity = row.quantity * factor,
-                                            unitCostBase = p.avgCostBase,
+                                            factor = factorBd.toDouble(),
+                                            baseQuantity = baseBd.toDouble(),
+                                            unitCostBase = costBd.toDouble(),
+                                            factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                                            baseQuantityDecimal = baseBd.stripTrailingZeros().toPlainString(),
+                                            unitCostBaseDecimal = costBd.stripTrailingZeros().toPlainString(),
                                             batchNo = null,
                                             expiryDate = null
                                         )
@@ -520,11 +553,16 @@ fun WarehouseTransfersScreen(state: AccountingUiState, vm: AccountingViewModel) 
                                     FilterChip(
                                         selected = row.unitName == u.unitName,
                                         onClick = {
+                                            val factorBd = MoneyMath.resolveDtoDecimal(u.factor, u.factorDecimal)
+                                            val qtyBd = MoneyMath.resolveDtoDecimal(row.quantity, row.quantityDecimal)
+                                            val baseBd = qtyBd.multiply(factorBd)
                                             items = items.toMutableList().also {
                                                 it[idx] = row.copy(
                                                     unitName = u.unitName,
-                                                    factor = u.factor,
-                                                    baseQuantity = row.quantity * u.factor
+                                                    factor = factorBd.toDouble(),
+                                                    baseQuantity = baseBd.toDouble(),
+                                                    factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                                                    baseQuantityDecimal = baseBd.stripTrailingZeros().toPlainString()
                                                 )
                                             }
                                         },
@@ -536,11 +574,19 @@ fun WarehouseTransfersScreen(state: AccountingUiState, vm: AccountingViewModel) 
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                             CompactTextField(
-                                value = row.quantity.toString(),
+                                value = row.quantityDecimal?.takeIf { it.isNotBlank() } ?: row.quantity.toString(),
                                 onValueChange = { v ->
-                                    val q = v.toDoubleOrNull() ?: 0.0
+                                    val clean = v.trim()
+                                    val qBd = MoneyMath.bdOrNull(clean) ?: BigDecimal.ZERO
+                                    val factorBd = MoneyMath.resolveDtoDecimal(row.factor, row.factorDecimal)
+                                    val baseBd = qBd.multiply(factorBd)
                                     items = items.toMutableList().also {
-                                        it[idx] = row.copy(quantity = q, baseQuantity = q * row.factor)
+                                        it[idx] = row.copy(
+                                            quantity = qBd.toDouble(),
+                                            baseQuantity = baseBd.toDouble(),
+                                            quantityDecimal = clean,
+                                            baseQuantityDecimal = baseBd.stripTrailingZeros().toPlainString()
+                                        )
                                     }
                                 },
                                 label = "الكمية (${row.unitName})",

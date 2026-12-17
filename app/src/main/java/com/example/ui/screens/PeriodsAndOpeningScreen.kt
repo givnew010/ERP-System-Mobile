@@ -111,8 +111,24 @@ fun OpeningBalancesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         )
     }
 
-    val totalDebitBase = MoneyMath.sum(lines.map { MoneyMath.toBase(it.debitForeign, it.exchangeRate) })
-    val totalCreditBase = MoneyMath.sum(lines.map { MoneyMath.toBase(it.creditForeign, it.exchangeRate) })
+    val totalDebitBase = MoneyMath.sumBd(
+        lines.map {
+            MoneyMath.toBase(
+                MoneyMath.resolveDtoDecimal(it.debitForeign, it.debitForeignDecimal),
+                MoneyMath.resolveExchangeRateDecimal(it.exchangeRate, it.exchangeRateDecimal)
+            )
+        },
+        2
+    ).toDouble()
+    val totalCreditBase = MoneyMath.sumBd(
+        lines.map {
+            MoneyMath.toBase(
+                MoneyMath.resolveDtoDecimal(it.creditForeign, it.creditForeignDecimal),
+                MoneyMath.resolveExchangeRateDecimal(it.exchangeRate, it.exchangeRateDecimal)
+            )
+        },
+        2
+    ).toDouble()
 
     MasterDetailScreen(
         title = "الأرصدة الافتتاحية",
@@ -320,16 +336,37 @@ fun OpeningBalancesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                                 options = state.currencies,
                                 optionLabel = { it.code },
                                 onSelect = { c ->
+                                    val rateStr = if (c.isDefault) "1" else (c.exchangeRateDecimal?.takeIf { s -> s.isNotBlank() } ?: c.exchangeRate.toString())
+                                    val rateBd = MoneyMath.bdOrNull(rateStr) ?: java.math.BigDecimal.ONE
                                     lines = lines.toMutableList().also {
-                                        it[idx] = row.copy(currencyId = c.id, currencyCode = c.code, exchangeRate = if (c.isDefault) 1.0 else c.exchangeRate)
+                                        it[idx] = row.copy(
+                                            currencyId = c.id,
+                                            currencyCode = c.code,
+                                            exchangeRate = rateBd.toDouble(),
+                                            exchangeRateDecimal = rateStr,
+                                            debitBaseDecimal = null,
+                                            creditBaseDecimal = null
+                                        )
                                     }
                                 },
                                 modifier = Modifier.weight(0.9f)
                             )
+                            val curRateBd = MoneyMath.resolveExchangeRateDecimal(row.exchangeRate, row.exchangeRateDecimal)
+                            val curDebBd = MoneyMath.resolveDtoDecimal(row.debitForeign, row.debitForeignDecimal)
+                            val curCredBd = MoneyMath.resolveDtoDecimal(row.creditForeign, row.creditForeignDecimal)
                             CompactTextField(
-                                value = row.exchangeRate.toString(),
+                                value = row.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: curRateBd.stripTrailingZeros().toPlainString(),
                                 onValueChange = { v ->
-                                    lines = lines.toMutableList().also { it[idx] = row.copy(exchangeRate = v.toDoubleOrNull() ?: 1.0) }
+                                    val clean = v.trim()
+                                    val bd = MoneyMath.bdOrNull(clean)
+                                    lines = lines.toMutableList().also {
+                                        it[idx] = row.copy(
+                                            exchangeRate = bd?.toDouble() ?: 1.0,
+                                            exchangeRateDecimal = clean.ifBlank { "1" },
+                                            debitBaseDecimal = null,
+                                            creditBaseDecimal = null
+                                        )
+                                    }
                                 },
                                 enabled = selCurr?.isDefault != true,
                                 readOnly = selCurr?.isDefault == true,
@@ -338,20 +375,48 @@ fun OpeningBalancesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                                 modifier = Modifier.weight(0.75f)
                             )
                             CompactTextField(
-                                value = if (row.debitForeign == 0.0) "" else row.debitForeign.toString(),
+                                value = row.debitForeignDecimal?.takeIf {
+                                    it.isNotBlank() && it != "0" && it != "0.0" && it != "0.00"
+                                } ?: if (curDebBd.compareTo(java.math.BigDecimal.ZERO) == 0) "" else curDebBd.stripTrailingZeros().toPlainString(),
                                 onValueChange = { v ->
-                                    val num = v.toDoubleOrNull() ?: 0.0
-                                    lines = lines.toMutableList().also { it[idx] = row.copy(debitForeign = num, creditForeign = if (num > 0) 0.0 else row.creditForeign) }
+                                    val clean = v.trim()
+                                    val bd = MoneyMath.bdOrNull(clean)
+                                    val num = bd?.toDouble() ?: 0.0
+                                    val hasPos = bd != null && bd.compareTo(java.math.BigDecimal.ZERO) > 0
+                                    lines = lines.toMutableList().also {
+                                        it[idx] = row.copy(
+                                            debitForeign = num,
+                                            debitForeignDecimal = clean.ifBlank { "0" },
+                                            creditForeign = if (hasPos) 0.0 else row.creditForeign,
+                                            creditForeignDecimal = if (hasPos) "0" else row.creditForeignDecimal,
+                                            debitBaseDecimal = null,
+                                            creditBaseDecimal = null
+                                        )
+                                    }
                                 },
                                 label = "مدين",
                                 keyboardType = KeyboardType.Decimal,
                                 modifier = Modifier.weight(1f)
                             )
                             CompactTextField(
-                                value = if (row.creditForeign == 0.0) "" else row.creditForeign.toString(),
+                                value = row.creditForeignDecimal?.takeIf {
+                                    it.isNotBlank() && it != "0" && it != "0.0" && it != "0.00"
+                                } ?: if (curCredBd.compareTo(java.math.BigDecimal.ZERO) == 0) "" else curCredBd.stripTrailingZeros().toPlainString(),
                                 onValueChange = { v ->
-                                    val num = v.toDoubleOrNull() ?: 0.0
-                                    lines = lines.toMutableList().also { it[idx] = row.copy(creditForeign = num, debitForeign = if (num > 0) 0.0 else row.debitForeign) }
+                                    val clean = v.trim()
+                                    val bd = MoneyMath.bdOrNull(clean)
+                                    val num = bd?.toDouble() ?: 0.0
+                                    val hasPos = bd != null && bd.compareTo(java.math.BigDecimal.ZERO) > 0
+                                    lines = lines.toMutableList().also {
+                                        it[idx] = row.copy(
+                                            creditForeign = num,
+                                            creditForeignDecimal = clean.ifBlank { "0" },
+                                            debitForeign = if (hasPos) 0.0 else row.debitForeign,
+                                            debitForeignDecimal = if (hasPos) "0" else row.debitForeignDecimal,
+                                            debitBaseDecimal = null,
+                                            creditBaseDecimal = null
+                                        )
+                                    }
                                 },
                                 label = "دائن",
                                 keyboardType = KeyboardType.Decimal,

@@ -112,6 +112,7 @@ export class BackendBranchResolver {
   private readonly transferBranches: Map<number, number | null>;
   private readonly entriesById = new Map<number, SimpleJournalEntryForBranch>();
   private readonly jeCache = new Map<number, JeBranchResolution>();
+  private readonly multiBranchJeIds = new Set<number>();
 
   constructor(params: {
     warehouses: Map<number, SimpleWarehouse>;
@@ -125,6 +126,7 @@ export class BackendBranchResolver {
     adjustmentBranches: Map<number, number | null>;
     transferBranches: Map<number, number | null>;
     journalEntries: SimpleJournalEntryForBranch[];
+    journalLines?: SimpleJournalLineForBranch[];
   }) {
     this.warehouses = params.warehouses;
     this.salesBranches = params.salesBranches;
@@ -138,6 +140,21 @@ export class BackendBranchResolver {
     this.transferBranches = params.transferBranches;
     for (const je of params.journalEntries) {
       this.entriesById.set(je.id, je);
+    }
+    const lineBranchesByJe = new Map<number, Set<number>>();
+    for (const line of params.journalLines ?? []) {
+      if (line.branchId == null) continue;
+      let set = lineBranchesByJe.get(line.journalEntryId);
+      if (!set) {
+        set = new Set<number>();
+        lineBranchesByJe.set(line.journalEntryId, set);
+      }
+      set.add(line.branchId);
+    }
+    for (const [jeId, set] of lineBranchesByJe.entries()) {
+      if (set.size > 1) {
+        this.multiBranchJeIds.add(jeId);
+      }
     }
   }
 
@@ -386,12 +403,20 @@ export class BackendBranchResolver {
     const lineBranch = line.branchId ?? null;
     const docBranch = jeRes.docBranchId;
 
-    const hasHeaderVsLineConflict =
-      headerBranch != null && lineBranch != null && headerBranch !== lineBranch;
-    const hasLineVsDocConflict =
-      lineBranch != null && docBranch != null && lineBranch !== docBranch;
     const chainOrHeaderIssue =
       jeRes.issueCode != null && jeRes.issueCode !== BranchIssueCode.UNRESOLVABLE_BRANCH;
+    const isMultiBranchSplit =
+      this.multiBranchJeIds.has(je.id) &&
+      docBranch == null &&
+      !jeRes.hasBranchConflict &&
+      !chainOrHeaderIssue;
+    const hasHeaderVsLineConflict =
+      !isMultiBranchSplit &&
+      headerBranch != null &&
+      lineBranch != null &&
+      headerBranch !== lineBranch;
+    const hasLineVsDocConflict =
+      lineBranch != null && docBranch != null && lineBranch !== docBranch;
     const hasAnyConflict =
       hasHeaderVsLineConflict || hasLineVsDocConflict || jeRes.hasBranchConflict;
 
@@ -431,6 +456,7 @@ export class BackendBranchResolver {
       adjustmentsRaw,
       transfersRaw,
       journalEntriesRaw,
+      journalLinesRaw,
     ] = await Promise.all([
       safeFindMany<SimpleWarehouse>(db.warehouse, { select: { id: true, branchId: true } }),
       safeFindMany<any>(db.invoiceSales, { select: { id: true, branchId: true, warehouseId: true } }),
@@ -444,6 +470,9 @@ export class BackendBranchResolver {
       safeFindMany<any>(db.warehouseTransfer, { select: { id: true, branchId: true, fromWarehouseId: true, toWarehouseId: true } }),
       safeFindMany<SimpleJournalEntryForBranch>(db.journalEntry, {
         select: { id: true, sourceType: true, sourceId: true, branchId: true, reversalOfId: true, status: true },
+      }),
+      safeFindMany<SimpleJournalLineForBranch>(db.journalLine, {
+        select: { journalEntryId: true, branchId: true },
       }),
     ]);
 
@@ -525,6 +554,7 @@ export class BackendBranchResolver {
       adjustmentBranches,
       transferBranches,
       journalEntries: journalEntriesRaw,
+      journalLines: journalLinesRaw,
     });
   }
 }

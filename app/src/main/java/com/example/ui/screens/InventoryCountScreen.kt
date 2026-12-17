@@ -27,7 +27,9 @@ import com.example.ui.PermissionAction
 import com.example.ui.components.*
 import com.example.ui.hasPermission
 import com.example.ui.theme.*
+import com.example.util.MoneyMath
 import com.example.util.PrintHelper
+import java.math.BigDecimal
 import kotlinx.coroutines.runBlocking
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,7 +97,7 @@ private fun PhysicalStockCountTab(state: AccountingUiState, vm: AccountingViewMo
 
     var countedInputs by remember(selected?.id, selected?.items) {
         mutableStateOf(
-            selected?.items?.associate { it.id to (it.countedQtyBase?.toString() ?: "") } ?: emptyMap()
+            selected?.items?.associate { it.id to (it.countedQtyBaseDecimal?.takeIf { s -> s.isNotBlank() } ?: it.countedQtyBase?.toString() ?: "") } ?: emptyMap()
         )
     }
 
@@ -151,7 +153,7 @@ private fun PhysicalStockCountTab(state: AccountingUiState, vm: AccountingViewMo
                 val result = runBlocking {
                     vm.scanBarcodeInCountSessionDirect(
                         selected.id,
-                        StockCountScanRequest(barcode = scannedCode.trim(), incrementBy = 1.0)
+                        StockCountScanRequest(barcode = scannedCode.trim(), incrementBy = 1.0, incrementByDecimal = "1")
                     )
                 }
                 result.fold(
@@ -298,7 +300,7 @@ private fun PhysicalStockCountTab(state: AccountingUiState, vm: AccountingViewMo
                         onClick = {
                             val code = manualBarcode.trim()
                             if (code.isNotBlank()) {
-                                vm.scanBarcodeInCountSession(selected.id, StockCountScanRequest(barcode = code, incrementBy = 1.0))
+                                vm.scanBarcodeInCountSession(selected.id, StockCountScanRequest(barcode = code, incrementBy = 1.0, incrementByDecimal = "1"))
                                 manualBarcode = ""
                             }
                         },
@@ -315,9 +317,10 @@ private fun PhysicalStockCountTab(state: AccountingUiState, vm: AccountingViewMo
 
             SectionHeader("أصناف الجلسة (${selected.items.size})")
             selected.items.forEach { item ->
-                val valStr = countedInputs[item.id] ?: (item.countedQtyBase?.toString() ?: "")
-                val countedNum = valStr.toDoubleOrNull()
-                val diff = if (countedNum != null) countedNum - item.snapshotQtyBase else item.varianceQtyBase
+                val valStr = countedInputs[item.id] ?: (item.countedQtyBaseDecimal?.takeIf { it.isNotBlank() } ?: item.countedQtyBase?.toString() ?: "")
+                val countedBd = MoneyMath.bdOrNull(valStr)
+                val snapBd = MoneyMath.resolveDtoDecimal(item.snapshotQtyBase, item.snapshotQtyBaseDecimal)
+                val diff = if (countedBd != null) countedBd.subtract(snapBd).toDouble() else item.varianceQtyBase
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
@@ -363,8 +366,11 @@ private fun PhysicalStockCountTab(state: AccountingUiState, vm: AccountingViewMo
                         OutlinedButton(
                             onClick = {
                                 val updatedItems = selected.items.map { item ->
-                                    val c = countedInputs[item.id]?.toDoubleOrNull()
-                                    item.copy(countedQtyBase = c)
+                                    val cBd = MoneyMath.bdOrNull(countedInputs[item.id]?.trim())
+                                    item.copy(
+                                        countedQtyBase = cBd?.toDouble(),
+                                        countedQtyBaseDecimal = cBd?.stripTrailingZeros()?.toPlainString()
+                                    )
                                 }
                                 vm.updateStockCountItems(selected.id, updatedItems)
                             },
@@ -437,6 +443,10 @@ private fun ControlledAdjustmentsTab(state: AccountingUiState, vm: AccountingVie
         p.warehouseStocks.firstOrNull { it.warehouseId == wId }?.quantity
             ?: if (p.warehouseId == wId) p.currentQuantity else 0.0
 
+    fun qtyInWhBd(p: ProductDto, wId: Int): BigDecimal =
+        p.warehouseStocks.firstOrNull { it.warehouseId == wId }?.let { MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal) }
+            ?: if (p.warehouseId == wId) MoneyMath.resolveDtoDecimal(p.currentQuantity, p.currentQuantityDecimal) else BigDecimal.ZERO
+
     fun populateForm(adj: InventoryAdjustmentDto?) {
         editingId = adj?.id ?: 0
         adjNo = adj?.no ?: 0
@@ -445,7 +455,10 @@ private fun ControlledAdjustmentsTab(state: AccountingUiState, vm: AccountingVie
         note = adj?.note ?: "تسوية مخزنية"
         actualCounts = state.products.associate { p ->
             val existing = adj?.items?.firstOrNull { it.productId == p.id }
-            p.id to (existing?.actualQty ?: qtyInWh(p, warehouseId)).toString()
+            val existingStr = existing?.actualQtyDecimal?.takeIf { it.isNotBlank() }
+                ?: existing?.actualQty?.toString()
+                ?: qtyInWhBd(p, warehouseId).stripTrailingZeros().toPlainString()
+            p.id to existingStr
         }
         lineReasons = state.products.associate { p ->
             val existing = adj?.items?.firstOrNull { it.productId == p.id }
@@ -505,17 +518,26 @@ private fun ControlledAdjustmentsTab(state: AccountingUiState, vm: AccountingVie
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (mode != ScreenMode.VIEW) ({
                 val items = state.products.mapNotNull { p ->
-                    val sysQty = qtyInWh(p, warehouseId)
-                    val actual = actualCounts[p.id]?.toDoubleOrNull() ?: sysQty
-                    val diff = actual - sysQty
-                    if (kotlin.math.abs(diff) < 0.000001 && editingId == 0) null
+                    val sysBd = qtyInWhBd(p, warehouseId)
+                    val actualBd = MoneyMath.bdOrNull(actualCounts[p.id]) ?: sysBd
+                    val diffBd = actualBd.subtract(sysBd)
+                    val costBd = MoneyMath.resolveDtoDecimal(p.avgCostBase, p.avgCostBaseDecimal)
+                    val totalCostBd = diffBd.abs().multiply(costBd)
+                    if (diffBd.abs().compareTo(BigDecimal("0.000001")) < 0 && editingId == 0) null
                     else InventoryAdjustmentItemDto(
                         productId = p.id,
                         productName = p.name,
-                        systemQty = sysQty,
-                        actualQty = actual,
-                        quantityDifference = diff,
-                        unitCost = p.avgCostBase,
+                        systemQty = sysBd.toDouble(),
+                        actualQty = actualBd.toDouble(),
+                        quantityDifference = diffBd.toDouble(),
+                        unitCost = costBd.toDouble(),
+                        totalCost = totalCostBd.toDouble(),
+                        factorDecimal = "1",
+                        systemQtyDecimal = sysBd.stripTrailingZeros().toPlainString(),
+                        actualQtyDecimal = actualBd.stripTrailingZeros().toPlainString(),
+                        quantityDifferenceDecimal = diffBd.stripTrailingZeros().toPlainString(),
+                        unitCostDecimal = costBd.stripTrailingZeros().toPlainString(),
+                        totalCostDecimal = totalCostBd.stripTrailingZeros().toPlainString(),
                         reason = lineReasons[p.id]?.ifBlank { note } ?: note
                     )
                 }
@@ -629,17 +651,18 @@ private fun ControlledAdjustmentsTab(state: AccountingUiState, vm: AccountingVie
                     optionLabel = { it.name },
                     onSelect = { wh ->
                         warehouseId = wh.id
-                        actualCounts = state.products.associate { p -> p.id to qtyInWh(p, wh.id).toString() }
+                        actualCounts = state.products.associate { p -> p.id to qtyInWhBd(p, wh.id).stripTrailingZeros().toPlainString() }
                     },
                     modifier = Modifier.weight(1f)
                 )
                 CompactTextField(value = note, onValueChange = { note = it }, label = "سبب التسوية العام *", modifier = Modifier.weight(1f))
             }
             state.products.forEach { p ->
-                val sysQty = qtyInWh(p, warehouseId)
-                val actualStr = actualCounts[p.id] ?: sysQty.toString()
-                val actual = actualStr.toDoubleOrNull() ?: sysQty
-                val diff = actual - sysQty
+                val sysBd = qtyInWhBd(p, warehouseId)
+                val sysQty = sysBd.toDouble()
+                val actualStr = actualCounts[p.id] ?: sysBd.stripTrailingZeros().toPlainString()
+                val actualBd = MoneyMath.bdOrNull(actualStr) ?: sysBd
+                val diff = actualBd.subtract(sysBd).toDouble()
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),

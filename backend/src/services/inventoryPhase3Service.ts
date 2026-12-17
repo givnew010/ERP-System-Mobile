@@ -40,22 +40,31 @@ export function validateQuantityPrecision(
   return rounded.toNumber();
 }
 
+export function computeWacDec(
+  currentQtyBase: number | string | Prisma.Decimal,
+  currentAvgCostBase: number | string | Prisma.Decimal,
+  incomingQtyBase: number | string | Prisma.Decimal,
+  incomingUnitCostBase: number | string | Prisma.Decimal
+): Prisma.Decimal {
+  const curQty = dec(currentQtyBase);
+  const curAvg = dec(currentAvgCostBase);
+  const inQty = dec(incomingQtyBase);
+  const inCost = dec(incomingUnitCostBase);
+  if (inQty.lte(0)) return curAvg.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  if (curQty.lte(0)) return inCost.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  const totalQty = curQty.add(inQty);
+  if (totalQty.lte(0)) return inCost.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  const totalVal = curQty.mul(curAvg).add(inQty.mul(inCost));
+  return totalVal.div(totalQty).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+}
+
 export function computeWac(
   currentQtyBase: number,
   currentAvgCostBase: number,
   incomingQtyBase: number,
   incomingUnitCostBase: number
 ): number {
-  const curQty = dec(currentQtyBase);
-  const curAvg = dec(currentAvgCostBase);
-  const inQty = dec(incomingQtyBase);
-  const inCost = dec(incomingUnitCostBase);
-  if (inQty.lte(0)) return curAvg.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-  if (curQty.lte(0)) return inCost.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-  const totalQty = curQty.add(inQty);
-  if (totalQty.lte(0)) return inCost.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-  const totalVal = curQty.mul(curAvg).add(inQty.mul(inCost));
-  return totalVal.div(totalQty).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+  return computeWacDec(currentQtyBase, currentAvgCostBase, incomingQtyBase, incomingUnitCostBase).toNumber();
 }
 
 export function resolveAllowNegative(
@@ -173,42 +182,58 @@ export async function requireActiveWarehouse(warehouseId: number, db: DbClient =
   return wh;
 }
 
-export async function effectiveAvgCostForStock(
+export async function effectiveAvgCostForStockDec(
   stock: { id: number; avgCostBase: number | Prisma.Decimal },
   db: DbClient = prisma
-): Promise<number> {
-  const stockAvg = Number(stock.avgCostBase);
-  if (stockAvg > 0) return roundMoney(stockAvg, 4);
+): Promise<Prisma.Decimal> {
+  const stockAvgDec = dec(stock.avgCostBase);
+  if (stockAvgDec.gt(0)) return stockAvgDec.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
   const baseUnit = await db.productUnit.findFirst({
     where: { productStockId: stock.id, isBaseUnit: true },
   });
-  if (baseUnit && Number(baseUnit.costPrice) > 0) return roundMoney(baseUnit.costPrice, 4);
+  if (baseUnit && dec(baseUnit.costPrice).gt(0)) {
+    return dec(baseUnit.costPrice).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  }
   const anyUnit = await db.productUnit.findFirst({
     where: { productStockId: stock.id },
     orderBy: { id: 'asc' },
   });
-  if (!anyUnit) return 0;
-  const f = Number(anyUnit.factor);
-  const c = Number(anyUnit.costPrice) || Number(anyUnit.purchasePrice);
-  return f > 0 ? roundMoney(c / f, 4) : 0;
+  if (!anyUnit) return new Prisma.Decimal(0);
+  const fDec = dec(anyUnit.factor);
+  const costDec = dec(anyUnit.costPrice);
+  const cDec = costDec.gt(0) ? costDec : dec(anyUnit.purchasePrice);
+  return fDec.gt(0)
+    ? cDec.div(fDec).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
+    : new Prisma.Decimal(0);
+}
+
+export async function effectiveAvgCostForStock(
+  stock: { id: number; avgCostBase: number | Prisma.Decimal },
+  db: DbClient = prisma
+): Promise<number> {
+  return (await effectiveAvgCostForStockDec(stock, db)).toNumber();
 }
 
 export async function syncBaseCostToUnits(
   productStockId: number,
-  avgCostBase: number,
+  avgCostBase: number | Prisma.Decimal,
   db: DbClient = prisma
 ) {
-  const safeAvg = Math.max(0, roundMoney(avgCostBase, 4));
+  const safeAvgDec = Prisma.Decimal.max(
+    0,
+    dec(avgCostBase).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
+  );
   await db.productStock.update({
     where: { id: productStockId },
-    data: { avgCostBase: safeAvg },
+    data: { avgCostBase: safeAvgDec },
   });
   const units = await db.productUnit.findMany({ where: { productStockId } });
   for (const u of units) {
-    const newCost = roundMoney(dec(safeAvg).mul(dec(u.factor || 1)).toNumber(), 4);
+    const uFactorDec = dec(u.factor).gt(0) ? dec(u.factor) : new Prisma.Decimal(1);
+    const newCostDec = safeAvgDec.mul(uFactorDec).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
     await db.productUnit.update({
       where: { id: u.id },
-      data: { costPrice: newCost },
+      data: { costPrice: newCostDec },
     });
   }
 }
@@ -324,8 +349,8 @@ export async function receiveIntoBatch(
     batchNo: string;
     manufacturingDate?: string | Date | null;
     expiryDate?: string | Date | null;
-    qtyBase: number;
-    unitCostBase: number;
+    qtyBase: number | Prisma.Decimal;
+    unitCostBase: number | Prisma.Decimal;
     sourceType: string;
     sourceId?: number | null;
   },
@@ -335,6 +360,8 @@ export async function receiveIntoBatch(
   if (!cleanBatch) throw new DomainError(400, 'رقم التشغيلة (Batch) مطلوب');
   const mfg = params.manufacturingDate ? toUtcDateOnly(params.manufacturingDate) : null;
   const exp = params.expiryDate ? toUtcDateOnly(params.expiryDate) : null;
+  const qtyBaseDec = dec(params.qtyBase).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+  const unitCostDec = dec(params.unitCostBase).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
 
   const existing = await db.productBatch.findUnique({
     where: {
@@ -346,19 +373,19 @@ export async function receiveIntoBatch(
     },
   });
   if (existing) {
-    const curRem = Number(existing.remainingQtyBase);
-    const nextAvg = computeWac(curRem, Number(existing.unitCostBase), params.qtyBase, params.unitCostBase);
-    const nextRem = roundMoney(curRem + params.qtyBase, 6);
-    const nextRec = roundMoney(Number(existing.receivedQtyBase) + params.qtyBase, 6);
+    const curRemDec = dec(existing.remainingQtyBase);
+    const nextAvgDec = computeWacDec(curRemDec, existing.unitCostBase, qtyBaseDec, unitCostDec);
+    const nextRemDec = curRemDec.add(qtyBaseDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+    const nextRecDec = dec(existing.receivedQtyBase).add(qtyBaseDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
     const updated = await db.productBatch.update({
       where: { id: existing.id },
       data: {
-        receivedQtyBase: nextRec,
-        remainingQtyBase: nextRem,
-        unitCostBase: nextAvg,
+        receivedQtyBase: nextRecDec,
+        remainingQtyBase: nextRemDec,
+        unitCostBase: nextAvgDec,
         manufacturingDate: mfg ?? existing.manufacturingDate,
         expiryDate: exp ?? existing.expiryDate,
-        status: nextRem > 0 ? 'ACTIVE' : 'DEPLETED',
+        status: nextRemDec.gt(0) ? 'ACTIVE' : 'DEPLETED',
       },
     });
     return updated;
@@ -371,9 +398,9 @@ export async function receiveIntoBatch(
       batchNo: cleanBatch,
       manufacturingDate: mfg,
       expiryDate: exp,
-      receivedQtyBase: roundMoney(params.qtyBase, 6),
-      remainingQtyBase: roundMoney(params.qtyBase, 6),
-      unitCostBase: roundMoney(params.unitCostBase, 4),
+      receivedQtyBase: qtyBaseDec,
+      remainingQtyBase: qtyBaseDec,
+      unitCostBase: unitCostDec,
       sourceType: params.sourceType,
       sourceId: params.sourceId ?? null,
       status: 'ACTIVE',
@@ -1041,18 +1068,19 @@ export async function saveTransfer(
       const product = await tx.product.findUnique({ where: { id: it.productId } });
       if (!product) throw new DomainError(404, `الصنف #${it.productId} غير موجود`);
       validateQuantityPrecision(it.quantity, product.unitPrecision);
-      const factor = it.factor > 0 ? it.factor : 1;
-      const baseQty = roundMoney(dec(it.quantity).mul(dec(factor)).toNumber(), 6);
+      const qtyDec = dec(it.quantity);
+      const factorDec = dec(it.factor).gt(0) ? dec(it.factor) : new Prisma.Decimal(1);
+      const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const srcStock = await ensureStockWithUnits(product.id, body.fromWarehouseId, tx);
-      const avgCost = await effectiveAvgCostForStock(srcStock, tx);
+      const avgCostDec = await effectiveAvgCostForStockDec(srcStock, tx);
       resolvedItems.push({
         productId: product.id,
         unitName: it.unitName || 'حبة',
-        factor,
-        quantity: it.quantity,
-        baseQuantity: baseQty,
-        unitCostBase: avgCost,
-        totalCost: roundMoney(dec(baseQty).mul(dec(avgCost)).toNumber(), 2),
+        factor: factorDec,
+        quantity: qtyDec,
+        baseQuantity: baseQtyDec,
+        unitCostBase: avgCostDec,
+        totalCost: baseQtyDec.mul(avgCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
         batchId: it.batchId ?? null,
         batchNo: it.batchNo ?? null,
         expiryDate: it.expiryDate ? toUtcDateOnly(it.expiryDate) : null,
@@ -1119,7 +1147,7 @@ export async function postTransfer(transferId: number, userId: number, actorName
 
     for (const item of transfer.items) {
       const product = item.product;
-      const baseQty = Number(item.baseQuantity);
+      const baseQtyDec = dec(item.baseQuantity);
       const srcStock = await ensureStockWithUnits(product.id, transfer.fromWarehouseId, tx);
       const dstStock = await ensureStockWithUnits(product.id, transfer.toWarehouseId, tx);
 
@@ -1128,11 +1156,11 @@ export async function postTransfer(transferId: number, userId: number, actorName
         productName: product.name,
         warehouseName: fromWh.name,
         availableBase: Number(srcStock.quantity),
-        requestedBase: baseQty,
+        requestedBase: baseQtyDec.toNumber(),
         allowNegative: allowNeg,
       });
 
-      const unitCost = await effectiveAvgCostForStock(srcStock, tx);
+      const unitCostDec = await effectiveAvgCostForStockDec(srcStock, tx);
       const chunks = await consumeFromBatches(
         {
           productId: product.id,
@@ -1140,20 +1168,21 @@ export async function postTransfer(transferId: number, userId: number, actorName
           trackBatch: product.trackBatch,
           trackExpiry: product.trackExpiry,
           warehouseId: transfer.fromWarehouseId,
-          requestedQtyBase: baseQty,
+          requestedQtyBase: baseQtyDec.toNumber(),
           preferredBatchId: item.batchId,
           preferredBatchNo: item.batchNo,
         },
         tx
       );
 
-      let runningSrc = Number(srcStock.quantity);
-      let runningDst = Number(dstStock.quantity);
+      let runningSrcDec = dec(srcStock.quantity);
+      let runningDstDec = dec(dstStock.quantity);
 
       for (const ch of chunks) {
-        const lineCost = roundMoney(dec(ch.qtyBase).mul(dec(unitCost)).toNumber(), 2);
-        const beforeSrc = runningSrc;
-        runningSrc = roundMoney(runningSrc - ch.qtyBase, 6);
+        const chQtyDec = dec(ch.qtyBase);
+        const lineCostDec = chQtyDec.mul(unitCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const beforeSrcDec = runningSrcDec;
+        runningSrcDec = runningSrcDec.sub(chQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
         await tx.stockMovement.create({
           data: {
             productId: product.id,
@@ -1163,12 +1192,12 @@ export async function postTransfer(transferId: number, userId: number, actorName
             referenceId: transfer.id,
             userId,
             branchId: transfer.branchId ?? fromWh.branchId ?? 1,
-            quantity: ch.qtyBase,
-            quantityBaseOut: ch.qtyBase,
-            beforeQtyBase: beforeSrc,
-            afterQtyBase: runningSrc,
-            unitCostBase: unitCost,
-            totalCost: lineCost,
+            quantity: chQtyDec,
+            quantityBaseOut: chQtyDec,
+            beforeQtyBase: beforeSrcDec,
+            afterQtyBase: runningSrcDec,
+            unitCostBase: unitCostDec,
+            totalCost: lineCostDec,
             unitName: item.unitName,
             factor: item.factor,
             batchId: ch.batchId,
@@ -1186,8 +1215,8 @@ export async function postTransfer(transferId: number, userId: number, actorName
               warehouseId: transfer.toWarehouseId,
               batchNo: ch.batchNo,
               expiryDate: ch.expiryDate,
-              qtyBase: ch.qtyBase,
-              unitCostBase: unitCost,
+              qtyBase: chQtyDec,
+              unitCostBase: unitCostDec,
               sourceType: 'WAREHOUSE_TRANSFER',
               sourceId: transfer.id,
             },
@@ -1196,10 +1225,10 @@ export async function postTransfer(transferId: number, userId: number, actorName
           destBatchId = dstBatch.id;
         }
 
-        const beforeDst = runningDst;
-        runningDst = roundMoney(runningDst + ch.qtyBase, 6);
-        const newDstAvg = computeWac(beforeDst, await effectiveAvgCostForStock(dstStock, tx), ch.qtyBase, unitCost);
-        await syncBaseCostToUnits(dstStock.id, newDstAvg, tx);
+        const beforeDstDec = runningDstDec;
+        runningDstDec = runningDstDec.add(chQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+        const newDstAvgDec = computeWacDec(beforeDstDec, await effectiveAvgCostForStockDec(dstStock, tx), chQtyDec, unitCostDec);
+        await syncBaseCostToUnits(dstStock.id, newDstAvgDec, tx);
 
         await tx.stockMovement.create({
           data: {
@@ -1210,12 +1239,12 @@ export async function postTransfer(transferId: number, userId: number, actorName
             referenceId: transfer.id,
             userId,
             branchId: toWh.branchId ?? transfer.branchId ?? 1,
-            quantity: ch.qtyBase,
-            quantityBaseIn: ch.qtyBase,
-            beforeQtyBase: beforeDst,
-            afterQtyBase: runningDst,
-            unitCostBase: unitCost,
-            totalCost: lineCost,
+            quantity: chQtyDec,
+            quantityBaseIn: chQtyDec,
+            beforeQtyBase: beforeDstDec,
+            afterQtyBase: runningDstDec,
+            unitCostBase: unitCostDec,
+            totalCost: lineCostDec,
             unitName: item.unitName,
             factor: item.factor,
             batchId: destBatchId,
@@ -1228,18 +1257,18 @@ export async function postTransfer(transferId: number, userId: number, actorName
 
       await tx.productStock.update({
         where: { id: srcStock.id },
-        data: { quantity: runningSrc },
+        data: { quantity: runningSrcDec },
       });
       await tx.productStock.update({
         where: { id: dstStock.id },
-        data: { quantity: runningDst },
+        data: { quantity: runningDstDec },
       });
 
       await tx.warehouseTransferItem.update({
         where: { id: item.id },
         data: {
-          unitCostBase: unitCost,
-          totalCost: roundMoney(dec(baseQty).mul(dec(unitCost)).toNumber(), 2),
+          unitCostBase: unitCostDec,
+          totalCost: baseQtyDec.mul(unitCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
         },
       });
     }
@@ -1274,7 +1303,7 @@ export async function reverseTransfer(transferId: number, userId: number, actorN
     const policy = await ensureInventoryPolicy(tx);
     for (const item of transfer.items) {
       const product = item.product;
-      const baseQty = Number(item.baseQuantity);
+      const baseQtyDec = dec(item.baseQuantity);
       const srcStock = await ensureStockWithUnits(product.id, transfer.fromWarehouseId, tx);
       const dstStock = await ensureStockWithUnits(product.id, transfer.toWarehouseId, tx);
 
@@ -1283,16 +1312,16 @@ export async function reverseTransfer(transferId: number, userId: number, actorN
         productName: product.name,
         warehouseName: transfer.toWarehouse.name,
         availableBase: Number(dstStock.quantity),
-        requestedBase: baseQty,
+        requestedBase: baseQtyDec.toNumber(),
         allowNegative: allowNeg,
       });
 
-      const unitCost = Number(item.unitCostBase);
-      const lineCost = Number(item.totalCost);
+      const unitCostDec = dec(item.unitCostBase);
+      const lineCostDec = dec(item.totalCost);
 
-      const beforeDst = Number(dstStock.quantity);
-      const afterDst = roundMoney(beforeDst - baseQty, 6);
-      await tx.productStock.update({ where: { id: dstStock.id }, data: { quantity: afterDst } });
+      const beforeDstDec = dec(dstStock.quantity);
+      const afterDstDec = beforeDstDec.sub(baseQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+      await tx.productStock.update({ where: { id: dstStock.id }, data: { quantity: afterDstDec } });
       await tx.stockMovement.create({
         data: {
           productId: product.id,
@@ -1302,12 +1331,12 @@ export async function reverseTransfer(transferId: number, userId: number, actorN
           referenceId: transfer.id,
           userId,
           branchId: transfer.branchId,
-          quantity: baseQty,
-          quantityBaseOut: baseQty,
-          beforeQtyBase: beforeDst,
-          afterQtyBase: afterDst,
-          unitCostBase: unitCost,
-          totalCost: lineCost,
+          quantity: baseQtyDec,
+          quantityBaseOut: baseQtyDec,
+          beforeQtyBase: beforeDstDec,
+          afterQtyBase: afterDstDec,
+          unitCostBase: unitCostDec,
+          totalCost: lineCostDec,
           unitName: item.unitName,
           factor: item.factor,
           isReversal: true,
@@ -1315,9 +1344,9 @@ export async function reverseTransfer(transferId: number, userId: number, actorN
         },
       });
 
-      const beforeSrc = Number(srcStock.quantity);
-      const afterSrc = roundMoney(beforeSrc + baseQty, 6);
-      await tx.productStock.update({ where: { id: srcStock.id }, data: { quantity: afterSrc } });
+      const beforeSrcDec = dec(srcStock.quantity);
+      const afterSrcDec = beforeSrcDec.add(baseQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+      await tx.productStock.update({ where: { id: srcStock.id }, data: { quantity: afterSrcDec } });
       await tx.stockMovement.create({
         data: {
           productId: product.id,
@@ -1327,12 +1356,12 @@ export async function reverseTransfer(transferId: number, userId: number, actorN
           referenceId: transfer.id,
           userId,
           branchId: transfer.branchId,
-          quantity: baseQty,
-          quantityBaseIn: baseQty,
-          beforeQtyBase: beforeSrc,
-          afterQtyBase: afterSrc,
-          unitCostBase: unitCost,
-          totalCost: lineCost,
+          quantity: baseQtyDec,
+          quantityBaseIn: baseQtyDec,
+          beforeQtyBase: beforeSrcDec,
+          afterQtyBase: afterSrcDec,
+          unitCostBase: unitCostDec,
+          totalCost: lineCostDec,
           unitName: item.unitName,
           factor: item.factor,
           isReversal: true,
@@ -1459,21 +1488,23 @@ export async function saveAdjustmentDraft(
     const product = await prisma.product.findUnique({ where: { id: it.productId } });
     if (!product) throw new DomainError(404, `الصنف #${it.productId} غير موجود`);
     validateQuantityPrecision(it.actualQty, product.unitPrecision, 'الكمية الفعلية');
-    const factor = (it.factor ?? 1) > 0 ? (it.factor ?? 1) : 1;
+    const factorDec = dec(it.factor ?? 1).gt(0) ? dec(it.factor ?? 1) : new Prisma.Decimal(1);
     const stock = await ensureStockWithUnits(product.id, body.warehouseId);
-    const sysBase = Number(stock.quantity);
-    const actualBase = roundMoney(dec(it.actualQty).mul(dec(factor)).toNumber(), 6);
-    const diffBase = roundMoney(actualBase - sysBase, 6);
-    const cost = it.unitCost && it.unitCost > 0 ? it.unitCost : await effectiveAvgCostForStock(stock);
+    const sysBaseDec = dec(stock.quantity);
+    const actualBaseDec = dec(it.actualQty).mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+    const diffBaseDec = actualBaseDec.sub(sysBaseDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+    const costDec = it.unitCost && it.unitCost > 0
+      ? dec(it.unitCost).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
+      : await effectiveAvgCostForStockDec(stock);
     resolvedItems.push({
       productId: product.id,
       unitName: it.unitName ?? 'حبة',
-      factor,
-      systemQty: sysBase,
-      actualQty: actualBase,
-      quantityDifference: diffBase,
-      unitCost: roundMoney(cost, 4),
-      totalCost: roundMoney(Math.abs(diffBase) * cost, 2),
+      factor: factorDec,
+      systemQty: sysBaseDec,
+      actualQty: actualBaseDec,
+      quantityDifference: diffBaseDec,
+      unitCost: costDec,
+      totalCost: diffBaseDec.abs().mul(costDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
       batchId: it.batchId ?? null,
       batchNo: it.batchNo ?? null,
       expiryDate: it.expiryDate ? toUtcDateOnly(it.expiryDate) : null,
@@ -1546,31 +1577,32 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
     for (const item of adj.items) {
       const product = item.product;
       const stock = await ensureStockWithUnits(product.id, adj.warehouseId, tx);
-      const beforeQty = Number(stock.quantity);
-      const actualBase = Number(item.actualQty);
-      const diff = roundMoney(actualBase - beforeQty, 6);
-      const unitCost =
-        Number(item.unitCost) > 0 ? Number(item.unitCost) : await effectiveAvgCostForStock(stock, tx);
+      const beforeQtyDec = dec(stock.quantity);
+      const actualBaseDec = dec(item.actualQty);
+      const diffDec = actualBaseDec.sub(beforeQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+      const unitCostDec = dec(item.unitCost).gt(0)
+        ? dec(item.unitCost).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
+        : await effectiveAvgCostForStockDec(stock, tx);
 
       await tx.inventoryAdjustmentItem.update({
         where: { id: item.id },
         data: {
-          systemQty: beforeQty,
-          quantityDifference: diff,
-          unitCost,
-          totalCost: roundMoney(Math.abs(diff) * unitCost, 2),
+          systemQty: beforeQtyDec,
+          quantityDifference: diffDec,
+          unitCost: unitCostDec,
+          totalCost: diffDec.abs().mul(unitCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
         },
       });
 
-      if (Math.abs(diff) <= 0.000001) continue;
+      if (diffDec.abs().lte(new Prisma.Decimal('0.000001'))) continue;
 
-      if (diff < 0) {
+      if (diffDec.lt(0)) {
         const allowNeg = resolveAllowNegative(policy.allowNegativeStock, product.allowNegativeStock);
         assertStockAvailable({
           productName: product.name,
           warehouseName: wh.name,
-          availableBase: beforeQty,
-          requestedBase: Math.abs(diff),
+          availableBase: beforeQtyDec.toNumber(),
+          requestedBase: diffDec.abs().toNumber(),
           allowNegative: allowNeg,
         });
         if (product.trackBatch || product.trackExpiry || item.batchId || item.batchNo) {
@@ -1581,7 +1613,7 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
               trackBatch: product.trackBatch,
               trackExpiry: product.trackExpiry,
               warehouseId: adj.warehouseId,
-              requestedQtyBase: Math.abs(diff),
+              requestedQtyBase: diffDec.abs().toNumber(),
               preferredBatchId: item.batchId,
               preferredBatchNo: item.batchNo,
             },
@@ -1595,8 +1627,8 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
             warehouseId: adj.warehouseId,
             batchNo: item.batchNo.trim(),
             expiryDate: item.expiryDate,
-            qtyBase: diff,
-            unitCostBase: unitCost,
+            qtyBase: diffDec,
+            unitCostBase: unitCostDec,
             sourceType: 'INVENTORY_ADJUSTMENT',
             sourceId: adj.id,
           },
@@ -1604,30 +1636,30 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
         );
       }
 
-      const afterQty = roundMoney(beforeQty + diff, 6);
+      const afterQtyDec = beforeQtyDec.add(diffDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       await tx.productStock.update({
         where: { id: stock.id },
-        data: { quantity: afterQty },
+        data: { quantity: afterQtyDec },
       });
-      const signedVal = dec(diff).mul(dec(unitCost)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-      netValueDiff = netValueDiff.add(signedVal);
+      const signedValDec = diffDec.mul(unitCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      netValueDiff = netValueDiff.add(signedValDec);
 
       await tx.stockMovement.create({
         data: {
           productId: product.id,
           warehouseId: adj.warehouseId,
-          movementType: diff > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
+          movementType: diffDec.gt(0) ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
           referenceType: 'INVENTORY_ADJUSTMENT',
           referenceId: adj.id,
           userId,
           branchId: adj.branchId ?? wh.branchId ?? 1,
-          quantity: Math.abs(diff),
-          quantityBaseIn: diff > 0 ? diff : 0,
-          quantityBaseOut: diff < 0 ? Math.abs(diff) : 0,
-          beforeQtyBase: beforeQty,
-          afterQtyBase: afterQty,
-          unitCostBase: unitCost,
-          totalCost: Math.abs(signedVal.toNumber()),
+          quantity: diffDec.abs(),
+          quantityBaseIn: diffDec.gt(0) ? diffDec : new Prisma.Decimal(0),
+          quantityBaseOut: diffDec.lt(0) ? diffDec.abs() : new Prisma.Decimal(0),
+          beforeQtyBase: beforeQtyDec,
+          afterQtyBase: afterQtyDec,
+          unitCostBase: unitCostDec,
+          totalCost: signedValDec.abs(),
           unitName: item.unitName,
           factor: item.factor,
           batchId: item.batchId,
@@ -1639,9 +1671,9 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
     }
 
     let jeId: number | null = null;
-    const netValNum = netValueDiff.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-    if (Math.abs(netValNum) > 0.009) {
-      const absVal = Math.abs(netValNum);
+    const netValDec = netValueDiff.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (netValDec.abs().gt(new Prisma.Decimal('0.009'))) {
+      const absValDec = netValDec.abs();
       const je = await createBalancedJournalEntry(
         {
           date: adj.date,
@@ -1653,14 +1685,14 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
           createdBy: actorName,
           financialPeriodId: period.id,
           lines:
-            netValNum > 0
+            netValDec.gt(0)
               ? [
-                  { accountId: inventoryAccId, debit: absVal, credit: 0, note: 'زيادة تسوية جردية' },
-                  { accountId: adjustmentAccId, debit: 0, credit: absVal, note: 'إيراد فروق جرد' },
+                  { accountId: inventoryAccId, debit: absValDec, credit: 0, note: 'زيادة تسوية جردية' },
+                  { accountId: adjustmentAccId, debit: 0, credit: absValDec, note: 'إيراد فروق جرد' },
                 ]
               : [
-                  { accountId: adjustmentAccId, debit: absVal, credit: 0, note: 'عجز تسوية جردية' },
-                  { accountId: inventoryAccId, debit: 0, credit: absVal, note: 'تخفيض مخزون بالعجز' },
+                  { accountId: adjustmentAccId, debit: absValDec, credit: 0, note: 'عجز تسوية جردية' },
+                  { accountId: inventoryAccId, debit: 0, credit: absValDec, note: 'تخفيض مخزون بالعجز' },
                 ],
         },
         tx
@@ -1703,42 +1735,42 @@ export async function reverseAdjustment(adjustmentId: number, userId: number, ac
     let netRevVal = new Prisma.Decimal(0);
 
     for (const item of adj.items) {
-      const diff = Number(item.quantityDifference);
-      if (Math.abs(diff) <= 0.000001) continue;
-      const reverseDelta = -diff;
+      const diffDec = dec(item.quantityDifference);
+      if (diffDec.abs().lte(new Prisma.Decimal('0.000001'))) continue;
+      const reverseDeltaDec = diffDec.neg();
       const stock = await ensureStockWithUnits(item.productId, adj.warehouseId, tx);
-      const beforeQty = Number(stock.quantity);
-      if (reverseDelta < 0) {
+      const beforeQtyDec = dec(stock.quantity);
+      if (reverseDeltaDec.lt(0)) {
         const allowNeg = resolveAllowNegative(policy.allowNegativeStock, item.product.allowNegativeStock);
         assertStockAvailable({
           productName: item.product.name,
           warehouseName: adj.warehouse.name,
-          availableBase: beforeQty,
-          requestedBase: Math.abs(reverseDelta),
+          availableBase: beforeQtyDec.toNumber(),
+          requestedBase: reverseDeltaDec.abs().toNumber(),
           allowNegative: allowNeg,
         });
       }
-      const afterQty = roundMoney(beforeQty + reverseDelta, 6);
-      await tx.productStock.update({ where: { id: stock.id }, data: { quantity: afterQty } });
-      const val = dec(reverseDelta).mul(dec(item.unitCost)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-      netRevVal = netRevVal.add(val);
+      const afterQtyDec = beforeQtyDec.add(reverseDeltaDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+      await tx.productStock.update({ where: { id: stock.id }, data: { quantity: afterQtyDec } });
+      const valDec = reverseDeltaDec.mul(dec(item.unitCost)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      netRevVal = netRevVal.add(valDec);
 
       await tx.stockMovement.create({
         data: {
           productId: item.productId,
           warehouseId: adj.warehouseId,
-          movementType: reverseDelta > 0 ? 'ADJUSTMENT_REVERSE_IN' : 'ADJUSTMENT_REVERSE_OUT',
+          movementType: reverseDeltaDec.gt(0) ? 'ADJUSTMENT_REVERSE_IN' : 'ADJUSTMENT_REVERSE_OUT',
           referenceType: 'INVENTORY_ADJUSTMENT_REVERSE',
           referenceId: adj.id,
           userId,
           branchId: adj.branchId,
-          quantity: Math.abs(reverseDelta),
-          quantityBaseIn: reverseDelta > 0 ? reverseDelta : 0,
-          quantityBaseOut: reverseDelta < 0 ? Math.abs(reverseDelta) : 0,
-          beforeQtyBase: beforeQty,
-          afterQtyBase: afterQty,
+          quantity: reverseDeltaDec.abs(),
+          quantityBaseIn: reverseDeltaDec.gt(0) ? reverseDeltaDec : new Prisma.Decimal(0),
+          quantityBaseOut: reverseDeltaDec.lt(0) ? reverseDeltaDec.abs() : new Prisma.Decimal(0),
+          beforeQtyBase: beforeQtyDec,
+          afterQtyBase: afterQtyDec,
           unitCostBase: item.unitCost,
-          totalCost: Math.abs(val.toNumber()),
+          totalCost: valDec.abs(),
           unitName: item.unitName,
           factor: item.factor,
           isReversal: true,
@@ -1747,9 +1779,9 @@ export async function reverseAdjustment(adjustmentId: number, userId: number, ac
       });
     }
 
-    const netNum = netRevVal.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-    if (Math.abs(netNum) > 0.009) {
-      const absVal = Math.abs(netNum);
+    const netRevRoundedDec = netRevVal.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (netRevRoundedDec.abs().gt(new Prisma.Decimal('0.009'))) {
+      const absValDec = netRevRoundedDec.abs();
       await createBalancedJournalEntry(
         {
           date: new Date(),
@@ -1761,14 +1793,14 @@ export async function reverseAdjustment(adjustmentId: number, userId: number, ac
           createdBy: actorName,
           financialPeriodId: period.id,
           lines:
-            netNum > 0
+            netRevRoundedDec.gt(0)
               ? [
-                  { accountId: inventoryAccId, debit: absVal, credit: 0, note: 'عكس عجز تسوية' },
-                  { accountId: adjustmentAccId, debit: 0, credit: absVal, note: 'عكس فروق جرد' },
+                  { accountId: inventoryAccId, debit: absValDec, credit: 0, note: 'عكس عجز تسوية' },
+                  { accountId: adjustmentAccId, debit: 0, credit: absValDec, note: 'عكس فروق جرد' },
                 ]
               : [
-                  { accountId: adjustmentAccId, debit: absVal, credit: 0, note: 'عكس زيادة تسوية' },
-                  { accountId: inventoryAccId, debit: 0, credit: absVal, note: 'عكس إضافة مخزون' },
+                  { accountId: adjustmentAccId, debit: absValDec, credit: 0, note: 'عكس زيادة تسوية' },
+                  { accountId: inventoryAccId, debit: 0, credit: absValDec, note: 'عكس إضافة مخزون' },
                 ],
         },
         tx
@@ -1892,11 +1924,11 @@ export async function createCountSession(
 
   const itemCreates = [];
   for (const st of stocks) {
-    const avg = await effectiveAvgCostForStock(st);
+    const avgDec = await effectiveAvgCostForStockDec(st);
     itemCreates.push({
       productId: st.productId,
       snapshotQtyBase: st.quantity,
-      unitCostBase: avg,
+      unitCostBase: avgDec,
     });
   }
 
@@ -1942,15 +1974,20 @@ export async function updateCountSessionItems(
     if (counted !== null && counted !== undefined && product) {
       validateQuantityPrecision(counted, product.unitPrecision, 'الكمية المعدودة');
     }
-    const variance = counted !== null && counted !== undefined ? roundMoney(counted - Number(existingItem.snapshotQtyBase), 6) : 0;
-    const varVal = roundMoney(variance * Number(existingItem.unitCostBase), 2);
+    const countedDec = counted !== null && counted !== undefined
+      ? dec(counted).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
+      : null;
+    const varianceDec = countedDec !== null
+      ? countedDec.sub(dec(existingItem.snapshotQtyBase)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
+      : new Prisma.Decimal(0);
+    const varValDec = varianceDec.mul(dec(existingItem.unitCostBase)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
     await prisma.stockCountItem.update({
       where: { id: existingItem.id },
       data: {
-        countedQtyBase: counted ?? null,
-        varianceQtyBase: variance,
-        varianceValue: varVal,
+        countedQtyBase: countedDec,
+        varianceQtyBase: varianceDec,
+        varianceValue: varValDec,
         reason: upd.reason ?? existingItem.reason,
       },
     });
@@ -1989,28 +2026,30 @@ export async function scanBarcodeInCountSession(
   let item = session.items.find((i) => i.productId === product.id);
   if (!item) {
     const stock = await ensureStockWithUnits(product.id, session.warehouseId);
-    const avg = await effectiveAvgCostForStock(stock);
+    const avgDec = await effectiveAvgCostForStockDec(stock);
     item = await prisma.stockCountItem.create({
       data: {
         sessionId: session.id,
         productId: product.id,
         snapshotQtyBase: stock.quantity,
-        unitCostBase: avg,
+        unitCostBase: avgDec,
       },
     });
   }
 
-  const currentCounted = item.countedQtyBase != null ? Number(item.countedQtyBase) : 0;
-  const newCounted = req.setExactQty != null ? req.setExactQty : currentCounted + req.incrementBy;
-  validateQuantityPrecision(newCounted, product.unitPrecision, 'الكمية الممسوحة');
-  const variance = roundMoney(newCounted - Number(item.snapshotQtyBase), 6);
+  const currentCountedDec = item.countedQtyBase != null ? dec(item.countedQtyBase) : new Prisma.Decimal(0);
+  const newCountedDec = req.setExactQty != null
+    ? dec(req.setExactQty).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
+    : currentCountedDec.add(dec(req.incrementBy)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+  validateQuantityPrecision(newCountedDec.toNumber(), product.unitPrecision, 'الكمية الممسوحة');
+  const varianceDec = newCountedDec.sub(dec(item.snapshotQtyBase)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
 
   await prisma.stockCountItem.update({
     where: { id: item.id },
     data: {
-      countedQtyBase: newCounted,
-      varianceQtyBase: variance,
-      varianceValue: roundMoney(variance * Number(item.unitCostBase), 2),
+      countedQtyBase: newCountedDec,
+      varianceQtyBase: varianceDec,
+      varianceValue: varianceDec.mul(dec(item.unitCostBase)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
     },
   });
   if (session.status === 'draft') {
@@ -2040,16 +2079,18 @@ export async function refreshCountSnapshot(sessionId: number, userId: number) {
 
   for (const item of session.items) {
     const stock = await ensureStockWithUnits(item.productId, session.warehouseId);
-    const avg = await effectiveAvgCostForStock(stock);
-    const counted = item.countedQtyBase != null ? Number(item.countedQtyBase) : null;
-    const variance = counted != null ? roundMoney(counted - Number(stock.quantity), 6) : 0;
+    const avgDec = await effectiveAvgCostForStockDec(stock);
+    const countedDec = item.countedQtyBase != null ? dec(item.countedQtyBase) : null;
+    const varianceDec = countedDec != null
+      ? countedDec.sub(dec(stock.quantity)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
+      : new Prisma.Decimal(0);
     await prisma.stockCountItem.update({
       where: { id: item.id },
       data: {
         snapshotQtyBase: stock.quantity,
-        unitCostBase: avg,
-        varianceQtyBase: variance,
-        varianceValue: roundMoney(variance * avg, 2),
+        unitCostBase: avgDec,
+        varianceQtyBase: varianceDec,
+        varianceValue: varianceDec.mul(avgDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
         hasMovementConflict: false,
       },
     });
@@ -2169,9 +2210,9 @@ export async function postSalesReturn(
     const wh = await requireActiveWarehouse(sr.warehouseId, tx);
     const invDate = sr.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+    const { currency, exchangeRateDec: fxRateDecResolved } = await resolveCurrencyAndRate(
       sr.currencyId ?? 1,
-      Number(sr.exchangeRate) > 0 ? Number(sr.exchangeRate) : null,
+      dec(sr.exchangeRate).gt(0) ? sr.exchangeRate : null,
       tx
     );
 
@@ -2190,7 +2231,7 @@ export async function postSalesReturn(
     let totalRestoredCost = new Prisma.Decimal(0);
 
     for (const item of sr.items) {
-      let factor = 1;
+      let factorDec = new Prisma.Decimal(1);
       let unitName = 'حبة';
       if (item.productUnitId) {
         const pu = await tx.productUnit.findUnique({
@@ -2198,31 +2239,32 @@ export async function postSalesReturn(
           include: { unit: true },
         });
         if (pu) {
-          factor = Number(pu.factor);
+          factorDec = dec(pu.factor);
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
-      const qty = validateQuantityPrecision(Number(item.quantity), item.product.unitPrecision);
-      const baseQty = roundMoney(dec(qty).mul(dec(factor)).toNumber(), 6);
+      validateQuantityPrecision(Number(item.quantity), item.product.unitPrecision);
+      const qtyDec = dec(item.quantity);
+      const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const stock = await ensureStockWithUnits(item.productId, sr.warehouseId, tx);
 
       const origMove = origSaleMoves.find((m) => m.productId === item.productId);
-      const returnCostUnit =
-        origMove && Number(origMove.unitCostBase ?? 0) > 0
-          ? Number(origMove.unitCostBase)
-          : await effectiveAvgCostForStock(stock, tx);
-      const lineCost = dec(returnCostUnit).mul(dec(baseQty)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-      totalRestoredCost = totalRestoredCost.add(lineCost);
+      const returnCostUnitDec =
+        origMove && dec(origMove.unitCostBase ?? 0).gt(0)
+          ? dec(origMove.unitCostBase).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
+          : await effectiveAvgCostForStockDec(stock, tx);
+      const lineCostDec = returnCostUnitDec.mul(baseQtyDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      totalRestoredCost = totalRestoredCost.add(lineCostDec);
 
-      const beforeQty = Number(stock.quantity);
-      const nextAvg = computeWac(beforeQty, await effectiveAvgCostForStock(stock, tx), baseQty, returnCostUnit);
-      const afterQty = roundMoney(beforeQty + baseQty, 6);
+      const beforeQtyDec = dec(stock.quantity);
+      const nextAvgDec = computeWacDec(beforeQtyDec, await effectiveAvgCostForStockDec(stock, tx), baseQtyDec, returnCostUnitDec);
+      const afterQtyDec = beforeQtyDec.add(baseQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
 
       await tx.productStock.update({
         where: { id: stock.id },
-        data: { quantity: afterQty, avgCostBase: nextAvg },
+        data: { quantity: afterQtyDec, avgCostBase: nextAvgDec },
       });
-      await syncBaseCostToUnits(stock.id, nextAvg, tx);
+      await syncBaseCostToUnits(stock.id, nextAvgDec, tx);
 
       let batchId = item.batchId;
       if (item.batchNo?.trim()) {
@@ -2232,8 +2274,8 @@ export async function postSalesReturn(
             warehouseId: sr.warehouseId,
             batchNo: item.batchNo.trim(),
             expiryDate: item.expiryDate,
-            qtyBase: baseQty,
-            unitCostBase: returnCostUnit,
+            qtyBase: baseQtyDec,
+            unitCostBase: returnCostUnitDec,
             sourceType: 'SALES_RETURN',
             sourceId: sr.id,
           },
@@ -2252,14 +2294,14 @@ export async function postSalesReturn(
           referenceId: sr.id,
           userId: userId ?? null,
           branchId: sr.branchId ?? wh.branchId ?? 1,
-          quantity: baseQty,
-          quantityBaseIn: baseQty,
-          beforeQtyBase: beforeQty,
-          afterQtyBase: afterQty,
-          unitCostBase: returnCostUnit,
-          totalCost: lineCost.toNumber(),
+          quantity: baseQtyDec,
+          quantityBaseIn: baseQtyDec,
+          beforeQtyBase: beforeQtyDec,
+          afterQtyBase: afterQtyDec,
+          unitCostBase: returnCostUnitDec,
+          totalCost: lineCostDec,
           unitName,
-          factor,
+          factor: factorDec,
           batchId,
           batchNo: item.batchNo,
           createdBy: actorName ?? null,
@@ -2270,7 +2312,7 @@ export async function postSalesReturn(
 
     const totalCostDec = totalRestoredCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const creditAccountId = sr.paymentType === 'cash' ? cashId : sr.paymentType === 'transfer' ? bankId : arId;
-    const fxRateDec = dec(sr.exchangeRate).gt(0) && !currency.isDefault ? dec(sr.exchangeRate) : dec(fxRate);
+    const fxRateDec = dec(sr.exchangeRate).gt(0) && !currency.isDefault ? dec(sr.exchangeRate) : fxRateDecResolved;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const baseNetDec = toBaseDec(sr.netAmount, fxRateDec, 2);
     const baseTaxDec = toBaseDec(sr.taxAmount, fxRateDec, 2);
@@ -2431,9 +2473,9 @@ export async function postPurchaseReturn(
     const invDate = pr.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const policy = await ensureInventoryPolicy(tx);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+    const { currency, exchangeRateDec: fxRateDecResolved } = await resolveCurrencyAndRate(
       pr.currencyId ?? 1,
-      Number(pr.exchangeRate) > 0 ? Number(pr.exchangeRate) : null,
+      dec(pr.exchangeRate).gt(0) ? pr.exchangeRate : null,
       tx
     );
 
@@ -2447,7 +2489,7 @@ export async function postPurchaseReturn(
     let totalCreditInventoryCost = new Prisma.Decimal(0);
 
     for (const item of pr.items) {
-      let factor = 1;
+      let factorDec = new Prisma.Decimal(1);
       let unitName = 'حبة';
       if (item.productUnitId) {
         const pu = await tx.productUnit.findUnique({
@@ -2455,12 +2497,13 @@ export async function postPurchaseReturn(
           include: { unit: true },
         });
         if (pu) {
-          factor = Number(pu.factor);
+          factorDec = dec(pu.factor);
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
-      const qty = validateQuantityPrecision(Number(item.quantity), item.product.unitPrecision);
-      const baseQty = roundMoney(dec(qty).mul(dec(factor)).toNumber(), 6);
+      validateQuantityPrecision(Number(item.quantity), item.product.unitPrecision);
+      const qtyDec = dec(item.quantity);
+      const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const stock = await ensureStockWithUnits(item.productId, pr.warehouseId, tx);
 
       const allowNeg = resolveAllowNegative(policy.allowNegativeStock, item.product.allowNegativeStock);
@@ -2468,7 +2511,7 @@ export async function postPurchaseReturn(
         productName: item.product.name,
         warehouseName: wh.name,
         availableBase: Number(stock.quantity),
-        requestedBase: baseQty,
+        requestedBase: baseQtyDec.toNumber(),
         allowNegative: allowNeg,
       });
 
@@ -2479,23 +2522,25 @@ export async function postPurchaseReturn(
           trackBatch: item.product.trackBatch,
           trackExpiry: item.product.trackExpiry,
           warehouseId: pr.warehouseId,
-          requestedQtyBase: baseQty,
+          requestedQtyBase: baseQtyDec.toNumber(),
           preferredBatchId: item.batchId,
           preferredBatchNo: item.batchNo,
         },
         tx
       );
 
-      const wacCost = await effectiveAvgCostForStock(stock, tx);
-      const unitCost = wacCost > 0 ? wacCost : roundMoney(toBaseAmount(Number(item.price), fxRate) / factor, 4);
-      const lineCost = dec(unitCost).mul(dec(baseQty)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-      totalCreditInventoryCost = totalCreditInventoryCost.add(lineCost);
+      const wacCostDec = await effectiveAvgCostForStockDec(stock, tx);
+      const unitCostDec = wacCostDec.gt(0)
+        ? wacCostDec
+        : toBaseDec(item.price, fxRateDecResolved, 4).div(factorDec.gt(0) ? factorDec : new Prisma.Decimal(1)).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+      const lineCostDec = unitCostDec.mul(baseQtyDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      totalCreditInventoryCost = totalCreditInventoryCost.add(lineCostDec);
 
-      const beforeQty = Number(stock.quantity);
-      const afterQty = roundMoney(beforeQty - baseQty, 6);
+      const beforeQtyDec = dec(stock.quantity);
+      const afterQtyDec = beforeQtyDec.sub(baseQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       await tx.productStock.update({
         where: { id: stock.id },
-        data: { quantity: afterQty },
+        data: { quantity: afterQtyDec },
       });
 
       await tx.stockMovement.create({
@@ -2508,14 +2553,14 @@ export async function postPurchaseReturn(
           referenceId: pr.id,
           userId: userId ?? null,
           branchId: pr.branchId ?? 1,
-          quantity: baseQty,
-          quantityBaseOut: baseQty,
-          beforeQtyBase: beforeQty,
-          afterQtyBase: afterQty,
-          unitCostBase: unitCost,
-          totalCost: lineCost.toNumber(),
+          quantity: baseQtyDec,
+          quantityBaseOut: baseQtyDec,
+          beforeQtyBase: beforeQtyDec,
+          afterQtyBase: afterQtyDec,
+          unitCostBase: unitCostDec,
+          totalCost: lineCostDec,
           unitName,
-          factor,
+          factor: factorDec,
           batchId: item.batchId,
           batchNo: item.batchNo,
           createdBy: actorName ?? null,
@@ -2526,7 +2571,7 @@ export async function postPurchaseReturn(
 
     const invCostDec = totalCreditInventoryCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const debitAccountId = pr.paymentType === 'cash' ? cashId : pr.paymentType === 'transfer' ? bankId : apId;
-    const fxRateDec = dec(pr.exchangeRate).gt(0) && !currency.isDefault ? dec(pr.exchangeRate) : dec(fxRate);
+    const fxRateDec = dec(pr.exchangeRate).gt(0) && !currency.isDefault ? dec(pr.exchangeRate) : fxRateDecResolved;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const baseNetDec = toBaseDec(pr.netAmount, fxRateDec, 2);
     const baseTaxDec = toBaseDec(pr.taxAmount, fxRateDec, 2);
@@ -2675,11 +2720,11 @@ export async function getInventoryReconciliationReport(allowedBranchId: number |
     select: { productId: true, warehouseId: true, quantityBaseIn: true, quantityBaseOut: true },
   });
 
-  const netMoveMap = new Map<string, number>();
+  const netMoveMap = new Map<string, Prisma.Decimal>();
   for (const m of moves) {
     const key = `${m.productId}:${m.warehouseId}`;
-    const prev = netMoveMap.get(key) ?? 0;
-    netMoveMap.set(key, prev + Number(m.quantityBaseIn) - Number(m.quantityBaseOut));
+    const prev = netMoveMap.get(key) ?? new Prisma.Decimal(0);
+    netMoveMap.set(key, prev.add(dec(m.quantityBaseIn)).sub(dec(m.quantityBaseOut)));
   }
 
   let totalQty = new Prisma.Decimal(0);
@@ -2691,20 +2736,22 @@ export async function getInventoryReconciliationReport(allowedBranchId: number |
   const rows = [];
   for (const st of stocks) {
     const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
-    const avg = Number(st.avgCostBase) > 0 ? Number(st.avgCostBase) : Number(base?.costPrice ?? 0);
-    const qty = Number(st.quantity);
-    const val = roundMoney(qty * avg, 2);
-    const moveNet = roundMoney(netMoveMap.get(`${st.productId}:${st.warehouseId}`) ?? 0, 4);
-    const qtyDisc = roundMoney(qty - moveNet, 4);
-    const isNeg = qty < -0.0001;
-    const isZeroCost = qty > 0.0001 && avg <= 0;
+    const avgDec = dec(st.avgCostBase).gt(0)
+      ? dec(st.avgCostBase).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
+      : dec(base?.costPrice ?? 0).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const qtyDec = dec(st.quantity);
+    const valDec = qtyDec.mul(avgDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const moveNetDec = (netMoveMap.get(`${st.productId}:${st.warehouseId}`) ?? new Prisma.Decimal(0)).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const qtyDiscDec = qtyDec.sub(moveNetDec).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const isNeg = qtyDec.lt(new Prisma.Decimal('-0.0001'));
+    const isZeroCost = qtyDec.gt(new Prisma.Decimal('0.0001')) && avgDec.lte(0);
 
     if (isNeg) negativeCount++;
-    if (Math.abs(qtyDisc) > 0.01) discrepancyCount++;
+    if (qtyDiscDec.abs().gt(new Prisma.Decimal('0.01'))) discrepancyCount++;
     if (isZeroCost) zeroCostCount++;
 
-    totalQty = totalQty.add(dec(qty));
-    totalVal = totalVal.add(dec(val));
+    totalQty = totalQty.add(qtyDec);
+    totalVal = totalVal.add(valDec);
 
     rows.push({
       productId: st.productId,
@@ -2712,17 +2759,17 @@ export async function getInventoryReconciliationReport(allowedBranchId: number |
       productName: st.product.name,
       warehouseId: st.warehouseId,
       warehouseName: st.warehouse.name,
-      quantityBase: roundMoney(qty, st.product.unitPrecision),
-      avgCostBase: roundMoney(avg, 4),
-      totalValue: val,
-      movementNetQty: moveNet,
-      qtyDiscrepancy: qtyDisc,
+      quantityBase: qtyDec.toDecimalPlaces(Math.max(0, Math.min(6, st.product.unitPrecision)), Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+      avgCostBase: avgDec.toNumber(),
+      totalValue: valDec.toNumber(),
+      movementNetQty: moveNetDec.toNumber(),
+      qtyDiscrepancy: qtyDiscDec.toNumber(),
       isNegative: isNeg,
       isZeroCostWithQty: isZeroCost,
     });
   }
 
-  let inventoryGlBalance = 0;
+  let inventoryGlBalanceDec = new Prisma.Decimal(0);
   let glCode = '1104';
   const invAccId = await getSystemAccountId(SystemAccountKey.INVENTORY).catch(() => null);
   if (invAccId) {
@@ -2736,14 +2783,16 @@ export async function getInventoryReconciliationReport(allowedBranchId: number |
       },
       select: { debit: true, credit: true },
     });
-    inventoryGlBalance = roundMoney(
-      lines.reduce((s, l) => s + Number(l.debit) - Number(l.credit), 0),
-      2
-    );
+    inventoryGlBalanceDec = lines
+      .reduce((s, l) => s.add(dec(l.debit)).sub(dec(l.credit)), new Prisma.Decimal(0))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   }
 
-  const totalPhysVal = totalVal.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-  const glVariance = roundMoney(inventoryGlBalance - totalPhysVal, 2);
+  const totalPhysValDec = totalVal.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const glVarianceDec = inventoryGlBalanceDec.sub(totalPhysValDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const totalPhysVal = totalPhysValDec.toNumber();
+  const inventoryGlBalance = inventoryGlBalanceDec.toNumber();
+  const glVariance = glVarianceDec.toNumber();
   const expiredActiveBatchCount = (await getExpiryAlertsDto(allowedBranchId)).expiredCount;
 
   const alerts: string[] = [];
@@ -2751,7 +2800,7 @@ export async function getInventoryReconciliationReport(allowedBranchId: number |
   if (discrepancyCount > 0) alerts.push(`يوجد تفاوت بين الرصيد الفعلي وصافي سجل الحركات في ${discrepancyCount} سجل`);
   if (zeroCostCount > 0) alerts.push(`توجد كميات موجبة بتكلفة متوسط مرجح صفرية في ${zeroCostCount} سجل`);
   if (expiredActiveBatchCount > 0) alerts.push(`توجد ${expiredActiveBatchCount} تشغيلة منتهية الصلاحية ما زال بها رصيد متبقٍ`);
-  if (Math.abs(glVariance) > 0.05) alerts.push(`فارق بين رصيد حساب المخزون (${glCode}) والتقييم الفعلي بمقدار ${glVariance}`);
+  if (glVarianceDec.abs().gt(new Prisma.Decimal('0.05'))) alerts.push(`فارق بين رصيد حساب المخزون (${glCode}) والتقييم الفعلي بمقدار ${glVariance}`);
 
   return {
     costingMethod: policy.costingMethod,
@@ -2760,7 +2809,7 @@ export async function getInventoryReconciliationReport(allowedBranchId: number |
     inventoryGlAccountCode: glCode,
     inventoryGlBalance,
     glValuationVariance: glVariance,
-    isGlReconciled: Math.abs(glVariance) <= 0.05,
+    isGlReconciled: glVarianceDec.abs().lte(new Prisma.Decimal('0.05')),
     negativeStockCount: negativeCount,
     movementDiscrepancyCount: discrepancyCount,
     zeroCostIssueCount: zeroCostCount,

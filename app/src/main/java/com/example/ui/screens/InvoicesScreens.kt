@@ -27,8 +27,10 @@ import com.example.ui.theme.DebitCrimsonBg
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.DocumentTaxAggregate
 import com.example.util.LineTaxInput
+import com.example.util.MoneyMath
 import com.example.util.PrintHelper
 import com.example.util.TaxMath
+import java.math.BigDecimal
 import java.util.Locale
 
 private fun todayDate(): String = currentDateTimeString(includeTime = true)
@@ -81,13 +83,13 @@ private fun previewDocumentTax(
         val effectiveCfg = lineCfg ?: prodCfg ?: headerCfg
         val isExempt = partnerIsExempt || (item.isTaxExempt == true) || (prod?.isTaxExempt == true && !preferItemSnapshot) ||
             (!preferItemSnapshot && effectiveCfg?.taxType?.equals("EXEMPT", ignoreCase = true) == true)
-        val useSnapshot = preferItemSnapshot && item.taxRate != null
-        val rate = when {
-            isExempt -> 0.0
-            useSnapshot -> item.taxRate!!
-            effectiveCfg != null -> effectiveCfg.rate
-            item.taxRate != null -> item.taxRate
-            else -> 0.15
+        val useSnapshot = preferItemSnapshot && (item.taxRate != null || !item.taxRateDecimal.isNullOrBlank())
+        val rateBd = when {
+            isExempt -> BigDecimal.ZERO
+            useSnapshot -> MoneyMath.resolveOptionalDtoDecimal(item.taxRate, item.taxRateDecimal) ?: BigDecimal.ZERO
+            effectiveCfg != null -> MoneyMath.resolveDtoDecimal(effectiveCfg.rate, effectiveCfg.rateDecimal)
+            item.taxRate != null || !item.taxRateDecimal.isNullOrBlank() -> MoneyMath.resolveOptionalDtoDecimal(item.taxRate, item.taxRateDecimal) ?: BigDecimal("0.15")
+            else -> BigDecimal("0.15")
         }
         val taxType = when {
             isExempt -> "EXEMPT"
@@ -102,17 +104,24 @@ private fun previewDocumentTax(
             item.isTaxInclusive != null -> item.isTaxInclusive
             else -> false
         }
+        val qtyBd = MoneyMath.resolveDtoDecimal(item.quantity, item.quantityDecimal)
+        val priceBd = MoneyMath.resolveDtoDecimal(item.price, item.priceDecimal)
+        val discBd = MoneyMath.resolveDtoDecimal(item.discount, item.discountDecimal)
         LineTaxInput(
-            quantity = item.quantity,
-            price = item.price,
-            discount = item.discount,
-            taxRate = rate,
+            quantity = qtyBd.toDouble(),
+            price = priceBd.toDouble(),
+            discount = discBd.toDouble(),
+            taxRate = rateBd.toDouble(),
             isInclusive = isInclusive,
             isExempt = isExempt,
             taxType = taxType,
             taxConfigId = effectiveCfg?.id ?: item.taxConfigId,
             taxCode = effectiveCfg?.code ?: item.taxCode.orEmpty(),
-            taxName = effectiveCfg?.name ?: "ضريبة"
+            taxName = effectiveCfg?.name ?: "ضريبة",
+            quantityBd = qtyBd,
+            priceBd = priceBd,
+            discountBd = discBd,
+            taxRateBd = rateBd
         )
     }
     return TaxMath.aggregateDocumentLines(lineInputs, decimals)
@@ -147,7 +156,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
     val defaultCurr = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull() }
     var currencyId by remember { mutableIntStateOf(defaultCurr?.id ?: 1) }
-    var exchangeRateStr by remember { mutableStateOf(if (defaultCurr?.isDefault != false) "1.0" else defaultCurr.exchangeRate.toString()) }
+    var exchangeRateStr by remember { mutableStateOf(if (defaultCurr?.isDefault != false) "1" else (defaultCurr.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: defaultCurr.exchangeRate.toString())) }
     var paymentType by remember { mutableStateOf("cash") }
     val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
     val defaultTaxConfig = remember(activeTaxConfigs) { activeTaxConfigs.firstOrNull { it.isDefault } ?: activeTaxConfigs.firstOrNull() }
@@ -161,18 +170,24 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         warehouseId = state.warehouses.firstOrNull()?.id ?: 1
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
-        exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
+        exchangeRateStr = if (dc?.isDefault != false) "1" else (dc.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: dc.exchangeRate.toString())
         paymentType = "cash"
         val defTc = state.taxConfigs.filter { it.isActive }.let { list -> list.firstOrNull { it.isDefault } ?: list.firstOrNull() }
         taxConfigId = defTc?.id
         note = ""
         val firstProd = state.products.firstOrNull()
         val firstUnit = firstProd?.units?.firstOrNull()
+        val factorBd = MoneyMath.resolveOptionalDtoDecimal(firstUnit?.factor, firstUnit?.factorDecimal) ?: BigDecimal.ONE
+        val priceBd = MoneyMath.resolveOptionalDtoDecimal(firstUnit?.salePrice, firstUnit?.salePriceDecimal) ?: BigDecimal.ZERO
         items = if (firstProd != null) listOf(
             InvoiceItemDto(
                 productStockId = firstProd.productStockId, productId = firstProd.id, productName = firstProd.name,
-                unitName = firstUnit?.unitName ?: "حبة", factor = firstUnit?.factor ?: 1.0,
-                quantity = 1.0, price = firstUnit?.salePrice ?: 0.0, discount = 0.0
+                unitName = firstUnit?.unitName ?: "حبة", factor = factorBd.toDouble(),
+                quantity = 1.0, price = priceBd.toDouble(), discount = 0.0,
+                factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                quantityDecimal = "1",
+                priceDecimal = priceBd.stripTrailingZeros().toPlainString(),
+                discountDecimal = "0"
             )
         ) else emptyList()
     }
@@ -180,7 +195,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     fun populateForm(inv: SalesInvoiceDto) {
         editingId = inv.id; invoiceNo = inv.no; date = inv.date; customerId = inv.customerId
         warehouseId = inv.warehouseId; currencyId = inv.currencyId
-        exchangeRateStr = inv.exchangeRate.toString()
+        exchangeRateStr = inv.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: inv.exchangeRate.toString()
         paymentType = inv.paymentType
         taxConfigId = inv.taxConfigId ?: defaultTaxConfig?.id
         note = inv.note ?: ""; items = inv.items
@@ -240,14 +255,16 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onEdit = if (selected != null && selected.status != "posted") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty()) ({
+                val rateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                 vm.saveSalesInvoice(
                     SalesInvoiceDto(
                         id = editingId, no = if (editingId > 0) invoiceNo else 0, date = date, paymentType = paymentType,
                         customerId = customerId, warehouseId = warehouseId, currencyId = currencyId,
-                        exchangeRate = exchangeRateStr.toDoubleOrNull() ?: 1.0,
+                        exchangeRate = rateBd.toDouble(),
                         taxConfigId = taxConfigId,
                         isTaxExempt = selectedCustomer?.isTaxExempt,
-                        note = note.ifBlank { null }, items = items
+                        note = note.ifBlank { null }, items = items,
+                        exchangeRateDecimal = rateBd.stripTrailingZeros().toPlainString()
                     )
                 )
                 mode = ScreenMode.VIEW
@@ -259,7 +276,10 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     "فاتورة مبيعات ضريبية", selected.no, selected.date, "العميل", selected.customerName,
                     selected.paymentType, selected.status, selected.items,
                     selected.totalAmount, selected.discountTotal, selected.taxAmount, selected.netAmount, selected.note,
-                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true,
+                    totalAmountDecimal = selected.totalAmountDecimal, discountTotalDecimal = selected.discountTotalDecimal,
+                    taxAmountDecimal = selected.taxAmountDecimal, netAmountDecimal = selected.netAmountDecimal,
+                    taxRateDecimal = selected.taxRateDecimal
                 )
                 PrintHelper.printHtml(context, "فاتورة_مبيعات_${selected.no}", html)
             }) else null
@@ -371,7 +391,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     optionLabel = { "${it.name} (${it.code})" },
                     onSelect = {
                         currencyId = it.id
-                        exchangeRateStr = if (it.isDefault) "1.0" else it.exchangeRate.toString()
+                        exchangeRateStr = if (it.isDefault) "1" else (it.exchangeRateDecimal?.takeIf { s -> s.isNotBlank() } ?: it.exchangeRate.toString())
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -459,6 +479,7 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var customerId by remember { mutableIntStateOf(state.customers.firstOrNull()?.id ?: 1) }
     var currencyId by remember { mutableIntStateOf(1) }
     var exchangeRate by remember { mutableDoubleStateOf(1.0) }
+    var exchangeRateDecimal by remember { mutableStateOf<String?>(null) }
     var paymentType by remember { mutableStateOf("cash") }
     val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
     var taxConfigId by remember { mutableStateOf<Int?>(null) }
@@ -467,7 +488,7 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
 
     fun loadFromRef(inv: SalesInvoiceDto) {
         refSaleId = inv.id; customerId = inv.customerId ?: (state.customers.firstOrNull()?.id ?: 1)
-        currencyId = inv.currencyId; exchangeRate = inv.exchangeRate
+        currencyId = inv.currencyId; exchangeRate = inv.exchangeRate; exchangeRateDecimal = inv.exchangeRateDecimal
         paymentType = inv.paymentType; taxConfigId = inv.taxConfigId; items = inv.items
     }
     fun prepareNew() {
@@ -521,7 +542,7 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onEdit = if (selected != null && selected.status != "posted") ({
                 editingId = selected.id; invoiceNo = selected.invoiceNo; date = selected.date
                 refSaleId = selected.saleId; customerId = selected.customerId
-                currencyId = selected.currencyId; exchangeRate = selected.exchangeRate
+                currencyId = selected.currencyId; exchangeRate = selected.exchangeRate; exchangeRateDecimal = selected.exchangeRateDecimal
                 paymentType = selected.paymentType
                 taxConfigId = selected.taxConfigId
                 note = selected.note ?: ""; items = selected.items
@@ -536,7 +557,8 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         exchangeRate = exchangeRate, paymentType = paymentType,
                         taxConfigId = taxConfigId ?: refSale?.taxConfigId,
                         isTaxExempt = refSale?.isTaxExempt ?: retCustomer?.isTaxExempt,
-                        note = note.ifBlank { null }, items = items
+                        note = note.ifBlank { null }, items = items,
+                        exchangeRateDecimal = exchangeRateDecimal ?: exchangeRate.toString()
                     )
                 )
                 mode = ScreenMode.VIEW
@@ -548,7 +570,10 @@ fun SalesReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     "إشعار دائن - مردود مبيعات", selected.invoiceNo, selected.date, "العميل", selected.customerName,
                     selected.paymentType, selected.status, selected.items, selected.totalAmount, 0.0,
                     selected.taxAmount, selected.netAmount, selected.note,
-                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true,
+                    totalAmountDecimal = selected.totalAmountDecimal, discountTotalDecimal = "0",
+                    taxAmountDecimal = selected.taxAmountDecimal, netAmountDecimal = selected.netAmountDecimal,
+                    taxRateDecimal = selected.taxRateDecimal
                 )
                 PrintHelper.printHtml(context, "مردود_مبيعات_${selected.invoiceNo}", html)
             }) else null
@@ -707,7 +732,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
     val defaultPurchaseCurr = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull() }
     var currencyId by remember { mutableIntStateOf(defaultPurchaseCurr?.id ?: 1) }
-    var exchangeRateStr by remember { mutableStateOf(if (defaultPurchaseCurr?.isDefault != false) "1.0" else defaultPurchaseCurr.exchangeRate.toString()) }
+    var exchangeRateStr by remember { mutableStateOf(if (defaultPurchaseCurr?.isDefault != false) "1" else (defaultPurchaseCurr.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: defaultPurchaseCurr.exchangeRate.toString())) }
     var paymentType by remember { mutableStateOf("cash") }
     val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
     val defaultTaxConfig = remember(activeTaxConfigs) { activeTaxConfigs.firstOrNull { it.isDefault } ?: activeTaxConfigs.firstOrNull() }
@@ -721,18 +746,24 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
         warehouseId = state.warehouses.firstOrNull()?.id ?: 1
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
         currencyId = dc?.id ?: 1
-        exchangeRateStr = if (dc?.isDefault != false) "1.0" else dc.exchangeRate.toString()
+        exchangeRateStr = if (dc?.isDefault != false) "1" else (dc.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: dc.exchangeRate.toString())
         paymentType = "cash"
         val defTc = state.taxConfigs.filter { it.isActive }.let { list -> list.firstOrNull { it.isDefault } ?: list.firstOrNull() }
         taxConfigId = defTc?.id
         note = ""
         val firstProd = state.products.firstOrNull()
         val firstUnit = firstProd?.units?.firstOrNull()
+        val factorBd = MoneyMath.resolveOptionalDtoDecimal(firstUnit?.factor, firstUnit?.factorDecimal) ?: BigDecimal.ONE
+        val priceBd = MoneyMath.resolveOptionalDtoDecimal(firstUnit?.purchasePrice, firstUnit?.purchasePriceDecimal) ?: BigDecimal.ZERO
         items = if (firstProd != null) listOf(
             InvoiceItemDto(
                 productId = firstProd.id, productUnitId = firstUnit?.id, productName = firstProd.name,
-                unitName = firstUnit?.unitName ?: "حبة", factor = firstUnit?.factor ?: 1.0,
-                quantity = 1.0, price = firstUnit?.purchasePrice ?: 0.0
+                unitName = firstUnit?.unitName ?: "حبة", factor = factorBd.toDouble(),
+                quantity = 1.0, price = priceBd.toDouble(),
+                factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                quantityDecimal = "1",
+                priceDecimal = priceBd.stripTrailingZeros().toPlainString(),
+                discountDecimal = "0"
             )
         ) else emptyList()
     }
@@ -740,7 +771,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     fun populateForm(inv: PurchaseInvoiceDto) {
         editingId = inv.id; invoiceNo = inv.invoiceNo; date = inv.date; supplierId = inv.supplierId
         warehouseId = inv.warehouseId; currencyId = inv.currencyId
-        exchangeRateStr = inv.exchangeRate.toString()
+        exchangeRateStr = inv.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: inv.exchangeRate.toString()
         paymentType = inv.paymentType
         taxConfigId = inv.taxConfigId ?: defaultTaxConfig?.id
         note = inv.note ?: ""; items = inv.items
@@ -796,6 +827,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onEdit = if (selected != null && selected.status != "posted") ({ populateForm(selected); mode = ScreenMode.EDIT }) else null,
             onCancel = { mode = ScreenMode.VIEW },
             onSave = if (items.isNotEmpty()) ({
+                val rateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                 vm.savePurchaseInvoice(
                     PurchaseInvoiceDto(
                         id = editingId,
@@ -804,12 +836,13 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         supplierId = supplierId,
                         warehouseId = warehouseId,
                         currencyId = currencyId,
-                        exchangeRate = exchangeRateStr.toDoubleOrNull() ?: 1.0,
+                        exchangeRate = rateBd.toDouble(),
                         paymentType = paymentType,
                         taxConfigId = taxConfigId,
                         isTaxExempt = selectedSupplier?.isTaxExempt,
                         note = note.ifBlank { null },
-                        items = items
+                        items = items,
+                        exchangeRateDecimal = rateBd.stripTrailingZeros().toPlainString()
                     )
                 )
                 mode = ScreenMode.VIEW
@@ -821,7 +854,10 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     "فاتورة مشتريات", selected.invoiceNo, selected.date, "المورد", selected.supplierName,
                     selected.paymentType, selected.status, selected.items, selected.totalAmount, selected.discountTotal,
                     selected.taxAmount, selected.netAmount, selected.note,
-                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true,
+                    totalAmountDecimal = selected.totalAmountDecimal, discountTotalDecimal = selected.discountTotalDecimal,
+                    taxAmountDecimal = selected.taxAmountDecimal, netAmountDecimal = selected.netAmountDecimal,
+                    taxRateDecimal = selected.taxRateDecimal
                 )
                 PrintHelper.printHtml(context, "فاتورة_مشتريات_${selected.invoiceNo}", html)
             }) else null
@@ -933,7 +969,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     optionLabel = { "${it.name} (${it.code})" },
                     onSelect = {
                         currencyId = it.id
-                        exchangeRateStr = if (it.isDefault) "1.0" else it.exchangeRate.toString()
+                        exchangeRateStr = if (it.isDefault) "1" else (it.exchangeRateDecimal?.takeIf { s -> s.isNotBlank() } ?: it.exchangeRate.toString())
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -1021,6 +1057,7 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var supplierId by remember { mutableIntStateOf(state.suppliers.firstOrNull()?.id ?: 1) }
     var currencyId by remember { mutableIntStateOf(1) }
     var exchangeRate by remember { mutableDoubleStateOf(1.0) }
+    var exchangeRateDecimal by remember { mutableStateOf<String?>(null) }
     var paymentType by remember { mutableStateOf("cash") }
     val activeTaxConfigs = remember(state.taxConfigs) { state.taxConfigs.filter { it.isActive } }
     var taxConfigId by remember { mutableStateOf<Int?>(null) }
@@ -1029,7 +1066,7 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
 
     fun loadFromRef(inv: PurchaseInvoiceDto) {
         refPurchaseId = inv.id; supplierId = inv.supplierId
-        currencyId = inv.currencyId; exchangeRate = inv.exchangeRate
+        currencyId = inv.currencyId; exchangeRate = inv.exchangeRate; exchangeRateDecimal = inv.exchangeRateDecimal
         paymentType = inv.paymentType; taxConfigId = inv.taxConfigId; items = inv.items
     }
     fun prepareNew() {
@@ -1083,7 +1120,7 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onEdit = if (selected != null && selected.status != "posted") ({
                 editingId = selected.id; invoiceNo = selected.invoiceNo; date = selected.date
                 refPurchaseId = selected.purchaseId; supplierId = selected.supplierId
-                currencyId = selected.currencyId; exchangeRate = selected.exchangeRate
+                currencyId = selected.currencyId; exchangeRate = selected.exchangeRate; exchangeRateDecimal = selected.exchangeRateDecimal
                 paymentType = selected.paymentType
                 taxConfigId = selected.taxConfigId
                 note = selected.note ?: ""; items = selected.items
@@ -1098,7 +1135,8 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         exchangeRate = exchangeRate, paymentType = paymentType,
                         taxConfigId = taxConfigId ?: refPurchase?.taxConfigId,
                         isTaxExempt = refPurchase?.isTaxExempt ?: retSupplier?.isTaxExempt,
-                        note = note.ifBlank { null }, items = items
+                        note = note.ifBlank { null }, items = items,
+                        exchangeRateDecimal = exchangeRateDecimal ?: exchangeRate.toString()
                     )
                 )
                 mode = ScreenMode.VIEW
@@ -1110,7 +1148,10 @@ fun PurchaseReturnScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     "إشعار مدين - مردود مشتريات", selected.invoiceNo, selected.date, "المورد", selected.supplierName,
                     selected.paymentType, selected.status, selected.items, selected.totalAmount, 0.0,
                     selected.taxAmount, selected.netAmount, selected.note,
-                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true
+                    taxName = selected.taxName, taxRate = selected.taxRate, isTaxExempt = selected.isTaxExempt == true,
+                    totalAmountDecimal = selected.totalAmountDecimal, discountTotalDecimal = "0",
+                    taxAmountDecimal = selected.taxAmountDecimal, netAmountDecimal = selected.netAmountDecimal,
+                    taxRateDecimal = selected.taxRateDecimal
                 )
                 PrintHelper.printHtml(context, "مردود_مشتريات_${selected.invoiceNo}", html)
             }) else null
@@ -1245,7 +1286,15 @@ private fun ReadOnlyInvoiceItemsTable(items: List<InvoiceItemDto>) {
     SectionHeader("الأصناف (${items.size})")
     SubTableContainer(headers = listOf("المنتج" to 1.7f, "الوحدة" to 0.7f, "الكمية" to 0.65f, "السعر" to 0.85f, "الضريبة" to 0.75f, "الصافي" to 0.95f)) {
         items.forEach { it ->
-            val lineNet = (it.taxableAmount + it.taxAmount).takeIf { n -> n > 0.0 } ?: ((it.quantity * it.price) - it.discount)
+            val taxableBd = MoneyMath.resolveDtoDecimal(it.taxableAmount, it.taxableAmountDecimal)
+            val taxBd = MoneyMath.resolveDtoDecimal(it.taxAmount, it.taxAmountDecimal)
+            val snapshotNet = taxableBd.add(taxBd)
+            val lineNet = if (snapshotNet > BigDecimal.ZERO) snapshotNet.toDouble() else {
+                val qtyBd = MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal)
+                val priceBd = MoneyMath.resolveDtoDecimal(it.price, it.priceDecimal)
+                val discBd = MoneyMath.resolveDtoDecimal(it.discount, it.discountDecimal)
+                qtyBd.multiply(priceBd).subtract(discBd).toDouble()
+            }
             Column {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(it.productName, modifier = Modifier.weight(1.7f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
@@ -1324,11 +1373,22 @@ private fun InvoiceItemsEditor(
                     val existingIdx = currentList.indexOfFirst { it.productId == matched.id }
                     val feedbackMsg = if (existingIdx >= 0) {
                         val existing = currentList[existingIdx]
-                        val newQty = existing.quantity + 1.0
-                        currentList[existingIdx] = existing.copy(quantity = newQty)
-                        "تم زيادة كمية «${matched.name}» إلى ${fmtMoney(newQty)}"
+                        val newQtyBd = MoneyMath.resolveDtoDecimal(existing.quantity, existing.quantityDecimal).add(BigDecimal.ONE)
+                        currentList[existingIdx] = existing.copy(
+                            quantity = newQtyBd.toDouble(),
+                            quantityDecimal = newQtyBd.stripTrailingZeros().toPlainString(),
+                            taxableAmountDecimal = null,
+                            taxAmountDecimal = null
+                        )
+                        "تم زيادة كمية «${matched.name}» إلى ${fmtMoney(newQtyBd.toDouble())}"
                     } else {
                         val u = matched.units.firstOrNull { it.isBaseUnit } ?: matched.units.firstOrNull()
+                        val factorBd = MoneyMath.resolveOptionalDtoDecimal(u?.factor, u?.factorDecimal) ?: BigDecimal.ONE
+                        val priceBd = if (isPurchase) {
+                            MoneyMath.resolveOptionalDtoDecimal(u?.purchasePrice, u?.purchasePriceDecimal) ?: BigDecimal.ZERO
+                        } else {
+                            MoneyMath.resolveOptionalDtoDecimal(u?.salePrice, u?.salePriceDecimal) ?: BigDecimal.ZERO
+                        }
                         currentList.add(
                             InvoiceItemDto(
                                 productStockId = matched.productStockId,
@@ -1336,9 +1396,13 @@ private fun InvoiceItemsEditor(
                                 productUnitId = u?.id,
                                 productName = matched.name,
                                 unitName = u?.unitName ?: "حبة",
-                                factor = u?.factor ?: 1.0,
+                                factor = factorBd.toDouble(),
                                 quantity = 1.0,
-                                price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
+                                price = priceBd.toDouble(),
+                                factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                                quantityDecimal = "1",
+                                priceDecimal = priceBd.stripTrailingZeros().toPlainString(),
+                                discountDecimal = "0"
                             )
                         )
                         "تمت إضافة «${matched.name}» إلى الفاتورة"
@@ -1371,11 +1435,21 @@ private fun InvoiceItemsEditor(
                 onClick = {
                     val p = products.firstOrNull() ?: return@OutlinedButton
                     val u = p.units.firstOrNull()
+                    val factorBd = MoneyMath.resolveOptionalDtoDecimal(u?.factor, u?.factorDecimal) ?: BigDecimal.ONE
+                    val priceBd = if (isPurchase) {
+                        MoneyMath.resolveOptionalDtoDecimal(u?.purchasePrice, u?.purchasePriceDecimal) ?: BigDecimal.ZERO
+                    } else {
+                        MoneyMath.resolveOptionalDtoDecimal(u?.salePrice, u?.salePriceDecimal) ?: BigDecimal.ZERO
+                    }
                     onChange(
                         items + InvoiceItemDto(
                             productStockId = p.productStockId, productId = p.id, productUnitId = u?.id,
-                            productName = p.name, unitName = u?.unitName ?: "حبة", factor = u?.factor ?: 1.0,
-                            quantity = 1.0, price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0)
+                            productName = p.name, unitName = u?.unitName ?: "حبة", factor = factorBd.toDouble(),
+                            quantity = 1.0, price = priceBd.toDouble(),
+                            factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                            quantityDecimal = "1",
+                            priceDecimal = priceBd.stripTrailingZeros().toPlainString(),
+                            discountDecimal = "0"
                         )
                     )
                 },
@@ -1399,15 +1473,27 @@ private fun InvoiceItemsEditor(
         val effectiveCfg = lineCfg ?: prodCfg ?: headerTaxConfig
         val effectiveExempt = partnerTaxExempt || (row.isTaxExempt == true) || (selectedProd?.isTaxExempt == true) ||
             (effectiveCfg?.taxType?.equals("EXEMPT", ignoreCase = true) == true)
+        val rowQtyBd = MoneyMath.resolveDtoDecimal(row.quantity, row.quantityDecimal)
+        val rowPriceBd = MoneyMath.resolveDtoDecimal(row.price, row.priceDecimal)
+        val rowDiscBd = MoneyMath.resolveDtoDecimal(row.discount, row.discountDecimal)
+        val rowRateBd = if (effectiveExempt) BigDecimal.ZERO else when {
+            effectiveCfg != null -> MoneyMath.resolveDtoDecimal(effectiveCfg.rate, effectiveCfg.rateDecimal)
+            row.taxRate != null || !row.taxRateDecimal.isNullOrBlank() -> MoneyMath.resolveOptionalDtoDecimal(row.taxRate, row.taxRateDecimal) ?: BigDecimal("0.15")
+            else -> BigDecimal("0.15")
+        }
         val lineCalc = TaxMath.computeLineTax(
             LineTaxInput(
-                quantity = row.quantity,
-                price = row.price,
-                discount = row.discount,
-                taxRate = if (effectiveExempt) 0.0 else (effectiveCfg?.rate ?: row.taxRate ?: 0.15),
+                quantity = rowQtyBd.toDouble(),
+                price = rowPriceBd.toDouble(),
+                discount = rowDiscBd.toDouble(),
+                taxRate = rowRateBd.toDouble(),
                 isInclusive = effectiveCfg?.let { it.calculationMode == "INCLUSIVE" } ?: (row.isTaxInclusive == true),
                 isExempt = effectiveExempt,
-                taxType = if (effectiveExempt) "EXEMPT" else (effectiveCfg?.taxType ?: row.taxType ?: "VAT")
+                taxType = if (effectiveExempt) "EXEMPT" else (effectiveCfg?.taxType ?: row.taxType ?: "VAT"),
+                quantityBd = rowQtyBd,
+                priceBd = rowPriceBd,
+                discountBd = rowDiscBd,
+                taxRateBd = rowRateBd
             )
         )
         val lineNet = lineCalc.netAmount
@@ -1440,11 +1526,21 @@ private fun InvoiceItemsEditor(
                         },
                         onSelect = { p ->
                             val u = p.units.firstOrNull()
+                            val factorBd = MoneyMath.resolveOptionalDtoDecimal(u?.factor, u?.factorDecimal) ?: BigDecimal.ONE
+                            val priceBd = if (isPurchase) {
+                                MoneyMath.resolveOptionalDtoDecimal(u?.purchasePrice, u?.purchasePriceDecimal) ?: BigDecimal.ZERO
+                            } else {
+                                MoneyMath.resolveOptionalDtoDecimal(u?.salePrice, u?.salePriceDecimal) ?: BigDecimal.ZERO
+                            }
                             onChange(items.toMutableList().also {
                                 it[idx] = row.copy(
                                     productStockId = p.productStockId, productId = p.id, productUnitId = u?.id,
-                                    productName = p.name, unitName = u?.unitName ?: "حبة", factor = u?.factor ?: 1.0,
-                                    price = if (isPurchase) (u?.purchasePrice ?: 0.0) else (u?.salePrice ?: 0.0),
+                                    productName = p.name, unitName = u?.unitName ?: "حبة", factor = factorBd.toDouble(),
+                                    price = priceBd.toDouble(),
+                                    factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                                    priceDecimal = priceBd.stripTrailingZeros().toPlainString(),
+                                    taxableAmountDecimal = null,
+                                    taxAmountDecimal = null,
                                     batchId = null, batchNo = null, expiryDate = null
                                 )
                             })
@@ -1477,10 +1573,20 @@ private fun InvoiceItemsEditor(
                             FilterChip(
                                 selected = row.unitName == u.unitName,
                                 onClick = {
+                                    val factorBd = MoneyMath.resolveDtoDecimal(u.factor, u.factorDecimal)
+                                    val priceBd = if (isPurchase) {
+                                        MoneyMath.resolveDtoDecimal(u.purchasePrice, u.purchasePriceDecimal)
+                                    } else {
+                                        MoneyMath.resolveDtoDecimal(u.salePrice, u.salePriceDecimal)
+                                    }
                                     onChange(items.toMutableList().also {
                                         it[idx] = row.copy(
-                                            productUnitId = u.id, unitName = u.unitName, factor = u.factor,
-                                            price = if (isPurchase) u.purchasePrice else u.salePrice
+                                            productUnitId = u.id, unitName = u.unitName, factor = factorBd.toDouble(),
+                                            price = priceBd.toDouble(),
+                                            factorDecimal = factorBd.stripTrailingZeros().toPlainString(),
+                                            priceDecimal = priceBd.stripTrailingZeros().toPlainString(),
+                                            taxableAmountDecimal = null,
+                                            taxAmountDecimal = null
                                         )
                                     })
                                 },
@@ -1492,22 +1598,55 @@ private fun InvoiceItemsEditor(
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
                     CompactTextField(
-                        value = row.quantity.toString(),
-                        onValueChange = { v -> onChange(items.toMutableList().also { it[idx] = row.copy(quantity = v.toDoubleOrNull() ?: 0.0) }) },
+                        value = row.quantityDecimal?.takeIf { it.isNotBlank() } ?: row.quantity.toString(),
+                        onValueChange = { v ->
+                            val clean = v.trim()
+                            val bd = MoneyMath.bdOrNull(clean)
+                            onChange(items.toMutableList().also {
+                                it[idx] = row.copy(
+                                    quantity = bd?.toDouble() ?: 0.0,
+                                    quantityDecimal = clean,
+                                    taxableAmountDecimal = null,
+                                    taxAmountDecimal = null
+                                )
+                            })
+                        },
                         label = "الكمية",
                         keyboardType = KeyboardType.Decimal,
                         modifier = Modifier.weight(1f)
                     )
                     CompactTextField(
-                        value = row.price.toString(),
-                        onValueChange = { v -> onChange(items.toMutableList().also { it[idx] = row.copy(price = v.toDoubleOrNull() ?: 0.0) }) },
+                        value = row.priceDecimal?.takeIf { it.isNotBlank() } ?: row.price.toString(),
+                        onValueChange = { v ->
+                            val clean = v.trim()
+                            val bd = MoneyMath.bdOrNull(clean)
+                            onChange(items.toMutableList().also {
+                                it[idx] = row.copy(
+                                    price = bd?.toDouble() ?: 0.0,
+                                    priceDecimal = clean,
+                                    taxableAmountDecimal = null,
+                                    taxAmountDecimal = null
+                                )
+                            })
+                        },
                         label = "السعر",
                         keyboardType = KeyboardType.Decimal,
                         modifier = Modifier.weight(1f)
                     )
                     CompactTextField(
-                        value = row.discount.toString(),
-                        onValueChange = { v -> onChange(items.toMutableList().also { it[idx] = row.copy(discount = v.toDoubleOrNull() ?: 0.0) }) },
+                        value = row.discountDecimal?.takeIf { it.isNotBlank() } ?: row.discount.toString(),
+                        onValueChange = { v ->
+                            val clean = v.trim()
+                            val bd = MoneyMath.bdOrNull(clean)
+                            onChange(items.toMutableList().also {
+                                it[idx] = row.copy(
+                                    discount = bd?.toDouble() ?: 0.0,
+                                    discountDecimal = clean,
+                                    taxableAmountDecimal = null,
+                                    taxAmountDecimal = null
+                                )
+                            })
+                        },
                         label = "الخصم",
                         keyboardType = KeyboardType.Decimal,
                         modifier = Modifier.weight(1f)
@@ -1541,7 +1680,13 @@ private fun InvoiceItemsEditor(
                                 onChange(items.toMutableList().also {
                                     it[idx] = row.copy(
                                         taxConfigId = tc?.id,
-                                        isTaxExempt = if (tc?.taxType?.equals("EXEMPT", true) == true) true else null
+                                        taxRate = tc?.rate,
+                                        taxRateDecimal = tc?.let { cfg -> cfg.rateDecimal ?: cfg.rate.toString() },
+                                        taxType = tc?.taxType,
+                                        isTaxInclusive = tc?.let { cfg -> cfg.calculationMode == "INCLUSIVE" },
+                                        isTaxExempt = if (tc?.taxType?.equals("EXEMPT", true) == true) true else null,
+                                        taxableAmountDecimal = null,
+                                        taxAmountDecimal = null
                                     )
                                 })
                             },
@@ -1552,7 +1697,11 @@ private fun InvoiceItemsEditor(
                             onClick = {
                                 val nextExempt = !(row.isTaxExempt == true)
                                 onChange(items.toMutableList().also {
-                                    it[idx] = row.copy(isTaxExempt = if (nextExempt) true else null)
+                                    it[idx] = row.copy(
+                                        isTaxExempt = if (nextExempt) true else null,
+                                        taxableAmountDecimal = null,
+                                        taxAmountDecimal = null
+                                    )
                                 })
                             },
                             label = { Text("معفى", style = MaterialTheme.typography.labelSmall) },

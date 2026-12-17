@@ -29,7 +29,9 @@ import com.example.ui.PermissionAction
 import com.example.ui.components.*
 import com.example.ui.hasPermission
 import com.example.ui.theme.*
+import com.example.util.MoneyMath
 import com.example.util.PrintHelper
+import java.math.BigDecimal
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -66,7 +68,7 @@ fun ProductBatchesScreen(state: AccountingUiState, vm: AccountingViewModel) {
         var batchNo by remember(initial) { mutableStateOf(initial.batchNo) }
         var mfgDate by remember(initial) { mutableStateOf(initial.manufacturingDate ?: "") }
         var expiryDate by remember(initial) { mutableStateOf(initial.expiryDate ?: "") }
-        var qtyStr by remember(initial) { mutableStateOf(initial.remainingQtyBase.toString()) }
+        var qtyStr by remember(initial) { mutableStateOf(initial.remainingQtyBaseDecimal?.takeIf { it.isNotBlank() } ?: initial.remainingQtyBase.toString()) }
         var status by remember(initial) { mutableStateOf(if (initial.status == "BLOCKED") "BLOCKED" else "ACTIVE") }
 
         BackHandler { editingBatch = null }
@@ -171,7 +173,11 @@ fun ProductBatchesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         Button(
                             onClick = {
                                 if (batchNo.isNotBlank()) {
-                                    val qty = qtyStr.toDoubleOrNull() ?: initial.remainingQtyBase
+                                    val qtyBd = MoneyMath.bdOrNull(qtyStr) ?: MoneyMath.resolveDtoDecimal(initial.remainingQtyBase, initial.remainingQtyBaseDecimal)
+                                    val qtyDecimal = qtyBd.stripTrailingZeros().toPlainString()
+                                    val unitCostBd = MoneyMath.resolveDtoDecimal(initial.unitCostBase, initial.unitCostBaseDecimal)
+                                    val unitCostDecimal = initial.unitCostBaseDecimal?.takeIf { it.isNotBlank() }
+                                        ?: unitCostBd.stripTrailingZeros().toPlainString()
                                     vm.saveBatchMetadata(
                                         initial.copy(
                                             productId = productId,
@@ -179,8 +185,11 @@ fun ProductBatchesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                                             batchNo = batchNo.trim(),
                                             manufacturingDate = mfgDate.ifBlank { null },
                                             expiryDate = expiryDate.ifBlank { null },
-                                            receivedQtyBase = if (initial.id == 0) qty else initial.receivedQtyBase,
-                                            remainingQtyBase = if (initial.id == 0) qty else initial.remainingQtyBase,
+                                            receivedQtyBase = if (initial.id == 0) qtyBd.toDouble() else initial.receivedQtyBase,
+                                            remainingQtyBase = if (initial.id == 0) qtyBd.toDouble() else initial.remainingQtyBase,
+                                            receivedQtyBaseDecimal = if (initial.id == 0) qtyDecimal else initial.receivedQtyBaseDecimal,
+                                            remainingQtyBaseDecimal = if (initial.id == 0) qtyDecimal else initial.remainingQtyBaseDecimal,
+                                            unitCostBaseDecimal = unitCostDecimal,
                                             status = status
                                         )
                                     )

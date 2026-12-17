@@ -622,7 +622,8 @@ fun JournalEntriesScreen(state: AccountingUiState, vm: AccountingViewModel) {
                                                             currencyId = je.currencyId,
                                                             exchangeRate = je.exchangeRate,
                                                             branchId = je.branchId,
-                                                            lines = je.lines
+                                                            lines = je.lines,
+                                                            exchangeRateDecimal = je.exchangeRateDecimal
                                                         )
                                                     },
                                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
@@ -715,13 +716,15 @@ private fun ManualJournalEntryDialog(
     var description by remember { mutableStateOf(initial.description) }
     var referenceNo by remember { mutableStateOf(initial.referenceNo ?: "") }
     var currencyId by remember { mutableIntStateOf(initial.currencyId) }
-    var exchangeRateStr by remember { mutableStateOf(initial.exchangeRate.toString()) }
+    var exchangeRateStr by remember { mutableStateOf(initial.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: initial.exchangeRate.toString()) }
     var lines by remember { mutableStateOf(initial.lines) }
     var localError by remember { mutableStateOf<String?>(null) }
 
-    val totalDebit = MoneyMath.sum(lines.map { it.debit })
-    val totalCredit = MoneyMath.sum(lines.map { it.credit })
-    val balanced = MoneyMath.areBalanced(totalDebit, totalCredit) && MoneyMath.isPositive(totalDebit)
+    val totalDebitBd = MoneyMath.sumBd(lines.map { MoneyMath.resolveDtoDecimal(it.debit, it.debitDecimal) }, 2)
+    val totalCreditBd = MoneyMath.sumBd(lines.map { MoneyMath.resolveDtoDecimal(it.credit, it.creditDecimal) }, 2)
+    val totalDebit = totalDebitBd.toDouble()
+    val totalCredit = totalCreditBd.toDouble()
+    val balanced = MoneyMath.areBalanced(totalDebitBd, totalCreditBd) && MoneyMath.isPositive(totalDebitBd)
     val selCurrency = currencies.firstOrNull { it.id == currencyId }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -750,7 +753,7 @@ private fun ManualJournalEntryDialog(
                             optionLabel = { "${it.name} (${it.code})" },
                             onSelect = {
                                 currencyId = it.id
-                                exchangeRateStr = if (it.isDefault) "1.0" else it.exchangeRate.toString()
+                                exchangeRateStr = if (it.isDefault) "1.0" else (it.exchangeRateDecimal?.takeIf { s -> s.isNotBlank() } ?: it.exchangeRate.toString())
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -804,12 +807,24 @@ private fun ManualJournalEntryDialog(
                                     }
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val curDebitBd = MoneyMath.resolveDtoDecimal(row.debit, row.debitDecimal)
+                                    val curCreditBd = MoneyMath.resolveDtoDecimal(row.credit, row.creditDecimal)
                                     CompactTextField(
-                                        value = if (row.debit == 0.0) "" else row.debit.toString(),
+                                        value = row.debitDecimal?.takeIf {
+                                            it.isNotBlank() && it != "0" && it != "0.0" && it != "0.00"
+                                        } ?: if (curDebitBd.compareTo(java.math.BigDecimal.ZERO) == 0) "" else curDebitBd.stripTrailingZeros().toPlainString(),
                                         onValueChange = { v ->
-                                            val num = v.toDoubleOrNull() ?: 0.0
+                                            val clean = v.trim()
+                                            val bd = MoneyMath.bdOrNull(clean)
+                                            val num = bd?.toDouble() ?: 0.0
+                                            val hasPos = bd != null && bd.compareTo(java.math.BigDecimal.ZERO) > 0
                                             lines = lines.toMutableList().also {
-                                                it[idx] = row.copy(debit = num, credit = if (num > 0) 0.0 else row.credit)
+                                                it[idx] = row.copy(
+                                                    debit = num,
+                                                    debitDecimal = clean.ifBlank { "0" },
+                                                    credit = if (hasPos) 0.0 else row.credit,
+                                                    creditDecimal = if (hasPos) "0" else row.creditDecimal
+                                                )
                                             }
                                         },
                                         label = "مدين",
@@ -817,11 +832,21 @@ private fun ManualJournalEntryDialog(
                                         modifier = Modifier.weight(1f)
                                     )
                                     CompactTextField(
-                                        value = if (row.credit == 0.0) "" else row.credit.toString(),
+                                        value = row.creditDecimal?.takeIf {
+                                            it.isNotBlank() && it != "0" && it != "0.0" && it != "0.00"
+                                        } ?: if (curCreditBd.compareTo(java.math.BigDecimal.ZERO) == 0) "" else curCreditBd.stripTrailingZeros().toPlainString(),
                                         onValueChange = { v ->
-                                            val num = v.toDoubleOrNull() ?: 0.0
+                                            val clean = v.trim()
+                                            val bd = MoneyMath.bdOrNull(clean)
+                                            val num = bd?.toDouble() ?: 0.0
+                                            val hasPos = bd != null && bd.compareTo(java.math.BigDecimal.ZERO) > 0
                                             lines = lines.toMutableList().also {
-                                                it[idx] = row.copy(credit = num, debit = if (num > 0) 0.0 else row.debit)
+                                                it[idx] = row.copy(
+                                                    credit = num,
+                                                    creditDecimal = clean.ifBlank { "0" },
+                                                    debit = if (hasPos) 0.0 else row.debit,
+                                                    debitDecimal = if (hasPos) "0" else row.debitDecimal
+                                                )
                                             }
                                         },
                                         label = "دائن",
@@ -857,13 +882,15 @@ private fun ManualJournalEntryDialog(
                             } else if (lines.size < 2 || lines.any { it.accountId <= 0 }) {
                                 localError = "يجب تحديد حسابين صحيحين على الأقل"
                             } else {
+                                val fxBd = MoneyMath.bdOrNull(exchangeRateStr) ?: java.math.BigDecimal.ONE
                                 onSave(
                                     initial.copy(
                                         date = date,
                                         description = description.trim(),
                                         referenceNo = referenceNo.trim().ifBlank { null },
                                         currencyId = currencyId,
-                                        exchangeRate = exchangeRateStr.toDoubleOrNull() ?: 1.0,
+                                        exchangeRate = fxBd.toDouble(),
+                                        exchangeRateDecimal = exchangeRateStr.trim().ifBlank { null },
                                         lines = lines
                                     )
                                 )

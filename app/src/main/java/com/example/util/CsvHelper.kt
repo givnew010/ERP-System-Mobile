@@ -23,12 +23,14 @@ object CsvHelper {
         ) lines.drop(1) else lines
         return data.mapNotNull { cols ->
             val name = cols.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val openBd = MoneyMath.bdOrNull(cols.getOrNull(3)) ?: java.math.BigDecimal.ZERO
             CustomerDto(
                 name = name,
                 phone = cols.getOrNull(1),
                 address = cols.getOrNull(2),
-                openingBalance = cols.getOrNull(3)?.toDoubleOrNull() ?: 0.0,
-                balanceType = cols.getOrNull(4)?.ifBlank { "debit" } ?: "debit"
+                openingBalance = openBd.toDouble(),
+                balanceType = cols.getOrNull(4)?.ifBlank { "debit" } ?: "debit",
+                openingBalanceDecimal = MoneyMath.formatDecimal(openBd)
             )
         }
     }
@@ -39,12 +41,14 @@ object CsvHelper {
         ) lines.drop(1) else lines
         return data.mapNotNull { cols ->
             val name = cols.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val openBd = MoneyMath.bdOrNull(cols.getOrNull(3)) ?: java.math.BigDecimal.ZERO
             SupplierDto(
                 name = name,
                 phone = cols.getOrNull(1),
                 address = cols.getOrNull(2),
-                openingBalance = cols.getOrNull(3)?.toDoubleOrNull() ?: 0.0,
-                balanceType = cols.getOrNull(4)?.ifBlank { "credit" } ?: "credit"
+                openingBalance = openBd.toDouble(),
+                balanceType = cols.getOrNull(4)?.ifBlank { "credit" } ?: "credit",
+                openingBalanceDecimal = MoneyMath.formatDecimal(openBd)
             )
         }
     }
@@ -55,23 +59,28 @@ object CsvHelper {
         ) lines.drop(1) else lines
         return data.mapNotNull { cols ->
             val name = cols.getOrNull(0)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val salePrice = cols.getOrNull(2)?.toDoubleOrNull() ?: 100.0
-            val purchasePrice = cols.getOrNull(3)?.toDoubleOrNull() ?: 70.0
-            val qty = cols.getOrNull(4)?.toDoubleOrNull() ?: 0.0
+            val saleBd = MoneyMath.bdOrNull(cols.getOrNull(2)) ?: java.math.BigDecimal("100.00")
+            val purchaseBd = MoneyMath.bdOrNull(cols.getOrNull(3)) ?: java.math.BigDecimal("70.00")
+            val qtyBd = MoneyMath.bdOrNull(cols.getOrNull(4)) ?: java.math.BigDecimal.ZERO
             ProductDto(
                 name = name,
                 barcode = cols.getOrNull(1),
                 categoryId = defaultCategoryId,
                 warehouseId = 1,
-                currentQuantity = qty,
+                currentQuantity = qtyBd.toDouble(),
+                currentQuantityDecimal = MoneyMath.formatDecimal(qtyBd),
                 units = listOf(
                     ProductUnitDto(
                         unitId = defaultUnitId,
                         isBaseUnit = true,
                         factor = 1.0,
-                        salePrice = salePrice,
-                        purchasePrice = purchasePrice,
-                        costPrice = purchasePrice
+                        salePrice = saleBd.toDouble(),
+                        purchasePrice = purchaseBd.toDouble(),
+                        costPrice = purchaseBd.toDouble(),
+                        factorDecimal = "1",
+                        salePriceDecimal = MoneyMath.formatDecimal(saleBd),
+                        purchasePriceDecimal = MoneyMath.formatDecimal(purchaseBd),
+                        costPriceDecimal = MoneyMath.formatDecimal(purchaseBd)
                     )
                 )
             )

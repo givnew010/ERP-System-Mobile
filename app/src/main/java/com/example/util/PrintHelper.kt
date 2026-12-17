@@ -50,8 +50,12 @@ object PrintHelper {
     }
 
     private fun fmt(v: Double): String = MoneyMath.formatDecimal(MoneyMath.bd(v))
-    private fun fmtPct(rate: Double): String {
-        val bd = java.math.BigDecimal.valueOf(rate).multiply(java.math.BigDecimal(100)).stripTrailingZeros()
+    private fun fmtDec(decimalStr: String?, fallback: Double, minScale: Int = 2): String =
+        MoneyMath.formatDecimal(MoneyMath.resolveDtoDecimal(fallback, decimalStr), minScale)
+    private fun fmtPct(rate: Double, rateDecimal: String? = null): String {
+        val bd = MoneyMath.resolveDtoDecimal(rate, rateDecimal)
+            .multiply(java.math.BigDecimal(100))
+            .stripTrailingZeros()
         return if (bd.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
     }
 
@@ -71,7 +75,12 @@ object PrintHelper {
         note: String?,
         taxName: String? = null,
         taxRate: Double? = null,
-        isTaxExempt: Boolean = false
+        isTaxExempt: Boolean = false,
+        totalAmountDecimal: String? = null,
+        discountTotalDecimal: String? = null,
+        taxAmountDecimal: String? = null,
+        netAmountDecimal: String? = null,
+        taxRateDecimal: String? = null
     ): String {
         val payAr = when (paymentType) {
             "cash" -> "نقداً"
@@ -95,27 +104,33 @@ object PrintHelper {
         val resolvedTaxLabel = when {
             isTaxExempt -> "ضريبة (معفى 0%)"
             !taxName.isNullOrBlank() && taxRate != null -> {
-                val pct = fmtPct(taxRate)
+                val pct = fmtPct(taxRate, taxRateDecimal)
                 "${escapeHtml(taxName)} ($pct%)"
             }
             taxRate != null -> {
-                val pct = fmtPct(taxRate)
+                val pct = fmtPct(taxRate, taxRateDecimal)
                 "الضريبة ($pct%)"
             }
             else -> "الضريبة"
         }
 
         val rowsHtml = items.mapIndexed { idx, it ->
-            val lineNet = (it.taxableAmount + it.taxAmount).takeIf { n -> n > 0.0 } ?: ((it.quantity * it.price) - it.discount)
+            val qtyBd = MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal)
+            val priceBd = MoneyMath.resolveDtoDecimal(it.price, it.priceDecimal)
+            val discBd = MoneyMath.resolveDtoDecimal(it.discount, it.discountDecimal)
+            val taxableBd = MoneyMath.resolveDtoDecimal(it.taxableAmount, it.taxableAmountDecimal)
+            val taxBd = MoneyMath.resolveDtoDecimal(it.taxAmount, it.taxAmountDecimal)
+            val snapshotNet = taxableBd.add(taxBd)
+            val lineNetBd = if (snapshotNet > java.math.BigDecimal.ZERO) snapshotNet else qtyBd.multiply(priceBd).subtract(discBd)
             """
             <tr>
               <td>${idx + 1}</td>
               <td>${escapeHtml(it.productName)}</td>
               <td>${escapeHtml(it.unitName)}</td>
-              <td>${fmt(it.quantity)}</td>
-              <td>${fmt(it.price)}</td>
-              <td>${fmt(it.discount)}</td>
-              <td>${fmt(lineNet)}</td>
+              <td>${MoneyMath.formatDecimal(qtyBd, 2)}</td>
+              <td>${MoneyMath.formatDecimal(priceBd, 2)}</td>
+              <td>${MoneyMath.formatDecimal(discBd, 2)}</td>
+              <td>${MoneyMath.formatDecimal(lineNetBd, 2)}</td>
             </tr>
             """.trimIndent()
         }.joinToString("\n")
@@ -164,10 +179,10 @@ object PrintHelper {
             <tbody>$rowsHtml</tbody>
           </table>
           <div class="totals">
-            <div><span>الإجمالي قبل الخصم:</span><span>${fmt(totalAmount)}</span></div>
-            <div><span>إجمالي الخصم:</span><span>${fmt(discountTotal)}</span></div>
-            <div><span>$resolvedTaxLabel:</span><span>${fmt(taxAmount)}</span></div>
-            <div class="net"><span>الصافي المستحق:</span><span>${fmt(netAmount)} ر.س</span></div>
+            <div><span>الإجمالي قبل الخصم:</span><span>${fmtDec(totalAmountDecimal, totalAmount)}</span></div>
+            <div><span>إجمالي الخصم:</span><span>${fmtDec(discountTotalDecimal, discountTotal)}</span></div>
+            <div><span>$resolvedTaxLabel:</span><span>${fmtDec(taxAmountDecimal, taxAmount)}</span></div>
+            <div class="net"><span>الصافي المستحق:</span><span>${fmtDec(netAmountDecimal, netAmount)} ر.س</span></div>
           </div>
         </body>
         </html>
@@ -189,7 +204,10 @@ object PrintHelper {
         status: String,
         referenceNo: String?,
         note: String?,
-        allocations: List<VoucherAllocationDto> = emptyList()
+        allocations: List<VoucherAllocationDto> = emptyList(),
+        exchangeRateDecimal: String? = null,
+        amountDecimal: String? = null,
+        baseAmountDecimal: String? = null
     ): String {
         val payAr = when (paymentMethod) {
             "cash" -> "نقداً"
@@ -219,8 +237,8 @@ object PrintHelper {
                   <td>${i + 1}</td>
                   <td>#${a.invoiceNo}</td>
                   <td>${escapeHtml(a.invoiceDate)}</td>
-                  <td>${fmt(a.invoiceNetAmount)}</td>
-                  <td>${fmt(a.allocatedAmount)} $safeCurr</td>
+                  <td>${fmtDec(a.invoiceNetAmountDecimal, a.invoiceNetAmount)}</td>
+                  <td>${fmtDec(a.allocatedAmountDecimal, a.allocatedAmount)} $safeCurr</td>
                 </tr>
                 """.trimIndent()
             }.joinToString("\n")
@@ -272,9 +290,9 @@ object PrintHelper {
           </div>
           $allocHtml
           <div class="amount-box">
-            <div class="main-amt"><span>المبلغ:</span><span>${fmt(amount)} $safeCurr</span></div>
-            <div><span>سعر الصرف:</span><span>${fmt(exchangeRate)}</span></div>
-            <div><span>المقابل بالعملة الأساسية:</span><span>${fmt(baseAmount)} ر.س</span></div>
+            <div class="main-amt"><span>المبلغ:</span><span>${fmtDec(amountDecimal, amount)} $safeCurr</span></div>
+            <div><span>سعر الصرف:</span><span>${fmtDec(exchangeRateDecimal, exchangeRate)}</span></div>
+            <div><span>المقابل بالعملة الأساسية:</span><span>${fmtDec(baseAmountDecimal, baseAmount)} ر.س</span></div>
           </div>
         </body>
         </html>
@@ -297,12 +315,17 @@ object PrintHelper {
         val taxLabel = when {
             exp.isTaxExempt == true -> "الضريبة (معفى)"
             !exp.taxName.isNullOrBlank() && exp.taxRate != null -> {
-                val pct = fmtPct(exp.taxRate)
+                val pct = fmtPct(exp.taxRate, exp.taxRateDecimal)
                 "${escapeHtml(exp.taxName)} ($pct%)"
             }
             else -> "الضريبة"
         }
-        val basePreTax = if (exp.taxableAmount > 0.0) exp.taxableAmount else exp.amount
+        val taxableBd = MoneyMath.resolveDtoDecimal(exp.taxableAmount, exp.taxableAmountDecimal)
+        val preTaxStr = if (taxableBd > java.math.BigDecimal.ZERO) {
+            MoneyMath.formatDecimal(taxableBd)
+        } else {
+            fmtDec(exp.amountDecimal, exp.amount)
+        }
         return """
         <!DOCTYPE html>
         <html dir="rtl" lang="ar">
@@ -338,10 +361,10 @@ object PrintHelper {
             ${if (safeNote != null) "<div>البيان: $safeNote</div>" else ""}
           </div>
           <div class="totals">
-            <div><span>المبلغ قبل الضريبة:</span><span>${fmt(basePreTax)} $safeCurr</span></div>
-            <div><span>$taxLabel:</span><span>${fmt(exp.taxAmount)} $safeCurr</span></div>
-            <div class="net"><span>الإجمالي:</span><span>${fmt(exp.netAmount)} $safeCurr</span></div>
-            <div><span>المقابل بالأساسية (صرف ${fmt(exp.exchangeRate)}):</span><span>${fmt(exp.baseNetAmount)} ر.س</span></div>
+            <div><span>المبلغ قبل الضريبة:</span><span>$preTaxStr $safeCurr</span></div>
+            <div><span>$taxLabel:</span><span>${fmtDec(exp.taxAmountDecimal, exp.taxAmount)} $safeCurr</span></div>
+            <div class="net"><span>الإجمالي:</span><span>${fmtDec(exp.netAmountDecimal, exp.netAmount)} $safeCurr</span></div>
+            <div><span>المقابل بالأساسية (صرف ${fmtDec(exp.exchangeRateDecimal, exp.exchangeRate)}):</span><span>${fmtDec(exp.baseNetAmountDecimal, exp.baseNetAmount)} ر.س</span></div>
           </div>
         </body>
         </html>
@@ -360,8 +383,8 @@ object PrintHelper {
             <tr>
               <td>${idx + 1}</td>
               <td>${escapeHtml(l.accountCode)} - ${escapeHtml(l.accountName)}</td>
-              <td>${fmt(l.debit)}</td>
-              <td>${fmt(l.credit)}</td>
+              <td>${fmtDec(l.debitDecimal, l.debit)}</td>
+              <td>${fmtDec(l.creditDecimal, l.credit)}</td>
               <td>${escapeHtml(l.note ?: "")}</td>
             </tr>
             """.trimIndent()
@@ -401,7 +424,7 @@ object PrintHelper {
           <table>
             <thead><tr><th>#</th><th>الحساب</th><th>مدين</th><th>دائن</th><th>ملاحظة</th></tr></thead>
             <tbody>$rows</tbody>
-            <tfoot><tr><td colspan="2">الإجمالي</td><td>${fmt(je.totalDebit)}</td><td>${fmt(je.totalCredit)}</td><td></td></tr></tfoot>
+            <tfoot><tr><td colspan="2">الإجمالي</td><td>${fmtDec(je.totalDebitDecimal, je.totalDebit)}</td><td>${fmtDec(je.totalCreditDecimal, je.totalCredit)}</td><td></td></tr></tfoot>
           </table>
         </body>
         </html>
@@ -416,9 +439,9 @@ object PrintHelper {
               <td>#${l.entryNo}</td>
               <td>${escapeHtml(l.date)}</td>
               <td>${escapeHtml(l.description)}</td>
-              <td>${fmt(l.debit)}</td>
-              <td>${fmt(l.credit)}</td>
-              <td><b>${fmt(l.runningBalance)}</b></td>
+              <td>${fmtDec(l.debitDecimal, l.debit)}</td>
+              <td>${fmtDec(l.creditDecimal, l.credit)}</td>
+              <td><b>${fmtDec(l.runningBalanceDecimal, l.runningBalance)}</b></td>
             </tr>
             """.trimIndent()
         }
@@ -439,10 +462,10 @@ object PrintHelper {
         <body>
           <h2>$safeCompany - كشف حساب: ${escapeHtml(ledger.account.code)} ${escapeHtml(ledger.account.name)}</h2>
           <div class="summary">
-            <div>الرصيد الافتتاحي للفترة: <b>${fmt(ledger.openingBalance)}</b></div>
-            <div>إجمالي مدين: <b>${fmt(ledger.totalDebit)}</b></div>
-            <div>إجمالي دائن: <b>${fmt(ledger.totalCredit)}</b></div>
-            <div>الرصيد الختامي: <b>${fmt(ledger.closingBalance)}</b></div>
+            <div>الرصيد الافتتاحي للفترة: <b>${fmtDec(ledger.openingBalanceDecimal, ledger.openingBalance)}</b></div>
+            <div>إجمالي مدين: <b>${fmtDec(ledger.totalDebitDecimal, ledger.totalDebit)}</b></div>
+            <div>إجمالي دائن: <b>${fmtDec(ledger.totalCreditDecimal, ledger.totalCredit)}</b></div>
+            <div>الرصيد الختامي: <b>${fmtDec(ledger.closingBalanceDecimal, ledger.closingBalance)}</b></div>
           </div>
           <table>
             <thead><tr><th>القيد</th><th>التاريخ</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد الجاري</th></tr></thead>

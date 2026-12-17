@@ -436,7 +436,11 @@ export function mapJournalEntryDto(je: any) {
 
 export async function getJournalEntries(branchId?: number | null) {
   const list = await prisma.journalEntry.findMany({
-    where: branchId ? { branchId } : {},
+    where: branchId
+      ? {
+          OR: [{ branchId }, { lines: { some: { branchId } } }],
+        }
+      : {},
     include: { lines: { include: { account: true } } },
     orderBy: { id: 'desc' },
   });
@@ -477,14 +481,42 @@ export async function saveManualJournalEntry(
     const dt = toUtcDateOnly(input.date);
     const period = await findFinancialPeriodForDate(dt, tx);
     const fxInputDec = resolveDecInput(input.exchangeRate, input.exchangeRateDecimal, 1);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+    const { currency, exchangeRateDec: resolvedFxDec } = await resolveCurrencyAndRate(
       input.currencyId,
-      fxInputDec.toNumber(),
+      fxInputDec,
       tx
     );
-    const fxRateDec = fxInputDec.gt(0) && !currency.isDefault ? fxInputDec : dec(fxRate);
+    const fxRateDec = fxInputDec.gt(0) && !currency.isDefault ? fxInputDec : resolvedFxDec;
+    const fxRateStoredDec = fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
     const curScale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const isForeign = !currency.isDefault;
+
+    const distinctLineBranches = Array.from(
+      new Set(
+        input.lines
+          .map((l) => l.branchId)
+          .filter((b): b is number => b !== null && b !== undefined)
+      )
+    );
+    const isMultiBranch = distinctLineBranches.length > 1;
+    let existingForUpdate: any = null;
+    if (id && id > 0) {
+      existingForUpdate = await tx.journalEntry.findUnique({ where: { id } });
+      if (!existingForUpdate) throw new DomainError(404, 'القيد المحاسبي غير موجود');
+      if (existingForUpdate.status !== 'draft') {
+        throw new DomainError(400, 'لا يمكن تعديل قيد مرحل أو معكوس');
+      }
+      if ((existingForUpdate.sourceType ?? 'MANUAL') !== 'MANUAL') {
+        throw new DomainError(400, 'لا يمكن تعديل القيود التلقائية يدوياً');
+      }
+    }
+    const headerBranch: number | null = isMultiBranch
+      ? null
+      : existingForUpdate
+      ? (input.branchId !== undefined ? input.branchId : existingForUpdate.branchId) ??
+        distinctLineBranches[0] ??
+        1
+      : input.branchId ?? distinctLineBranches[0] ?? 1;
 
     const preparedLines = [];
     for (const [idx, l] of input.lines.entries()) {
@@ -521,31 +553,23 @@ export async function saveManualJournalEntry(
 
       preparedLines.push({
         accountId: acc.id,
-        debit: dDec.toNumber(),
-        credit: cDec.toNumber(),
+        debit: dDec,
+        credit: cDec,
         currencyId: currency.id,
-        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-        foreignDebit: fDebitDec.toNumber(),
-        foreignCredit: fCreditDec.toNumber(),
+        exchangeRate: fxRateStoredDec,
+        foreignDebit: fDebitDec,
+        foreignCredit: fCreditDec,
         customerId: l.customerId ?? null,
         supplierId: l.supplierId ?? null,
         invoiceNo: l.invoiceNo ?? null,
-        branchId: l.branchId ?? input.branchId ?? 1,
+        branchId: l.branchId ?? headerBranch,
         note: l.note ?? null,
       });
     }
 
-    if (id && id > 0) {
-      const existing = await tx.journalEntry.findUnique({ where: { id } });
-      if (!existing) throw new DomainError(404, 'القيد المحاسبي غير موجود');
-      if (existing.status !== 'draft') {
-        throw new DomainError(400, 'لا يمكن تعديل قيد مرحل أو معكوس');
-      }
-      if ((existing.sourceType ?? 'MANUAL') !== 'MANUAL') {
-        throw new DomainError(400, 'لا يمكن تعديل القيود التلقائية يدوياً');
-      }
+    if (id && id > 0 && existingForUpdate) {
+      const existing = existingForUpdate;
       const entryNo = existing.entryNo ?? (await nextSequence('journal_entry', tx));
-      const resolvedBranch = input.branchId ?? existing.branchId ?? 1;
       await tx.journalLine.deleteMany({ where: { journalEntryId: id } });
       await tx.journalEntry.update({
         where: { id },
@@ -556,9 +580,9 @@ export async function saveManualJournalEntry(
           referenceNo: input.referenceNo ?? null,
           financialPeriodId: period?.id ?? null,
           currencyId: currency.id,
-          exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-          branchId: resolvedBranch,
-          lines: { create: preparedLines.map((pl) => ({ ...pl, branchId: pl.branchId ?? resolvedBranch })) },
+          exchangeRate: fxRateStoredDec,
+          branchId: headerBranch,
+          lines: { create: preparedLines },
         },
       });
       await recordAuditLog('JournalEntry', 'UPDATE_DRAFT', userId, existing, { id, entryNo }, tx);
@@ -576,10 +600,10 @@ export async function saveManualJournalEntry(
           status: 'draft',
           financialPeriodId: period?.id ?? null,
           currencyId: currency.id,
-          exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+          exchangeRate: fxRateStoredDec,
           userId: userId ?? null,
           createdBy: actorName ?? null,
-          branchId: input.branchId ?? 1,
+          branchId: headerBranch,
           postedAt: null,
           lines: { create: preparedLines },
         },
@@ -852,12 +876,12 @@ export async function saveOpeningBalance(
       }
 
       const fxInDec = resolveDecInput(line.exchangeRate, line.exchangeRateDecimal, 1);
-      const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
+      const { currency, exchangeRateDec: resolvedFxDec } = await resolveCurrencyAndRate(
         line.currencyId,
-        fxInDec.toNumber(),
+        fxInDec,
         tx
       );
-      const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : dec(fxRate);
+      const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : resolvedFxDec;
       const curScale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
       const inDF = resolveDecInput(line.debitForeign ?? 0, line.debitForeignDecimal, 0);
       const inCF = resolveDecInput(line.creditForeign ?? 0, line.creditForeignDecimal, 0);
@@ -880,11 +904,11 @@ export async function saveOpeningBalance(
         customerId: line.customerId ?? null,
         supplierId: line.supplierId ?? null,
         currencyId: currency.id,
-        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-        debitForeign: dFDec.toNumber(),
-        creditForeign: cFDec.toNumber(),
-        debitBase: dBaseDec.toNumber(),
-        creditBase: cBaseDec.toNumber(),
+        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP),
+        debitForeign: dFDec,
+        creditForeign: cFDec,
+        debitBase: dBaseDec,
+        creditBase: cBaseDec,
         note: line.note ?? null,
       });
     }
@@ -1372,8 +1396,9 @@ export async function previewClosePeriod(periodId: number) {
   });
   const tbD = allPostedLines.reduce((s, l) => s.add(dec(l.debit)), new Prisma.Decimal(0));
   const tbC = allPostedLines.reduce((s, l) => s.add(dec(l.credit)), new Prisma.Decimal(0));
-  const tbDiff = tbD.sub(tbC).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-  const isTrialBalanceBalanced = Math.abs(tbDiff) <= 0.005;
+  const tbDiffDec = tbD.sub(tbC).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+  const tbDiff = tbDiffDec.toNumber();
+  const isTrialBalanceBalanced = tbDiffDec.abs().lte(new Prisma.Decimal('0.005'));
 
   const dateRange = { gte: period.startDate, lte: period.endDate };
   const [
@@ -1544,7 +1569,7 @@ export async function closeFiscalYear(
       if (creditNet.gt(0)) {
         closingLines.push({
           accountId: acc.id,
-          debit: creditNet.toNumber(),
+          debit: creditNet,
           credit: 0,
           note: `إقفال حساب ${acc.name} بنهاية ${fy.code}`,
         });
@@ -1552,7 +1577,7 @@ export async function closeFiscalYear(
         closingLines.push({
           accountId: acc.id,
           debit: 0,
-          credit: creditNet.abs().toNumber(),
+          credit: creditNet.abs(),
           note: `إقفال حساب ${acc.name} بنهاية ${fy.code}`,
         });
       }
@@ -1560,13 +1585,13 @@ export async function closeFiscalYear(
 
     let closingJournalEntryId: number | null = null;
     if (closingLines.length > 0) {
-      const netProfit = netProfitDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
-      if (Math.abs(netProfit) > 0) {
+      const netProfitRoundedDec = netProfitDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      if (!netProfitRoundedDec.isZero()) {
         closingLines.push({
           accountId: retainedAcc.id,
-          debit: netProfit < 0 ? Math.abs(netProfit) : 0,
-          credit: netProfit > 0 ? netProfit : 0,
-          note: netProfit >= 0 ? `ترحيل صافي ربح ${fy.code}` : `ترحيل صافي خسارة ${fy.code}`,
+          debit: netProfitRoundedDec.lt(0) ? netProfitRoundedDec.abs() : 0,
+          credit: netProfitRoundedDec.gt(0) ? netProfitRoundedDec : 0,
+          note: netProfitRoundedDec.gte(0) ? `ترحيل صافي ربح ${fy.code}` : `ترحيل صافي خسارة ${fy.code}`,
         });
       }
       const lastPeriodId = fy.periods.length > 0 ? fy.periods[fy.periods.length - 1].id : null;

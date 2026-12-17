@@ -27,6 +27,7 @@ import {
   assertUniqueBarcode,
   ensureStockWithUnits,
 } from '../services/inventoryPhase3Service';
+import { formatExactDec } from '../services/branchResolution';
 import phase2Routes from './phase2Routes';
 import phase3Routes from './phase3Routes';
 import phase4Routes from './phase4Routes';
@@ -1047,22 +1048,34 @@ router.get(
       orderBy: { id: 'asc' },
     });
     res.json(
-      lines.map((l) => ({
-        id: l.id,
-        accountId: l.accountId,
-        accountCode: l.account.code,
-        accountName: l.account.name,
-        debit: roundMoney(num(l.debit, 0)),
-        credit: roundMoney(num(l.credit, 0)),
-        currencyId: l.currencyId,
-        exchangeRate: num(l.exchangeRate, 1),
-        foreignDebit: roundMoney(num(l.foreignDebit, 0)),
-        foreignCredit: roundMoney(num(l.foreignCredit, 0)),
-        customerId: l.customerId,
-        supplierId: l.supplierId,
-        invoiceNo: l.invoiceNo,
-        note: l.note ?? l.journalEntry.description,
-      }))
+      lines.map((l) => {
+        const debitDec = dec(l.debit).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const creditDec = dec(l.credit).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const fxDec = dec(l.exchangeRate ?? 1);
+        const fDebitDec = dec(l.foreignDebit ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const fCreditDec = dec(l.foreignCredit ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        return {
+          id: l.id,
+          accountId: l.accountId,
+          accountCode: l.account.code,
+          accountName: l.account.name,
+          debit: debitDec.toNumber(),
+          debitDecimal: formatExactDec(debitDec),
+          credit: creditDec.toNumber(),
+          creditDecimal: formatExactDec(creditDec),
+          currencyId: l.currencyId,
+          exchangeRate: fxDec.toNumber(),
+          exchangeRateDecimal: formatExactDec(fxDec),
+          foreignDebit: fDebitDec.toNumber(),
+          foreignDebitDecimal: formatExactDec(fDebitDec),
+          foreignCredit: fCreditDec.toNumber(),
+          foreignCreditDecimal: formatExactDec(fCreditDec),
+          customerId: l.customerId,
+          supplierId: l.supplierId,
+          invoiceNo: l.invoiceNo,
+          note: l.note ?? l.journalEntry.description,
+        };
+      })
     );
   })
 );
@@ -1073,6 +1086,11 @@ router.post(
     const body = parseBody(customerSchema, req, res);
     if (!body) return;
     const no = await nextSequence('customer');
+    const openingBalanceDec = resolveDecInput(
+      body.openingBalance,
+      (body as any).openingBalanceDecimal,
+      0
+    ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const created = await prisma.customer.create({
       data: {
         no,
@@ -1084,9 +1102,9 @@ router.post(
         commercialReg: body.commercialReg ?? null,
         customerType: body.customerType ?? null,
         isActive: body.isActive,
-        openingBalance: body.openingBalance,
+        openingBalance: openingBalanceDec,
         balanceType: body.balanceType,
-        currentBalance: body.openingBalance,
+        currentBalance: openingBalanceDec,
         isTaxExempt: body.isTaxExempt,
         taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
       },
@@ -1147,12 +1165,17 @@ router.put(
       const existing = await tx.customer.findUnique({ where: { id } });
       if (!existing) throw new DomainError(404, 'العميل غير موجود');
 
-      const oldOpening = num(existing.openingBalance, 0);
+      const oldOpeningDec = dec(existing.openingBalance);
+      const newOpeningDec = resolveDecInput(
+        body.openingBalance,
+        (body as any).openingBalanceDecimal,
+        0
+      ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       const openingChanged =
-        Math.abs(oldOpening - body.openingBalance) > 0.005 ||
+        oldOpeningDec.sub(newOpeningDec).abs().gt(new Prisma.Decimal('0.005')) ||
         existing.balanceType !== body.balanceType;
 
-      let nextCurrentBalance = num(existing.currentBalance, 0);
+      let nextCurrentBalanceDec = dec(existing.currentBalance);
       if (openingChanged) {
         const [postedSales, postedReturns, postedReceipts, postedOpening] = await Promise.all([
           tx.invoiceSales.count({ where: { customerId: id, status: 'posted' } }),
@@ -1166,7 +1189,9 @@ router.put(
             'لا يمكن تعديل الرصيد الافتتاحي لعميل لديه عمليات أو أرصدة مرحلة'
           );
         }
-        nextCurrentBalance = roundMoney(nextCurrentBalance + (body.openingBalance - oldOpening));
+        nextCurrentBalanceDec = nextCurrentBalanceDec
+          .add(newOpeningDec.sub(oldOpeningDec))
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       }
 
       return tx.customer.update({
@@ -1180,9 +1205,9 @@ router.put(
           commercialReg: body.commercialReg ?? null,
           customerType: body.customerType ?? null,
           isActive: body.isActive,
-          openingBalance: body.openingBalance,
+          openingBalance: newOpeningDec,
           balanceType: body.balanceType,
-          currentBalance: nextCurrentBalance,
+          currentBalance: nextCurrentBalanceDec,
           isTaxExempt: body.isTaxExempt,
           taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
         },
@@ -1271,22 +1296,34 @@ router.get(
       orderBy: { id: 'asc' },
     });
     res.json(
-      lines.map((l) => ({
-        id: l.id,
-        accountId: l.accountId,
-        accountCode: l.account.code,
-        accountName: l.account.name,
-        debit: roundMoney(num(l.debit, 0)),
-        credit: roundMoney(num(l.credit, 0)),
-        currencyId: l.currencyId,
-        exchangeRate: num(l.exchangeRate, 1),
-        foreignDebit: roundMoney(num(l.foreignDebit, 0)),
-        foreignCredit: roundMoney(num(l.foreignCredit, 0)),
-        customerId: l.customerId,
-        supplierId: l.supplierId,
-        invoiceNo: l.invoiceNo,
-        note: l.note ?? l.journalEntry.description,
-      }))
+      lines.map((l) => {
+        const debitDec = dec(l.debit).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const creditDec = dec(l.credit).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const fxDec = dec(l.exchangeRate ?? 1);
+        const fDebitDec = dec(l.foreignDebit ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const fCreditDec = dec(l.foreignCredit ?? 0).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        return {
+          id: l.id,
+          accountId: l.accountId,
+          accountCode: l.account.code,
+          accountName: l.account.name,
+          debit: debitDec.toNumber(),
+          debitDecimal: formatExactDec(debitDec),
+          credit: creditDec.toNumber(),
+          creditDecimal: formatExactDec(creditDec),
+          currencyId: l.currencyId,
+          exchangeRate: fxDec.toNumber(),
+          exchangeRateDecimal: formatExactDec(fxDec),
+          foreignDebit: fDebitDec.toNumber(),
+          foreignDebitDecimal: formatExactDec(fDebitDec),
+          foreignCredit: fCreditDec.toNumber(),
+          foreignCreditDecimal: formatExactDec(fCreditDec),
+          customerId: l.customerId,
+          supplierId: l.supplierId,
+          invoiceNo: l.invoiceNo,
+          note: l.note ?? l.journalEntry.description,
+        };
+      })
     );
   })
 );
@@ -1297,6 +1334,11 @@ router.post(
     const body = parseBody(supplierSchema, req, res);
     if (!body) return;
     const no = await nextSequence('supplier');
+    const openingBalanceDec = resolveDecInput(
+      body.openingBalance,
+      (body as any).openingBalanceDecimal,
+      0
+    ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     const created = await prisma.supplier.create({
       data: {
         no,
@@ -1307,9 +1349,9 @@ router.post(
         commercialReg: body.commercialReg ?? null,
         supplierType: body.supplierType ?? null,
         isActive: body.isActive,
-        openingBalance: body.openingBalance,
+        openingBalance: openingBalanceDec,
         balanceType: body.balanceType,
-        currentBalance: body.openingBalance,
+        currentBalance: openingBalanceDec,
         isTaxExempt: body.isTaxExempt,
         taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
       },
@@ -1368,12 +1410,17 @@ router.put(
       const existing = await tx.supplier.findUnique({ where: { id } });
       if (!existing) throw new DomainError(404, 'المورد غير موجود');
 
-      const oldOpening = num(existing.openingBalance, 0);
+      const oldOpeningDec = dec(existing.openingBalance);
+      const newOpeningDec = resolveDecInput(
+        body.openingBalance,
+        (body as any).openingBalanceDecimal,
+        0
+      ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       const openingChanged =
-        Math.abs(oldOpening - body.openingBalance) > 0.005 ||
+        oldOpeningDec.sub(newOpeningDec).abs().gt(new Prisma.Decimal('0.005')) ||
         existing.balanceType !== body.balanceType;
 
-      let nextCurrentBalance = num(existing.currentBalance, 0);
+      let nextCurrentBalanceDec = dec(existing.currentBalance);
       if (openingChanged) {
         const [postedPurchases, postedReturns, postedPayments, postedOpening] = await Promise.all([
           tx.invoicePurchase.count({ where: { supplierId: id, status: 'posted' } }),
@@ -1387,7 +1434,9 @@ router.put(
             'لا يمكن تعديل الرصيد الافتتاحي لمورد لديه عمليات أو أرصدة مرحلة'
           );
         }
-        nextCurrentBalance = roundMoney(nextCurrentBalance + (body.openingBalance - oldOpening));
+        nextCurrentBalanceDec = nextCurrentBalanceDec
+          .add(newOpeningDec.sub(oldOpeningDec))
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       }
 
       return tx.supplier.update({
@@ -1400,9 +1449,9 @@ router.put(
           commercialReg: body.commercialReg ?? null,
           supplierType: body.supplierType ?? null,
           isActive: body.isActive,
-          openingBalance: body.openingBalance,
+          openingBalance: newOpeningDec,
           balanceType: body.balanceType,
-          currentBalance: nextCurrentBalance,
+          currentBalance: nextCurrentBalanceDec,
           isTaxExempt: body.isTaxExempt,
           taxExemptionReason: body.isTaxExempt ? (body.taxExemptionReason ?? null) : null,
         },

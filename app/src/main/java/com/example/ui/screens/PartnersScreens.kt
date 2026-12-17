@@ -21,7 +21,9 @@ import com.example.ui.AppSection
 import com.example.ui.components.*
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.util.CsvHelper
+import com.example.util.MoneyMath
 import com.example.util.PrintHelper
+import java.math.BigDecimal
 
 @Composable
 fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
@@ -56,6 +58,7 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var balanceType by remember { mutableStateOf("debit") }
     var isActive by remember { mutableStateOf(true) }
     var currentBalance by remember { mutableDoubleStateOf(0.0) }
+    var currentBalanceDecimal by remember { mutableStateOf("0") }
     var isTaxExempt by remember { mutableStateOf(false) }
     var taxExemptionReason by remember { mutableStateOf("") }
 
@@ -67,10 +70,11 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         email = c?.email ?: ""
         address = c?.address ?: ""
         taxNumber = c?.taxNumber ?: ""
-        openingBalance = c?.openingBalance?.toString() ?: "0"
+        openingBalance = c?.openingBalanceDecimal?.takeIf { it.isNotBlank() } ?: c?.openingBalance?.toString() ?: "0"
         balanceType = c?.balanceType ?: "debit"
         isActive = c?.isActive ?: true
         currentBalance = c?.currentBalance ?: 0.0
+        currentBalanceDecimal = c?.currentBalanceDecimal?.takeIf { it.isNotBlank() } ?: (c?.currentBalance?.toString() ?: "0")
         isTaxExempt = c?.isTaxExempt ?: false
         taxExemptionReason = c?.taxExemptionReason ?: ""
     }
@@ -128,6 +132,8 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
+                    val openBd = MoneyMath.bdOrNull(openingBalance) ?: BigDecimal.ZERO
+                    val openStr = openingBalance.trim().ifBlank { "0" }
                     vm.saveCustomer(
                         CustomerDto(
                             id = editingId,
@@ -138,11 +144,13 @@ fun CustomersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             address = address.ifBlank { null },
                             taxNumber = taxNumber.ifBlank { null },
                             isActive = isActive,
-                            openingBalance = openingBalance.toDoubleOrNull() ?: 0.0,
+                            openingBalance = openBd.toDouble(),
                             balanceType = balanceType,
-                            currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance,
+                            currentBalance = if (editingId == 0) openBd.toDouble() else currentBalance,
                             isTaxExempt = isTaxExempt,
-                            taxExemptionReason = if (isTaxExempt) taxExemptionReason.trim().ifBlank { null } else null
+                            taxExemptionReason = if (isTaxExempt) taxExemptionReason.trim().ifBlank { null } else null,
+                            openingBalanceDecimal = openStr,
+                            currentBalanceDecimal = if (editingId == 0) openStr else currentBalanceDecimal
                         )
                     )
                     mode = ScreenMode.VIEW
@@ -288,6 +296,7 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var balanceType by remember { mutableStateOf("credit") }
     var isActive by remember { mutableStateOf(true) }
     var currentBalance by remember { mutableDoubleStateOf(0.0) }
+    var currentBalanceDecimal by remember { mutableStateOf("0") }
     var isTaxExempt by remember { mutableStateOf(false) }
     var taxExemptionReason by remember { mutableStateOf("") }
 
@@ -297,10 +306,11 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
         name = s?.name ?: ""
         phone = s?.phone ?: ""
         address = s?.address ?: ""
-        openingBalance = s?.openingBalance?.toString() ?: "0"
+        openingBalance = s?.openingBalanceDecimal?.takeIf { it.isNotBlank() } ?: s?.openingBalance?.toString() ?: "0"
         balanceType = s?.balanceType ?: "credit"
         isActive = s?.isActive ?: true
         currentBalance = s?.currentBalance ?: 0.0
+        currentBalanceDecimal = s?.currentBalanceDecimal?.takeIf { it.isNotBlank() } ?: (s?.currentBalance?.toString() ?: "0")
         isTaxExempt = s?.isTaxExempt ?: false
         taxExemptionReason = s?.taxExemptionReason ?: ""
     }
@@ -351,6 +361,8 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (name.isNotBlank()) {
+                    val openBd = MoneyMath.bdOrNull(openingBalance) ?: BigDecimal.ZERO
+                    val openStr = openingBalance.trim().ifBlank { "0" }
                     vm.saveSupplier(
                         SupplierDto(
                             id = editingId,
@@ -359,11 +371,13 @@ fun SuppliersScreen(state: AccountingUiState, vm: AccountingViewModel) {
                             phone = phone.ifBlank { null },
                             address = address.ifBlank { null },
                             isActive = isActive,
-                            openingBalance = openingBalance.toDoubleOrNull() ?: 0.0,
+                            openingBalance = openBd.toDouble(),
                             balanceType = balanceType,
-                            currentBalance = if (editingId == 0) (openingBalance.toDoubleOrNull() ?: 0.0) else currentBalance,
+                            currentBalance = if (editingId == 0) openBd.toDouble() else currentBalance,
                             isTaxExempt = isTaxExempt,
-                            taxExemptionReason = if (isTaxExempt) taxExemptionReason.trim().ifBlank { null } else null
+                            taxExemptionReason = if (isTaxExempt) taxExemptionReason.trim().ifBlank { null } else null,
+                            openingBalanceDecimal = openStr,
+                            currentBalanceDecimal = if (editingId == 0) openStr else currentBalanceDecimal
                         )
                     )
                     mode = ScreenMode.VIEW

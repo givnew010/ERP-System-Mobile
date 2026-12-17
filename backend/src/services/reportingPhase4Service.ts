@@ -2288,6 +2288,130 @@ function isFullMonthRange(
   return months;
 }
 
+const APPROVED_TAX_JE_STATUSES = new Set(['posted', 'reversed']);
+const OPENING_TAX_JE_SOURCES = new Set([
+  'OPENING',
+  'OPENING_BALANCE',
+  'OPENING_BALANCE_BATCH',
+]);
+const SUBLEDGER_TAX_JE_SOURCES = new Set([
+  'INVOICE_SALES',
+  'SALES_INVOICE',
+  'SALES_RETURN',
+  'INVOICE_PURCHASE',
+  'PURCHASE_INVOICE',
+  'PURCHASE_RETURN',
+  'EXPENSE',
+]);
+const BROKEN_REVERSAL_ISSUE_CODES = new Set([
+  'DEPTH_EXCEEDED',
+  'DIRECT_CYCLE',
+  'INDIRECT_CYCLE',
+  'DANGLING_TARGET',
+  'DRAFT_IN_CHAIN',
+]);
+
+interface InScopeSubledgerDocSets {
+  sales: Set<number>;
+  salesRet: Set<number>;
+  purch: Set<number>;
+  purchRet: Set<number>;
+  exp: Set<number>;
+}
+
+type TaxJeClassificationKind =
+  | 'UNAPPROVED'
+  | 'BROKEN_REVERSAL'
+  | 'APPROVED_MANUAL'
+  | 'APPROVED_OPENING'
+  | 'SUBLEDGER_IN_SCOPE'
+  | 'ORPHAN_TAX_JE'
+  | 'IGNORED';
+
+interface TaxJeClassification {
+  kind: TaxJeClassificationKind;
+  effectiveSource: string;
+  rootOrig?: any;
+}
+
+function classifyTaxJournalEntry(
+  je: any,
+  jeRes: { issueCode?: string | null } | undefined,
+  allJesById: Map<number, any>,
+  inScopeDocs?: InScopeSubledgerDocSets
+): TaxJeClassification {
+  if (!APPROVED_TAX_JE_STATUSES.has(je?.status)) {
+    return { kind: 'UNAPPROVED', effectiveSource: je?.sourceType ?? 'MANUAL' };
+  }
+  const src = je.sourceType ?? 'MANUAL';
+  if (src === 'REVERSAL') {
+    if (jeRes?.issueCode && BROKEN_REVERSAL_ISSUE_CODES.has(jeRes.issueCode)) {
+      return { kind: 'BROKEN_REVERSAL', effectiveSource: 'REVERSAL' };
+    }
+    let rootOrig = je.reversalOfId != null ? allJesById.get(je.reversalOfId) : undefined;
+    const visited = new Set<number>([je.id]);
+    let hop = 0;
+    while (rootOrig && rootOrig.sourceType === 'REVERSAL' && rootOrig.reversalOfId != null && hop < 5) {
+      if (visited.has(rootOrig.id)) break;
+      visited.add(rootOrig.id);
+      rootOrig = allJesById.get(rootOrig.reversalOfId);
+      hop++;
+    }
+    if (rootOrig && !APPROVED_TAX_JE_STATUSES.has(rootOrig.status)) {
+      return { kind: 'UNAPPROVED', effectiveSource: rootOrig.sourceType ?? 'REVERSAL', rootOrig };
+    }
+    const rootSrc = rootOrig ? (rootOrig.sourceType ?? 'MANUAL') : '';
+    if (!rootOrig || rootSrc === 'MANUAL') {
+      return { kind: 'APPROVED_MANUAL', effectiveSource: 'REVERSAL', rootOrig };
+    }
+    if (OPENING_TAX_JE_SOURCES.has(rootSrc)) {
+      return { kind: 'APPROVED_OPENING', effectiveSource: rootSrc, rootOrig };
+    }
+    if (SUBLEDGER_TAX_JE_SOURCES.has(rootSrc)) {
+      return { kind: 'SUBLEDGER_IN_SCOPE', effectiveSource: rootSrc, rootOrig };
+    }
+    if (je.status === 'posted') {
+      return { kind: 'ORPHAN_TAX_JE', effectiveSource: rootSrc || 'REVERSAL', rootOrig };
+    }
+    return { kind: 'IGNORED', effectiveSource: rootSrc || 'REVERSAL', rootOrig };
+  }
+
+  if (src === 'MANUAL') {
+    return { kind: 'APPROVED_MANUAL', effectiveSource: 'MANUAL' };
+  }
+  if (OPENING_TAX_JE_SOURCES.has(src)) {
+    return { kind: 'APPROVED_OPENING', effectiveSource: src };
+  }
+
+  if (!inScopeDocs) {
+    return {
+      kind: SUBLEDGER_TAX_JE_SOURCES.has(src) ? 'SUBLEDGER_IN_SCOPE' : 'IGNORED',
+      effectiveSource: src,
+    };
+  }
+
+  let inScope = false;
+  if (src === 'INVOICE_SALES' || src === 'SALES_INVOICE') {
+    inScope = je.sourceId != null && inScopeDocs.sales.has(je.sourceId);
+  } else if (src === 'SALES_RETURN') {
+    inScope = je.sourceId != null && inScopeDocs.salesRet.has(je.sourceId);
+  } else if (src === 'INVOICE_PURCHASE' || src === 'PURCHASE_INVOICE') {
+    inScope = je.sourceId != null && inScopeDocs.purch.has(je.sourceId);
+  } else if (src === 'PURCHASE_RETURN') {
+    inScope = je.sourceId != null && inScopeDocs.purchRet.has(je.sourceId);
+  } else if (src === 'EXPENSE') {
+    inScope = je.sourceId != null && inScopeDocs.exp.has(je.sourceId);
+  }
+
+  if (inScope) {
+    return { kind: 'SUBLEDGER_IN_SCOPE', effectiveSource: src };
+  }
+  if (je.status === 'posted') {
+    return { kind: 'ORPHAN_TAX_JE', effectiveSource: src };
+  }
+  return { kind: 'IGNORED', effectiveSource: src };
+}
+
 async function computeTaxReportInternal(
   filter: Awaited<ReturnType<typeof normalizeFilter>>,
   preloadedResolver?: BackendBranchResolver
@@ -3005,13 +3129,6 @@ async function computeTaxReportInternal(
   const allTaxSet = new Set(discovered.allTaxAccountIds);
   const allJesById = new Map(allNonDraftJes.map((j) => [j.id, j]));
   const jeResMap = resolver.resolveJournalEntries(allNonDraftJes);
-  const brokenIssueCodes = new Set([
-    'DEPTH_EXCEEDED',
-    'DIRECT_CYCLE',
-    'INDIRECT_CYCLE',
-    'DANGLING_TARGET',
-    'DRAFT_IN_CHAIN',
-  ]);
   const periodJes = allNonDraftJes.filter((je) => {
     const dt = formatDateIso(je.date);
     if (filter.fromDate && dt < filter.fromDate) return false;
@@ -3019,38 +3136,10 @@ async function computeTaxReportInternal(
     return true;
   });
 
-  const manualOpeningSources = new Set([
-    'MANUAL',
-    'OPENING',
-    'OPENING_BALANCE',
-    'OPENING_BALANCE_BATCH',
-  ]);
-
-  const resolveRootRevSource = (startJeId: number, firstOrigId: number): string => {
-    let currId: number | null = firstOrigId;
-    const visited = new Set<number>([startJeId]);
-    for (let hop = 0; hop <= 5 && currId != null; hop++) {
-      if (visited.has(currId)) break;
-      visited.add(currId);
-      const node = allJesById.get(currId);
-      if (!node) return '';
-      if (node.sourceType !== 'REVERSAL') return node.sourceType ?? '';
-      currId = node.reversalOfId ?? null;
-    }
-    return '';
-  };
-
   let manualTaxAdjustments = new Prisma.Decimal(0);
   for (const je of periodJes) {
-    const src = je.sourceType ?? 'MANUAL';
-    if (src === 'REVERSAL') {
-      const jeRes = jeResMap.get(je.id);
-      if (jeRes?.issueCode && brokenIssueCodes.has(jeRes.issueCode)) continue;
-      const rootSrc = je.reversalOfId != null ? resolveRootRevSource(je.id, je.reversalOfId) : '';
-      if (rootSrc && !manualOpeningSources.has(rootSrc)) {
-        continue;
-      }
-    } else if (!manualOpeningSources.has(src)) {
+    const classification = classifyTaxJournalEntry(je, jeResMap.get(je.id), allJesById);
+    if (classification.kind !== 'APPROVED_MANUAL') {
       continue;
     }
     for (const ml of je.lines ?? []) {
@@ -3387,22 +3476,8 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     return true;
   });
 
-  const brokenIssueCodes = new Set([
-    'DEPTH_EXCEEDED',
-    'DIRECT_CYCLE',
-    'INDIRECT_CYCLE',
-    'DANGLING_TARGET',
-    'DRAFT_IN_CHAIN',
-  ]);
-  const subledgerTaxSources = new Set([
-    'INVOICE_SALES',
-    'SALES_INVOICE',
-    'SALES_RETURN',
-    'INVOICE_PURCHASE',
-    'PURCHASE_INVOICE',
-    'PURCHASE_RETURN',
-    'EXPENSE',
-  ]);
+  const brokenIssueCodes = BROKEN_REVERSAL_ISSUE_CODES;
+  const subledgerTaxSources = SUBLEDGER_TAX_JE_SOURCES;
 
   let unresolvableBranchCount = 0;
   let unresolvableTaxTotal = new Prisma.Decimal(0);
@@ -3543,7 +3618,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
 
     // 3. Unresolvable branch on tax lines / entry
     const unresLines = lineResPairs.filter((p) => p.res.isUnresolvable);
-    if (unresLines.length > 0 || !jeRes || jeRes.isUnresolvable) {
+    if (unresLines.length > 0 || !jeRes || (lineResPairs.length === 0 && jeRes.isUnresolvable)) {
       const unresMove =
         unresLines.length > 0
           ? unresLines.reduce((a, p) => a.add(dec(p.line.debit)).add(dec(p.line.credit)), new Prisma.Decimal(0))
@@ -4150,13 +4225,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     }
   }
 
-  // 2. Period Tax Journal Lines & Manual/Reversal/Orphan Inspection
-  const manualOpeningSources = new Set([
-    'MANUAL',
-    'OPENING',
-    'OPENING_BALANCE',
-    'OPENING_BALANCE_BATCH',
-  ]);
+  // 2. Period Tax Journal Lines & Manual/Opening/Reversal/Orphan Inspection
   const resolveJePeriodKey = (entry: { date: Date | string; financialPeriodId?: number | null }) => {
     if (entry.financialPeriodId != null) return `PID:${entry.financialPeriodId}`;
     const dtStr = formatDateIso(entry.date);
@@ -4167,6 +4236,13 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     });
     if (matched) return `PID:${matched.id}`;
     return `YM:${dtStr.slice(0, 7)}`;
+  };
+  const inScopeDocs: InScopeSubledgerDocSets = {
+    sales: postedSalesIdsInScope,
+    salesRet: postedSalesRetIdsInScope,
+    purch: postedPurchIdsInScope,
+    purchRet: postedPurchRetIdsInScope,
+    exp: postedExpIdsInScope,
   };
   const manualAdjByAcc = new Map<number, Prisma.Decimal>();
   const jeDebitByAcc = new Map<number, Prisma.Decimal>();
@@ -4191,8 +4267,18 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       jeCreditByAcc.set(l.accountId, (jeCreditByAcc.get(l.accountId) ?? new Prisma.Decimal(0)).add(dec(l.credit)));
     }
 
-    const src = je.sourceType ?? 'MANUAL';
-    if (manualOpeningSources.has(src)) {
+    const classification = classifyTaxJournalEntry(je, jeRes, allJesById, inScopeDocs);
+    if (classification.kind === 'UNAPPROVED' || classification.kind === 'BROKEN_REVERSAL' || classification.kind === 'IGNORED') {
+      continue;
+    }
+
+    const sumGrossMove = () => {
+      let gross = new Prisma.Decimal(0);
+      for (const l of scopedTaxLines) gross = gross.add(dec(l.debit)).add(dec(l.credit));
+      return gross;
+    };
+
+    if (classification.kind === 'APPROVED_MANUAL') {
       let grossMove = new Prisma.Decimal(0);
       for (const l of scopedTaxLines) {
         grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
@@ -4202,13 +4288,24 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
           acc.normalBalance === 'CREDIT' ? dec(l.credit).sub(dec(l.debit)) : dec(l.debit).sub(dec(l.credit));
         manualAdjByAcc.set(l.accountId, (manualAdjByAcc.get(l.accountId) ?? new Prisma.Decimal(0)).add(signed));
       }
+      const isReversal = (je.sourceType ?? 'MANUAL') === 'REVERSAL';
+      const origDt = classification.rootOrig ? formatDateIso(classification.rootOrig.date) : '';
+      const isCrossPeriod = Boolean(
+        isReversal &&
+          classification.rootOrig &&
+          resolveJePeriodKey(classification.rootOrig) !== resolveJePeriodKey(je)
+      );
       discrepancies.push({
         severity: 'WARNING',
-        sourceType: src,
+        sourceType: isReversal ? (isCrossPeriod ? 'REVERSAL_CROSS_PERIOD' : 'REVERSAL') : 'MANUAL',
         sourceId: je.id,
         documentNo: je.entryNo ?? je.id,
         date: dt,
-        description: `قيد يدوي/تسوية يؤثر على حساب الضريبة (${je.description ?? ''})`,
+        description: isReversal
+          ? isCrossPeriod
+            ? `قيد عكس يدوي عبر الفترة (${origDt}) يؤثر على حساب الضريبة (${je.description ?? ''})`
+            : `قيد عكس يدوي يؤثر على حساب الضريبة (${je.description ?? ''})`
+          : `قيد يدوي/تسوية يؤثر على حساب الضريبة (${je.description ?? ''})`,
         expectedAmount: 0,
         recordedAmount: round2Dec(grossMove),
         difference: round2Dec(grossMove),
@@ -4216,58 +4313,45 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
         recordedAmountDecimal: formatExactDec(grossMove),
         differenceDecimal: formatExactDec(grossMove),
       });
-    } else if (src === 'REVERSAL') {
-      if (jeRes?.issueCode && brokenIssueCodes.has(jeRes.issueCode)) continue;
-      let rootOrig = je.reversalOfId != null ? allJesById.get(je.reversalOfId) : undefined;
-      const visitedRev = new Set<number>([je.id]);
-      let hop = 0;
-      while (rootOrig && rootOrig.sourceType === 'REVERSAL' && rootOrig.reversalOfId != null && hop < 5) {
-        if (visitedRev.has(rootOrig.id)) break;
-        visitedRev.add(rootOrig.id);
-        rootOrig = allJesById.get(rootOrig.reversalOfId);
-        hop++;
-      }
-      const origDt = rootOrig ? formatDateIso(rootOrig.date) : '';
+    } else if (classification.kind === 'APPROVED_OPENING') {
+      // Handled separately from normal manual adjustments (never added to manualAdjByAcc / never flagged as orphan)
+      const grossMove = sumGrossMove();
+      const isReversal = (je.sourceType ?? '') === 'REVERSAL';
+      const origDt = classification.rootOrig ? formatDateIso(classification.rootOrig.date) : '';
       const isCrossPeriod = Boolean(
-        rootOrig && resolveJePeriodKey(rootOrig) !== resolveJePeriodKey(je)
+        isReversal &&
+          classification.rootOrig &&
+          resolveJePeriodKey(classification.rootOrig) !== resolveJePeriodKey(je)
       );
-      if (!rootOrig || manualOpeningSources.has(rootOrig.sourceType ?? '')) {
-        let grossMove = new Prisma.Decimal(0);
-        for (const l of scopedTaxLines) {
-          grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
-          const acc = accById.get(l.accountId);
-          if (!acc) continue;
-          const signed =
-            acc.normalBalance === 'CREDIT' ? dec(l.credit).sub(dec(l.debit)) : dec(l.debit).sub(dec(l.credit));
-          manualAdjByAcc.set(l.accountId, (manualAdjByAcc.get(l.accountId) ?? new Prisma.Decimal(0)).add(signed));
-        }
-        discrepancies.push({
-          severity: 'WARNING',
-          sourceType: isCrossPeriod ? 'REVERSAL_CROSS_PERIOD' : 'REVERSAL',
-          sourceId: je.id,
-          documentNo: je.entryNo ?? je.id,
-          date: dt,
-          description: isCrossPeriod
-            ? `قيد عكس يدوي/تسوية عبر الفترة (${origDt}) يؤثر على حساب الضريبة (${je.description ?? ''})`
-            : `قيد عكس يدوي يؤثر على حساب الضريبة (${je.description ?? ''})`,
-          expectedAmount: 0,
-          recordedAmount: round2Dec(grossMove),
-          difference: round2Dec(grossMove),
-          expectedAmountDecimal: '0.00',
-          recordedAmountDecimal: formatExactDec(grossMove),
-          differenceDecimal: formatExactDec(grossMove),
-        });
-      } else if (subledgerTaxSources.has(rootOrig.sourceType ?? '')) {
+      discrepancies.push({
+        severity: 'WARNING',
+        sourceType: isReversal ? (isCrossPeriod ? 'REVERSAL_CROSS_PERIOD' : 'REVERSAL') : classification.effectiveSource,
+        sourceId: je.id,
+        documentNo: je.entryNo ?? je.id,
+        date: dt,
+        description: isReversal
+          ? `قيد عكس رصيد افتتاحي (${origDt}) يؤثر على حساب الضريبة (${je.description ?? ''})`
+          : `قيد رصيد افتتاحي يؤثر على حساب الضريبة (${je.description ?? ''})`,
+        expectedAmount: 0,
+        recordedAmount: round2Dec(grossMove),
+        difference: round2Dec(grossMove),
+        expectedAmountDecimal: '0.00',
+        recordedAmountDecimal: formatExactDec(grossMove),
+        differenceDecimal: formatExactDec(grossMove),
+      });
+    } else if (classification.kind === 'SUBLEDGER_IN_SCOPE') {
+      if ((je.sourceType ?? '') === 'REVERSAL' && classification.rootOrig) {
+        const origDt = formatDateIso(classification.rootOrig.date);
+        const isCrossPeriod = resolveJePeriodKey(classification.rootOrig) !== resolveJePeriodKey(je);
         if (isCrossPeriod) {
-          let grossMove = new Prisma.Decimal(0);
-          for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
+          const grossMove = sumGrossMove();
           discrepancies.push({
             severity: 'WARNING',
             sourceType: 'REVERSAL_CROSS_PERIOD',
             sourceId: je.id,
             documentNo: je.entryNo ?? je.id,
             date: dt,
-            description: `قيد عكس مستند ضريبي (${rootOrig.sourceType}) مرحّل في فترة سابقة (${origDt})`,
+            description: `قيد عكس مستند ضريبي (${classification.effectiveSource}) مرحّل في فترة سابقة (${origDt})`,
             expectedAmount: 0,
             recordedAmount: round2Dec(grossMove),
             difference: round2Dec(grossMove),
@@ -4276,53 +4360,26 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
             differenceDecimal: formatExactDec(grossMove),
           });
         }
-      } else if (je.status === 'posted') {
-        let grossMove = new Prisma.Decimal(0);
-        for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
-        discrepancies.push({
-          severity: 'ERROR',
-          sourceType: rootOrig.sourceType ?? 'REVERSAL',
-          sourceId: je.id,
-          documentNo: je.entryNo ?? je.id,
-          date: dt,
-          description: `قيد عكس لمصدر ضريبي غير مرتبط بمستند (${rootOrig.sourceType ?? 'UNKNOWN'} #${rootOrig.sourceId ?? 0})`,
-          expectedAmount: 0,
-          recordedAmount: round2Dec(grossMove),
-          difference: round2Dec(grossMove),
-          expectedAmountDecimal: '0.00',
-          recordedAmountDecimal: formatExactDec(grossMove),
-          differenceDecimal: formatExactDec(grossMove),
-        });
       }
-    } else if (je.status === 'posted') {
-      let inScope = false;
-      if (src === 'INVOICE_SALES' || src === 'SALES_INVOICE')
-        inScope = je.sourceId != null && postedSalesIdsInScope.has(je.sourceId);
-      else if (src === 'SALES_RETURN')
-        inScope = je.sourceId != null && postedSalesRetIdsInScope.has(je.sourceId);
-      else if (src === 'INVOICE_PURCHASE' || src === 'PURCHASE_INVOICE')
-        inScope = je.sourceId != null && postedPurchIdsInScope.has(je.sourceId);
-      else if (src === 'PURCHASE_RETURN')
-        inScope = je.sourceId != null && postedPurchRetIdsInScope.has(je.sourceId);
-      else if (src === 'EXPENSE') inScope = je.sourceId != null && postedExpIdsInScope.has(je.sourceId);
-      if (!inScope) {
-        let grossMove = new Prisma.Decimal(0);
-        for (const l of scopedTaxLines) grossMove = grossMove.add(dec(l.debit)).add(dec(l.credit));
-        discrepancies.push({
-          severity: 'ERROR',
-          sourceType: src,
-          sourceId: je.id,
-          documentNo: je.entryNo ?? je.id,
-          date: dt,
-          description: `قيد ضريبي لمستند (${src} #${je.sourceId ?? 0}) غير مرحّل أو خارج نطاق المستندات`,
-          expectedAmount: 0,
-          recordedAmount: round2Dec(grossMove),
-          difference: round2Dec(grossMove),
-          expectedAmountDecimal: '0.00',
-          recordedAmountDecimal: formatExactDec(grossMove),
-          differenceDecimal: formatExactDec(grossMove),
-        });
-      }
+    } else if (classification.kind === 'ORPHAN_TAX_JE') {
+      const grossMove = sumGrossMove();
+      const isReversal = (je.sourceType ?? '') === 'REVERSAL';
+      discrepancies.push({
+        severity: 'ERROR',
+        sourceType: classification.effectiveSource,
+        sourceId: je.id,
+        documentNo: je.entryNo ?? je.id,
+        date: dt,
+        description: isReversal && classification.rootOrig
+          ? `قيد عكس لمصدر ضريبي غير مرتبط بمستند (${classification.rootOrig.sourceType ?? 'UNKNOWN'} #${classification.rootOrig.sourceId ?? 0})`
+          : `قيد ضريبي لمستند (${je.sourceType ?? 'MANUAL'} #${je.sourceId ?? 0}) غير مرحّل أو خارج نطاق المستندات`,
+        expectedAmount: 0,
+        recordedAmount: round2Dec(grossMove),
+        difference: round2Dec(grossMove),
+        expectedAmountDecimal: '0.00',
+        recordedAmountDecimal: formatExactDec(grossMove),
+        differenceDecimal: formatExactDec(grossMove),
+      });
     }
   }
 
