@@ -105,9 +105,16 @@ class ReportingEngine(private val engine: AccountingEngine) {
         return MoneyMath.bdExact(foreignAmount).multiply(rate)
     }
 
+    private fun toBaseBdExact(foreignAmount: BigDecimal, fxRate: BigDecimal): BigDecimal {
+        val rate = if (fxRate <= BigDecimal.ZERO) BigDecimal.ONE else fxRate
+        return foreignAmount.multiply(rate)
+    }
+
     private fun round2(value: BigDecimal): Double = MoneyMath.round2Double(value)
 
     private fun fmtDec(value: BigDecimal): String = MoneyMath.formatDecimal(value)
+
+    private fun fmtRate(value: BigDecimal): String = MoneyMath.formatDecimal(value, 0)
 
     private fun isExactZeroBd(value: BigDecimal): Boolean = MoneyMath.isExactZero(value)
 
@@ -123,6 +130,19 @@ class ReportingEngine(private val engine: AccountingEngine) {
             taxableAmount.coerceAtLeast(0.0)
         } else {
             MoneyMath.subtract(totalAmount, discountTotal).coerceAtLeast(0.0)
+        }
+    }
+
+    private fun invoiceEffectiveTaxableForeign(
+        totalAmount: BigDecimal,
+        discountTotal: BigDecimal,
+        taxableAmount: BigDecimal,
+        isTaxInclusive: Boolean
+    ): BigDecimal {
+        return if (taxableAmount > BigDecimal.ZERO || isTaxInclusive) {
+            taxableAmount.max(BigDecimal.ZERO)
+        } else {
+            totalAmount.subtract(discountTotal).max(BigDecimal.ZERO)
         }
     }
 
@@ -1007,13 +1027,13 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableForeign = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableBase = toBaseBdExact(taxableForeign, fx)
             val taxBase = toBaseBdExact(inv.taxAmount, fx)
-            val netBase = if (inv.baseNetAmount > 0.0) MoneyMath.bdExact(inv.baseNetAmount) else toBaseBdExact(inv.netAmount, fx)
+            val netBase = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, fx)
             val paidBase = if (inv.status == "posted") toBaseBdExact(inv.paidAmount, fx).min(netBase) else BigDecimal.ZERO
             val outBase = if (inv.status == "posted" && inv.paymentType == "credit") netBase.subtract(paidBase).max(BigDecimal.ZERO) else BigDecimal.ZERO
             val rets = returnsBySaleId[inv.id].orEmpty()
             var retBase = BigDecimal.ZERO
             for (ret in rets) {
-                retBase = retBase.add(if (ret.baseNetAmount > 0.0) MoneyMath.bdExact(ret.baseNetAmount) else toBaseBdExact(ret.netAmount, ret.exchangeRate))
+                retBase = retBase.add(if (ret.baseNetAmount > BigDecimal.ZERO) ret.baseNetAmount else toBaseBdExact(ret.netAmount, ret.exchangeRate))
             }
             val rowNetBase = netBase.subtract(retBase)
 
@@ -1071,17 +1091,17 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             for (item in allItems[inv.id].orEmpty()) {
                 if (filter.productId != null && item.productId != filter.productId) continue
-                val iGross = toBaseBdExact(MoneyMath.bdExact(item.quantity).multiply(MoneyMath.bdExact(item.price)).toDouble(), fx)
+                val iGross = toBaseBdExact(item.quantity.multiply(item.price), fx)
                 val iDisc = toBaseBdExact(item.discount, fx)
                 val iTax = toBaseBdExact(item.taxAmount, fx)
-                val iTaxableForeign = if (item.taxableAmount > 0.0 || item.isTaxInclusive) {
-                    MoneyMath.bdExact(item.taxableAmount)
+                val iTaxableForeign = if (item.taxableAmount > BigDecimal.ZERO || item.isTaxInclusive) {
+                    item.taxableAmount
                 } else {
-                    MoneyMath.bdExact(item.quantity).multiply(MoneyMath.bdExact(item.price)).subtract(MoneyMath.bdExact(item.discount))
+                    item.quantity.multiply(item.price).subtract(item.discount)
                 }
-                val iTaxable = iTaxableForeign.multiply(if (fx <= 0.0) BigDecimal.ONE else MoneyMath.bdExact(fx))
+                val iTaxable = toBaseBdExact(iTaxableForeign, fx)
                 val iNet = iTaxable.add(iTax)
-                val baseQty = MoneyMath.bdExact(item.quantity).multiply(MoneyMath.bdExact(item.factor))
+                val baseQty = item.quantity.multiply(item.factor)
                 val pKey = item.productId.toString()
                 byProdMap.getOrPut(pKey) { MutableGroupAcc(pKey, item.productName) }
                     .add(1, baseQty, iGross, iDisc, BigDecimal.ZERO, iTax, iNet, BigDecimal.ZERO, BigDecimal.ZERO)
@@ -1089,10 +1109,10 @@ class ReportingEngine(private val engine: AccountingEngine) {
             for (ret in rets) {
                 for (ri in allReturnItems[ret.id].orEmpty()) {
                     if (filter.productId != null && ri.productId != filter.productId) continue
-                    val rTaxable = toBaseBdExact(if (ri.taxableAmount > 0.0) ri.taxableAmount else ri.total, ret.exchangeRate)
+                    val rTaxable = toBaseBdExact(if (ri.taxableAmount > BigDecimal.ZERO) ri.taxableAmount else ri.total, ret.exchangeRate)
                     val rTax = toBaseBdExact(ri.taxAmount, ret.exchangeRate)
                     val rNet = rTaxable.add(rTax)
-                    val rQty = MoneyMath.bdExact(ri.quantity).multiply(MoneyMath.bdExact(ri.factor))
+                    val rQty = ri.quantity.multiply(ri.factor)
                     val pKey = ri.productId.toString()
                     byProdMap.getOrPut(pKey) { MutableGroupAcc(pKey, ri.productName) }
                         .add(0, rQty.negate(), BigDecimal.ZERO, BigDecimal.ZERO, rNet, rTax.negate(), rNet.negate(), BigDecimal.ZERO, BigDecimal.ZERO)
@@ -1202,13 +1222,13 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableForeign = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableBase = toBaseBdExact(taxableForeign, fx)
             val taxBase = toBaseBdExact(inv.taxAmount, fx)
-            val netBase = if (inv.baseNetAmount > 0.0) MoneyMath.bdExact(inv.baseNetAmount) else toBaseBdExact(inv.netAmount, fx)
+            val netBase = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, fx)
             val paidBase = if (inv.status == "posted") toBaseBdExact(inv.paidAmount, fx).min(netBase) else BigDecimal.ZERO
             val outBase = if (inv.status == "posted" && inv.paymentType == "credit") netBase.subtract(paidBase).max(BigDecimal.ZERO) else BigDecimal.ZERO
             val rets = returnsByPurchaseId[inv.id].orEmpty()
             var retBase = BigDecimal.ZERO
             for (ret in rets) {
-                retBase = retBase.add(if (ret.baseNetAmount > 0.0) MoneyMath.bdExact(ret.baseNetAmount) else toBaseBdExact(ret.netAmount, ret.exchangeRate))
+                retBase = retBase.add(if (ret.baseNetAmount > BigDecimal.ZERO) ret.baseNetAmount else toBaseBdExact(ret.netAmount, ret.exchangeRate))
             }
             val rowNetBase = netBase.subtract(retBase)
 
@@ -1263,17 +1283,17 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             for (item in allItems[inv.id].orEmpty()) {
                 if (filter.productId != null && item.productId != filter.productId) continue
-                val iGross = toBaseBdExact(MoneyMath.bdExact(item.quantity).multiply(MoneyMath.bdExact(item.price)).toDouble(), fx)
+                val iGross = toBaseBdExact(item.quantity.multiply(item.price), fx)
                 val iDisc = toBaseBdExact(item.discount, fx)
                 val iTax = toBaseBdExact(item.taxAmount, fx)
-                val iTaxableForeign = if (item.taxableAmount > 0.0 || item.isTaxInclusive) {
-                    MoneyMath.bdExact(item.taxableAmount)
+                val iTaxableForeign = if (item.taxableAmount > BigDecimal.ZERO || item.isTaxInclusive) {
+                    item.taxableAmount
                 } else {
-                    MoneyMath.bdExact(item.quantity).multiply(MoneyMath.bdExact(item.price)).subtract(MoneyMath.bdExact(item.discount))
+                    item.quantity.multiply(item.price).subtract(item.discount)
                 }
-                val iTaxable = iTaxableForeign.multiply(if (fx <= 0.0) BigDecimal.ONE else MoneyMath.bdExact(fx))
+                val iTaxable = toBaseBdExact(iTaxableForeign, fx)
                 val iNet = iTaxable.add(iTax)
-                val baseQty = MoneyMath.bdExact(item.quantity).multiply(MoneyMath.bdExact(item.factor))
+                val baseQty = item.quantity.multiply(item.factor)
                 val pKey = item.productId.toString()
                 byProdMap.getOrPut(pKey) { MutableGroupAcc(pKey, item.productName) }
                     .add(1, baseQty, iGross, iDisc, BigDecimal.ZERO, iTax, iNet, BigDecimal.ZERO, BigDecimal.ZERO)
@@ -1281,10 +1301,10 @@ class ReportingEngine(private val engine: AccountingEngine) {
             for (ret in rets) {
                 for (ri in allReturnItems[ret.id].orEmpty()) {
                     if (filter.productId != null && ri.productId != filter.productId) continue
-                    val rTaxable = toBaseBdExact(if (ri.taxableAmount > 0.0) ri.taxableAmount else ri.total, ret.exchangeRate)
+                    val rTaxable = toBaseBdExact(if (ri.taxableAmount > BigDecimal.ZERO) ri.taxableAmount else ri.total, ret.exchangeRate)
                     val rTax = toBaseBdExact(ri.taxAmount, ret.exchangeRate)
                     val rNet = rTaxable.add(rTax)
-                    val rQty = MoneyMath.bdExact(ri.quantity).multiply(MoneyMath.bdExact(ri.factor))
+                    val rQty = ri.quantity.multiply(ri.factor)
                     val pKey = ri.productId.toString()
                     byProdMap.getOrPut(pKey) { MutableGroupAcc(pKey, ri.productName) }
                         .add(0, rQty.negate(), BigDecimal.ZERO, BigDecimal.ZERO, rNet, rTax.negate(), rNet.negate(), BigDecimal.ZERO, BigDecimal.ZERO)
@@ -1382,7 +1402,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             for (inv in custInvoices) {
                 if (inv.status != "posted") continue
                 if (filter.branchId != null && resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) != filter.branchId) continue
-                val baseNet = if (inv.baseNetAmount > 0.0) MoneyMath.bdExact(inv.baseNetAmount) else toBaseBdExact(inv.netAmount, inv.exchangeRate)
+                val baseNet = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, inv.exchangeRate)
                 if (inv.paymentType == "credit") {
                     allLines += RawStmtLine(inv.date, 1, "SALES_INVOICE", inv.id, inv.no, null, "فاتورة مبيعات آجلة #${inv.no}", baseNet, BigDecimal.ZERO)
                 } else {
@@ -1394,7 +1414,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 val parentBranch = custInvById[ret.saleId]?.let { s -> resolver.resolveDocumentBranch(s.branchId, s.warehouseId) } ?: resolver.getSalesBranch(ret.saleId)
                 val retBranch = resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?: parentBranch
                 if (filter.branchId != null && retBranch != filter.branchId) continue
-                val baseNet = if (ret.baseNetAmount > 0.0) MoneyMath.bdExact(ret.baseNetAmount) else toBaseBdExact(ret.netAmount, ret.exchangeRate)
+                val baseNet = if (ret.baseNetAmount > BigDecimal.ZERO) ret.baseNetAmount else toBaseBdExact(ret.netAmount, ret.exchangeRate)
                 if (ret.paymentType == "credit") {
                     allLines += RawStmtLine(ret.date, 2, "SALES_RETURN", ret.id, ret.invoiceNo, null, "مردود مبيعات آجل #${ret.invoiceNo}", BigDecimal.ZERO, baseNet)
                 } else {
@@ -1442,7 +1462,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             for (inv in supInvoices) {
                 if (inv.status != "posted") continue
                 if (filter.branchId != null && resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) != filter.branchId) continue
-                val baseNet = if (inv.baseNetAmount > 0.0) MoneyMath.bdExact(inv.baseNetAmount) else toBaseBdExact(inv.netAmount, inv.exchangeRate)
+                val baseNet = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, inv.exchangeRate)
                 if (inv.paymentType == "credit") {
                     allLines += RawStmtLine(inv.date, 1, "PURCHASE_INVOICE", inv.id, inv.invoiceNo, null, "فاتورة مشتريات آجلة #${inv.invoiceNo}", BigDecimal.ZERO, baseNet)
                 } else {
@@ -1454,7 +1474,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 val parentBranch = supInvById[ret.purchaseId]?.let { p -> resolver.resolveDocumentBranch(p.branchId, p.warehouseId) } ?: resolver.getPurchaseBranch(ret.purchaseId)
                 val retBranch = resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?: parentBranch
                 if (filter.branchId != null && retBranch != filter.branchId) continue
-                val baseNet = if (ret.baseNetAmount > 0.0) MoneyMath.bdExact(ret.baseNetAmount) else toBaseBdExact(ret.netAmount, ret.exchangeRate)
+                val baseNet = if (ret.baseNetAmount > BigDecimal.ZERO) ret.baseNetAmount else toBaseBdExact(ret.netAmount, ret.exchangeRate)
                 if (ret.paymentType == "credit") {
                     allLines += RawStmtLine(ret.date, 2, "PURCHASE_RETURN", ret.id, ret.invoiceNo, null, "مردود مشتريات آجل #${ret.invoiceNo}", baseNet, BigDecimal.ZERO)
                 } else {
@@ -1600,10 +1620,10 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
         for (e in list) {
             val fx = e.exchangeRate
-            val taxableForeign = if (e.taxableAmount > 0.0 || e.isTaxInclusive) e.taxableAmount else e.amount
+            val taxableForeign = if (e.taxableAmount > BigDecimal.ZERO || e.isTaxInclusive) e.taxableAmount else e.amount
             val taxableBase = toBaseBdExact(taxableForeign, fx)
             val taxBase = toBaseBdExact(e.taxAmount, fx)
-            val netBase = if (e.baseNetAmount > 0.0) MoneyMath.bdExact(e.baseNetAmount) else toBaseBdExact(e.netAmount, fx)
+            val netBase = if (e.baseNetAmount > BigDecimal.ZERO) e.baseNetAmount else toBaseBdExact(e.netAmount, fx)
             val accName = accountsById[e.expenseAccountId]?.name ?: ""
             val cat = e.categoryName.ifBlank { accName.ifBlank { "مصروفات عامة" } }
 
@@ -1652,7 +1672,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val prevList = filterExpenses(filter.compareFromDate, filter.compareToDate)
             var prevTotal = BigDecimal.ZERO
             for (pe in prevList) {
-                prevTotal = prevTotal.add(if (pe.baseNetAmount > 0.0) MoneyMath.bdExact(pe.baseNetAmount) else toBaseBdExact(pe.netAmount, pe.exchangeRate))
+                prevTotal = prevTotal.add(if (pe.baseNetAmount > BigDecimal.ZERO) pe.baseNetAmount else toBaseBdExact(pe.netAmount, pe.exchangeRate))
             }
             val diffBd = totNet.subtract(prevTotal)
             cmpNet = round2(prevTotal)
@@ -1718,10 +1738,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 (filter.search == null || row.productName.contains(filter.search, ignoreCase = true) || row.warehouseName.contains(filter.search, ignoreCase = true))
         }
 
-        val totalVal = MoneyMath.sum(filteredBalances.map { it.totalValue })
-        val totalQty = MoneyMath.sum(filteredBalances.map { it.quantityBase }, 4)
-        val glBal = recon.inventoryGlBalance
-        val variance = MoneyMath.subtract(recon.totalPhysicalValuation, glBal)
+        val totalValBd = MoneyMath.sumBd(filteredBalances.map { MoneyMath.bdOrNull(it.totalValueDecimal) ?: MoneyMath.bdExact(it.totalValue) }, 2)
+        val totalQtyBd = MoneyMath.sumBd(filteredBalances.map { MoneyMath.bdOrNull(it.quantityBaseDecimal) ?: MoneyMath.bdExact(it.quantityBase) }, 4)
+        val glBalBd = recon.inventoryGlBalanceDecimal?.let { MoneyMath.bd(it) } ?: MoneyMath.bdExact(recon.inventoryGlBalance)
+        val physicalTotalBd = recon.totalPhysicalValuationDecimal?.let { MoneyMath.bd(it) } ?: MoneyMath.bdExact(recon.totalPhysicalValuation)
+        val varianceBd = MoneyMath.round2(physicalTotalBd.subtract(glBalBd))
 
         // Accurate lowStockItems using product.minStockLevel (fixes <= 5 hardcode bug!)
         val lowStockItems = dao.getAllProductStocks().mapNotNull { st ->
@@ -1730,17 +1751,22 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val prod = productsById[st.productId] ?: return@mapNotNull null
             val wh = warehousesById[st.warehouseId] ?: return@mapNotNull null
             if (st.quantity <= prod.minStockLevel) {
-                val avg = engine.inventory.effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
+                val avgBd = engine.inventory.effectiveAvgCostBd(st, pUnits.filter { it.productStockId == st.id })
+                val deficitBd = MoneyMath.round(prod.minStockLevel.subtract(st.quantity).max(BigDecimal.ZERO), 4)
                 LowStockItemDto(
                     productId = prod.id,
                     productNo = prod.no,
                     productName = prod.name,
                     warehouseId = wh.id,
                     warehouseName = wh.name,
-                    currentQty = st.quantity,
-                    minStockLevel = prod.minStockLevel,
-                    deficitQty = MoneyMath.subtract(prod.minStockLevel, st.quantity, 4).coerceAtLeast(0.0),
-                    avgCostBase = avg
+                    currentQty = st.quantity.toDouble(),
+                    minStockLevel = prod.minStockLevel.toDouble(),
+                    deficitQty = deficitBd.toDouble(),
+                    avgCostBase = avgBd.toDouble(),
+                    currentQtyDecimal = MoneyMath.formatDecimal(st.quantity, 0),
+                    minStockLevelDecimal = MoneyMath.formatDecimal(prod.minStockLevel, 0),
+                    deficitQtyDecimal = MoneyMath.formatDecimal(deficitBd, 0),
+                    avgCostBaseDecimal = MoneyMath.formatDecimal(avgBd, 2)
                 )
             } else null
         }.sortedByDescending { it.deficitQty }
@@ -1784,11 +1810,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
             fromDate = filter.fromDate,
             toDate = filter.toDate,
             warehouseId = filter.warehouseId,
-            totalValuation = totalVal,
-            totalQuantityBase = totalQty,
-            inventoryGlBalance = glBal,
+            totalValuation = totalValBd.toDouble(),
+            totalQuantityBase = totalQtyBd.toDouble(),
+            inventoryGlBalance = glBalBd.toDouble(),
             isGlReconciled = recon.isGlReconciled,
-            glVariance = variance,
+            glVariance = varianceBd.toDouble(),
             lowStockCount = lowStockItems.size,
             expiredBatchesCount = expiredBatches.size,
             expiringSoonBatchesCount = expiringSoonBatches.size,
@@ -1802,7 +1828,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
             recentMovements = movements.take(200),
             adjustments = adjustments,
             countSessions = countSessions,
-            transfers = transfers
+            transfers = transfers,
+            totalValuationDecimal = fmtDec(totalValBd),
+            totalQuantityBaseDecimal = MoneyMath.formatDecimal(totalQtyBd, 0),
+            inventoryGlBalanceDecimal = fmtDec(glBalBd),
+            glVarianceDecimal = fmtDec(varianceBd)
         )
     }
 
@@ -1812,7 +1842,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val taxCode: String,
         val taxName: String,
         val taxType: String,
-        val taxRate: Double,
+        val taxRate: BigDecimal,
         var count: Int = 0,
         var salesTaxable: BigDecimal = BigDecimal.ZERO,
         var outputTax: BigDecimal = BigDecimal.ZERO,
@@ -1850,14 +1880,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
     private fun discoverTaxAccounts(
         allAccounts: List<AccountEntity>,
-        allTaxConfigs: List<TaxConfigEntity>,
-        salesInvoices: List<InvoiceSalesEntity> = emptyList(),
-        purchaseInvoices: List<InvoicePurchaseEntity> = emptyList(),
-        salesReturns: List<SalesReturnEntity> = emptyList(),
-        purchaseReturns: List<PurchaseReturnEntity> = emptyList(),
-        expenses: List<ExpenseEntity> = emptyList(),
-        nonDraftJes: List<JournalEntryEntity> = emptyList(),
-        jeLinesByJe: Map<Int, List<JournalLineEntity>> = emptyMap()
+        allTaxConfigs: List<TaxConfigEntity>
     ): DiscoveredTaxAccounts {
         val accountsById = allAccounts.associateBy { it.id }
         val defaultOutId = allAccounts.firstOrNull { it.systemKey == "TAX_OUTPUT" }?.id
@@ -1877,6 +1900,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             tc.purchaseAccountId?.let { inIds.add(it); linkedIds.add(it) }
         }
 
+        // Strict tax subtree traversal strictly under parent 6000 / 6100 (NO code prefix guessing, NO amount heuristics!)
         val childrenByParent = allAccounts.groupBy { it.parentId }
         val taxTreeIds = hashSetOf<Int>()
         val queue = ArrayDeque<Int>()
@@ -1893,12 +1917,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (!acc.isLeaf) continue
             val tag = acc.systemTag?.trim()?.uppercase()
             val isTaggedTax = tag == "TAX_OUTPUT" || tag == "TAX_INPUT" || tag == "TAX"
-            val isTaxHierarchy = isTaggedTax ||
+            val isStrictTaxAccount = isTaggedTax ||
                 acc.id in taxTreeIds ||
-                acc.code.startsWith("61") ||
                 acc.systemKey == "TAX_OUTPUT" ||
                 acc.systemKey == "TAX_INPUT"
-            if (isTaxHierarchy) {
+            if (isStrictTaxAccount) {
                 val isOut = when {
                     tag == "TAX_OUTPUT" || acc.systemKey == "TAX_OUTPUT" -> true
                     tag == "TAX_INPUT" || acc.systemKey == "TAX_INPUT" -> false
@@ -1908,70 +1931,6 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 if (acc.id !in linkedIds) {
                     extraIds.add(acc.id)
                 }
-            }
-        }
-
-        // Structural historical posted doc & JE discovery (NEVER matches Account.name or description!)
-        if (nonDraftJes.isNotEmpty() && jeLinesByJe.isNotEmpty()) {
-            val nonTaxSystemKeys = setOf(
-                "CASH", "BANK", "AR", "AP", "INVENTORY", "COGS",
-                "REVENUE", "SALES_RETURN", "PURCHASE_RETURN", "PURCHASES",
-                "EXPENSE", "EQUITY", "RETAINED_EARNINGS", "ADJUSTMENT",
-                "FX_GAIN", "FX_LOSS", "OPENING_OFFSET"
-            )
-            val jeBySource = nonDraftJes.groupBy { it.sourceType to it.sourceId }
-            val jeById = nonDraftJes.associateBy { it.id }
-            val tol = BigDecimal("0.01")
-
-            fun scanHistoricalDoc(jes: List<JournalEntryEntity>, baseTax: BigDecimal, isOutput: Boolean, expectCredit: Boolean) {
-                if (baseTax < tol) return
-                val lines = jes.flatMap { jeLinesByJe[it.id].orEmpty() }
-                if (lines.isEmpty()) return
-                if (lines.any { it.accountId in outIds || it.accountId in inIds }) return
-                for (l in lines) {
-                    val acc = accountsById[l.accountId] ?: continue
-                    if (!acc.isLeaf) continue
-                    if (acc.systemKey in nonTaxSystemKeys) continue
-                    if (acc.type != "LIABILITY" && acc.type != "ASSET") continue
-                    val signed = if (expectCredit) {
-                        MoneyMath.bdExact(l.credit).subtract(MoneyMath.bdExact(l.debit))
-                    } else {
-                        MoneyMath.bdExact(l.debit).subtract(MoneyMath.bdExact(l.credit))
-                    }
-                    if (signed.subtract(baseTax).abs() <= tol) {
-                        if (isOutput) outIds.add(acc.id) else inIds.add(acc.id)
-                        if (acc.id !in linkedIds) extraIds.add(acc.id)
-                    }
-                }
-            }
-
-            for (inv in salesInvoices) {
-                if (inv.status != "posted" || inv.taxAmount <= 0.0) continue
-                val jes = (jeBySource["INVOICE_SALES" to inv.id].orEmpty() + jeBySource["SALES_INVOICE" to inv.id].orEmpty())
-                scanHistoricalDoc(jes, toBaseBdExact(inv.taxAmount, inv.exchangeRate), isOutput = true, expectCredit = true)
-            }
-            for (ret in salesReturns) {
-                if (ret.status != "posted" || ret.taxAmount <= 0.0) continue
-                val jes = jeBySource["SALES_RETURN" to ret.id].orEmpty()
-                scanHistoricalDoc(jes, toBaseBdExact(ret.taxAmount, ret.exchangeRate), isOutput = true, expectCredit = false)
-            }
-            for (inv in purchaseInvoices) {
-                if (inv.status != "posted" || inv.taxAmount <= 0.0) continue
-                val jes = (jeBySource["INVOICE_PURCHASE" to inv.id].orEmpty() + jeBySource["PURCHASE_INVOICE" to inv.id].orEmpty())
-                scanHistoricalDoc(jes, toBaseBdExact(inv.taxAmount, inv.exchangeRate), isOutput = false, expectCredit = false)
-            }
-            for (ret in purchaseReturns) {
-                if (ret.status != "posted" || ret.taxAmount <= 0.0) continue
-                val jes = jeBySource["PURCHASE_RETURN" to ret.id].orEmpty()
-                scanHistoricalDoc(jes, toBaseBdExact(ret.taxAmount, ret.exchangeRate), isOutput = false, expectCredit = true)
-            }
-            for (exp in expenses) {
-                if (exp.status != "posted" || exp.taxAmount <= 0.0) continue
-                val jes = buildList {
-                    exp.journalEntryId?.let { jid -> jeById[jid]?.let(::add) }
-                    addAll(jeBySource["EXPENSE" to exp.id].orEmpty())
-                }.distinctBy { it.id }
-                scanHistoricalDoc(jes, toBaseBdExact(exp.taxAmount, exp.exchangeRate), isOutput = false, expectCredit = false)
             }
         }
 
@@ -2044,14 +2003,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
         val discovered = discoverTaxAccounts(
             allAccounts = allAccounts,
-            allTaxConfigs = allTaxConfigs,
-            salesInvoices = salesInvoices,
-            purchaseInvoices = purchaseInvoices,
-            salesReturns = salesReturns,
-            purchaseReturns = purchReturns,
-            expenses = expenses,
-            nonDraftJes = allNonDraftJes,
-            jeLinesByJe = allLinesByJe
+            allTaxConfigs = allTaxConfigs
         )
         val defaultOutId = discovered.defaultOutId
         val defaultInId = discovered.defaultInId
@@ -2091,14 +2043,15 @@ class ReportingEngine(private val engine: AccountingEngine) {
             code: String,
             name: String,
             type: String,
-            rate: Double,
+            rate: BigDecimal,
             salesTaxableDelta: BigDecimal,
             outputTaxDelta: BigDecimal,
             purchTaxableDelta: BigDecimal,
             inputTaxDelta: BigDecimal,
             incDoc: Boolean
         ) {
-            val rKey = "$code|${MoneyMath.round(rate, 4)}|$type"
+            val rateKey = MoneyMath.round(rate, 4).stripTrailingZeros().toPlainString()
+            val rKey = "$code|$rateKey|$type"
             val rAcc = byRateMap.getOrPut(rKey) { MutableTaxRateAcc(code, name, type, rate) }
             if (incDoc) rAcc.count++
             rAcc.salesTaxable = rAcc.salesTaxable.add(salesTaxableDelta)
@@ -2141,25 +2094,25 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableF = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableB = toBaseBdExact(taxableF, fx)
             val taxB = toBaseBdExact(inv.taxAmount, fx)
-            val netB = if (inv.baseNetAmount > 0.0) MoneyMath.bdExact(inv.baseNetAmount) else toBaseBdExact(inv.netAmount, fx)
+            val netB = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, fx)
             val custName = inv.customerId?.let { customers[it]?.name } ?: "عميل نقدي"
-            val tCode = inv.taxCode.ifBlank { if (inv.isTaxExempt) "EXEMPT" else if (inv.taxRate == 0.0) "ZERO" else "VAT15" }
-            val tType = inv.taxType.ifBlank { if (inv.isTaxExempt) "EXEMPT" else if (inv.taxRate == 0.0) "ZERO_RATED" else "VAT" }
+            val isZeroRate = inv.taxRate.compareTo(BigDecimal.ZERO) == 0
+            val tCode = inv.taxCode.ifBlank { if (inv.isTaxExempt) "EXEMPT" else if (isZeroRate) "ZERO" else "VAT15" }
+            val tType = inv.taxType.ifBlank { if (inv.isTaxExempt) "EXEMPT" else if (isZeroRate) "ZERO_RATED" else "VAT" }
 
             salesTaxableTot = salesTaxableTot.add(taxableB)
             taxCollectedGross = taxCollectedGross.add(taxB)
 
             val items = salesItemsByInv[inv.id].orEmpty()
             val headerOutAccId = resolveTaxAccountStrict(inv.taxConfigId, true, taxConfigsById, accountsById, defaultOutId, defaultInId)
-            if (items.isNotEmpty() && items.any { it.taxableAmount > 0.0 || it.taxAmount > 0.0 || it.isTaxExempt }) {
+            if (items.isNotEmpty() && items.any { it.taxableAmount > BigDecimal.ZERO || it.taxAmount > BigDecimal.ZERO || it.isTaxExempt }) {
                 val seenKeys = hashSetOf<String>()
                 var sumItemTax = BigDecimal.ZERO
                 for (it in items) {
-                    val itemForeignTaxable = if (it.taxableAmount > 0.0 || it.isTaxInclusive) {
+                    val itemForeignTaxable = if (it.taxableAmount > BigDecimal.ZERO || it.isTaxInclusive) {
                         it.taxableAmount
                     } else {
-                        MoneyMath.bdExact(it.quantity).multiply(MoneyMath.bdExact(it.price))
-                            .subtract(MoneyMath.bdExact(it.discount)).max(BigDecimal.ZERO).toDouble()
+                        it.quantity.multiply(it.price).subtract(it.discount).max(BigDecimal.ZERO)
                     }
                     val lTaxable = toBaseBdExact(itemForeignTaxable, fx)
                     val lTax = toBaseBdExact(it.taxAmount, fx)
@@ -2168,7 +2121,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     val lType = it.taxType.ifBlank { tType }
                     val lName = it.taxConfigId?.let { id -> taxConfigsById[id]?.name } ?: inv.taxName.ifBlank { lCode }
                     if (it.isTaxExempt || lType == "EXEMPT") exemptSalesTot = exemptSalesTot.add(lTaxable)
-                    else if (lType == "ZERO_RATED" || it.taxRate == 0.0) zeroSalesTot = zeroSalesTot.add(lTaxable)
+                    else if (lType == "ZERO_RATED" || it.taxRate.compareTo(BigDecimal.ZERO) == 0) zeroSalesTot = zeroSalesTot.add(lTaxable)
                     addBreakdown(inv.date, lCode, lName, lType, it.taxRate, lTaxable, lTax, BigDecimal.ZERO, BigDecimal.ZERO, seenKeys.add(lCode))
                     val itemOutAcc = resolveTaxAccountStrict(it.taxConfigId ?: inv.taxConfigId, true, taxConfigsById, accountsById, defaultOutId, defaultInId)
                     if (!isExactZeroBd(lTax)) addAccountBreakdown(itemOutAcc, true, lTax, BigDecimal.ZERO)
@@ -2179,7 +2132,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 }
             } else {
                 if (inv.isTaxExempt || tType == "EXEMPT") exemptSalesTot = exemptSalesTot.add(taxableB)
-                else if (tType == "ZERO_RATED" || inv.taxRate == 0.0) zeroSalesTot = zeroSalesTot.add(taxableB)
+                else if (tType == "ZERO_RATED" || isZeroRate) zeroSalesTot = zeroSalesTot.add(taxableB)
                 addBreakdown(inv.date, tCode, inv.taxName.ifBlank { tCode }, tType, inv.taxRate, taxableB, taxB, BigDecimal.ZERO, BigDecimal.ZERO, true)
                 if (!isExactZeroBd(taxB)) addAccountBreakdown(headerOutAccId, true, taxB, BigDecimal.ZERO)
             }
@@ -2192,7 +2145,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 partnerOrPayee = custName,
                 taxCode = tCode,
                 taxType = tType,
-                taxRate = inv.taxRate,
+                taxRate = inv.taxRate.toDouble(),
                 isTaxInclusive = inv.isTaxInclusive,
                 isTaxExempt = inv.isTaxExempt,
                 taxableAmount = round2(taxableB),
@@ -2201,7 +2154,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 taxDirection = if (inv.isTaxExempt) "EXEMPT" else if (isExactZeroBd(taxB)) "ZERO" else "OUTPUT",
                 taxableAmountDecimal = fmtDec(taxableB),
                 taxAmountDecimal = fmtDec(taxB),
-                netAmountDecimal = fmtDec(netB)
+                netAmountDecimal = fmtDec(netB),
+                taxRateDecimal = fmtRate(inv.taxRate)
             )
         }
 
@@ -2216,9 +2170,9 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (filter.customerId != null && ret.customerId != filter.customerId) continue
 
             val fx = ret.exchangeRate
-            val taxableB = toBaseBdExact(if (ret.taxableAmount > 0.0 || ret.isTaxInclusive) ret.taxableAmount else ret.totalAmount, fx)
+            val taxableB = toBaseBdExact(if (ret.taxableAmount > BigDecimal.ZERO || ret.isTaxInclusive) ret.taxableAmount else ret.totalAmount, fx)
             val taxB = toBaseBdExact(ret.taxAmount, fx)
-            val netB = if (ret.baseNetAmount > 0.0) MoneyMath.bdExact(ret.baseNetAmount) else toBaseBdExact(ret.netAmount, fx)
+            val netB = if (ret.baseNetAmount > BigDecimal.ZERO) ret.baseNetAmount else toBaseBdExact(ret.netAmount, fx)
             val custName = customers[ret.customerId]?.name ?: ""
             val tCode = ret.taxCode.ifBlank { "VAT15" }
             val tType = ret.taxType.ifBlank { "VAT" }
@@ -2228,18 +2182,18 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             val items = salesRetItemsById[ret.id].orEmpty()
             val headerOutAccId = resolveTaxAccountStrict(ret.taxConfigId, true, taxConfigsById, accountsById, defaultOutId, defaultInId)
-            if (items.isNotEmpty() && items.any { it.taxableAmount > 0.0 || it.taxAmount > 0.0 }) {
+            if (items.isNotEmpty() && items.any { it.taxableAmount > BigDecimal.ZERO || it.taxAmount > BigDecimal.ZERO }) {
                 val seen = hashSetOf<String>()
                 var sumItemTax = BigDecimal.ZERO
                 for (it in items) {
-                    val lTaxable = toBaseBdExact(if (it.taxableAmount > 0.0 || it.isTaxInclusive) it.taxableAmount else it.total, fx)
+                    val lTaxable = toBaseBdExact(if (it.taxableAmount > BigDecimal.ZERO || it.isTaxInclusive) it.taxableAmount else it.total, fx)
                     val lTax = toBaseBdExact(it.taxAmount, fx)
                     sumItemTax = sumItemTax.add(lTax)
                     val lCode = it.taxCode.ifBlank { tCode }
                     val lType = it.taxType.ifBlank { tType }
                     val lName = it.taxConfigId?.let { id -> taxConfigsById[id]?.name } ?: ret.taxName.ifBlank { lCode }
                     if (it.isTaxExempt || lType == "EXEMPT") exemptSalesTot = exemptSalesTot.subtract(lTaxable)
-                    else if (lType == "ZERO_RATED" || it.taxRate == 0.0) zeroSalesTot = zeroSalesTot.subtract(lTaxable)
+                    else if (lType == "ZERO_RATED" || it.taxRate.compareTo(BigDecimal.ZERO) == 0) zeroSalesTot = zeroSalesTot.subtract(lTaxable)
                     addBreakdown(ret.date, lCode, lName, lType, it.taxRate, lTaxable.negate(), lTax.negate(), BigDecimal.ZERO, BigDecimal.ZERO, seen.add(lCode))
                     val itemOutAcc = resolveTaxAccountStrict(it.taxConfigId ?: ret.taxConfigId, true, taxConfigsById, accountsById, defaultOutId, defaultInId)
                     if (!isExactZeroBd(lTax)) addAccountBreakdown(itemOutAcc, true, BigDecimal.ZERO, lTax)
@@ -2264,7 +2218,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 partnerOrPayee = custName,
                 taxCode = tCode,
                 taxType = tType,
-                taxRate = ret.taxRate,
+                taxRate = ret.taxRate.toDouble(),
                 isTaxInclusive = ret.isTaxInclusive,
                 isTaxExempt = ret.isTaxExempt,
                 taxableAmount = round2(negTaxable),
@@ -2273,7 +2227,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 taxDirection = "OUTPUT",
                 taxableAmountDecimal = fmtDec(negTaxable),
                 taxAmountDecimal = fmtDec(negTax),
-                netAmountDecimal = fmtDec(negNet)
+                netAmountDecimal = fmtDec(negNet),
+                taxRateDecimal = fmtRate(ret.taxRate)
             )
         }
 
@@ -2289,8 +2244,9 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableF = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableB = toBaseBdExact(taxableF, fx)
             val taxB = toBaseBdExact(inv.taxAmount, fx)
-            val netB = if (inv.baseNetAmount > 0.0) MoneyMath.bdExact(inv.baseNetAmount) else toBaseBdExact(inv.netAmount, fx)
+            val netB = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, fx)
             val supName = suppliers[inv.supplierId]?.name ?: ""
+            val isZeroRate = inv.taxRate.compareTo(BigDecimal.ZERO) == 0
             val tCode = inv.taxCode.ifBlank { "VAT15" }
             val tType = inv.taxType.ifBlank { "VAT" }
 
@@ -2299,15 +2255,14 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             val items = purchItemsByInv[inv.id].orEmpty()
             val headerInAccId = resolveTaxAccountStrict(inv.taxConfigId, false, taxConfigsById, accountsById, defaultOutId, defaultInId)
-            if (items.isNotEmpty() && items.any { it.taxableAmount > 0.0 || it.taxAmount > 0.0 || it.isTaxExempt }) {
+            if (items.isNotEmpty() && items.any { it.taxableAmount > BigDecimal.ZERO || it.taxAmount > BigDecimal.ZERO || it.isTaxExempt }) {
                 val seen = hashSetOf<String>()
                 var sumItemTax = BigDecimal.ZERO
                 for (it in items) {
-                    val itemForeignTaxable = if (it.taxableAmount > 0.0 || it.isTaxInclusive) {
+                    val itemForeignTaxable = if (it.taxableAmount > BigDecimal.ZERO || it.isTaxInclusive) {
                         it.taxableAmount
                     } else {
-                        MoneyMath.bdExact(it.quantity).multiply(MoneyMath.bdExact(it.price))
-                            .subtract(MoneyMath.bdExact(it.discount)).max(BigDecimal.ZERO).toDouble()
+                        it.quantity.multiply(it.price).subtract(it.discount).max(BigDecimal.ZERO)
                     }
                     val lTaxable = toBaseBdExact(itemForeignTaxable, fx)
                     val lTax = toBaseBdExact(it.taxAmount, fx)
@@ -2316,7 +2271,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     val lType = it.taxType.ifBlank { tType }
                     val lName = it.taxConfigId?.let { id -> taxConfigsById[id]?.name } ?: inv.taxName.ifBlank { lCode }
                     if (it.isTaxExempt || lType == "EXEMPT") exemptPurchTot = exemptPurchTot.add(lTaxable)
-                    else if (lType == "ZERO_RATED" || it.taxRate == 0.0) zeroPurchTot = zeroPurchTot.add(lTaxable)
+                    else if (lType == "ZERO_RATED" || it.taxRate.compareTo(BigDecimal.ZERO) == 0) zeroPurchTot = zeroPurchTot.add(lTaxable)
                     addBreakdown(inv.date, lCode, lName, lType, it.taxRate, BigDecimal.ZERO, BigDecimal.ZERO, lTaxable, lTax, seen.add(lCode))
                     val itemInAcc = resolveTaxAccountStrict(it.taxConfigId ?: inv.taxConfigId, false, taxConfigsById, accountsById, defaultOutId, defaultInId)
                     if (!isExactZeroBd(lTax)) addAccountBreakdown(itemInAcc, false, lTax, BigDecimal.ZERO)
@@ -2327,7 +2282,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 }
             } else {
                 if (inv.isTaxExempt || tType == "EXEMPT") exemptPurchTot = exemptPurchTot.add(taxableB)
-                else if (tType == "ZERO_RATED" || inv.taxRate == 0.0) zeroPurchTot = zeroPurchTot.add(taxableB)
+                else if (tType == "ZERO_RATED" || isZeroRate) zeroPurchTot = zeroPurchTot.add(taxableB)
                 addBreakdown(inv.date, tCode, inv.taxName.ifBlank { tCode }, tType, inv.taxRate, BigDecimal.ZERO, BigDecimal.ZERO, taxableB, taxB, true)
                 if (!isExactZeroBd(taxB)) addAccountBreakdown(headerInAccId, false, taxB, BigDecimal.ZERO)
             }
@@ -2340,7 +2295,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 partnerOrPayee = supName,
                 taxCode = tCode,
                 taxType = tType,
-                taxRate = inv.taxRate,
+                taxRate = inv.taxRate.toDouble(),
                 isTaxInclusive = inv.isTaxInclusive,
                 isTaxExempt = inv.isTaxExempt,
                 taxableAmount = round2(taxableB),
@@ -2349,7 +2304,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 taxDirection = if (inv.isTaxExempt) "EXEMPT" else if (isExactZeroBd(taxB)) "ZERO" else "INPUT",
                 taxableAmountDecimal = fmtDec(taxableB),
                 taxAmountDecimal = fmtDec(taxB),
-                netAmountDecimal = fmtDec(netB)
+                netAmountDecimal = fmtDec(netB),
+                taxRateDecimal = fmtRate(inv.taxRate)
             )
         }
 
@@ -2364,9 +2320,9 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (filter.supplierId != null && ret.supplierId != filter.supplierId) continue
 
             val fx = ret.exchangeRate
-            val taxableB = toBaseBdExact(if (ret.taxableAmount > 0.0 || ret.isTaxInclusive) ret.taxableAmount else ret.totalAmount, fx)
+            val taxableB = toBaseBdExact(if (ret.taxableAmount > BigDecimal.ZERO || ret.isTaxInclusive) ret.taxableAmount else ret.totalAmount, fx)
             val taxB = toBaseBdExact(ret.taxAmount, fx)
-            val netB = if (ret.baseNetAmount > 0.0) MoneyMath.bdExact(ret.baseNetAmount) else toBaseBdExact(ret.netAmount, fx)
+            val netB = if (ret.baseNetAmount > BigDecimal.ZERO) ret.baseNetAmount else toBaseBdExact(ret.netAmount, fx)
             val supName = suppliers[ret.supplierId]?.name ?: ""
             val tCode = ret.taxCode.ifBlank { "VAT15" }
             val tType = ret.taxType.ifBlank { "VAT" }
@@ -2376,11 +2332,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             val items = purchRetItemsById[ret.id].orEmpty()
             val headerInAccId = resolveTaxAccountStrict(ret.taxConfigId, false, taxConfigsById, accountsById, defaultOutId, defaultInId)
-            if (items.isNotEmpty() && items.any { it.taxableAmount > 0.0 || it.taxAmount > 0.0 }) {
+            if (items.isNotEmpty() && items.any { it.taxableAmount > BigDecimal.ZERO || it.taxAmount > BigDecimal.ZERO }) {
                 val seen = hashSetOf<String>()
                 var sumItemTax = BigDecimal.ZERO
                 for (it in items) {
-                    val lTaxable = toBaseBdExact(if (it.taxableAmount > 0.0 || it.isTaxInclusive) it.taxableAmount else it.total, fx)
+                    val lTaxable = toBaseBdExact(if (it.taxableAmount > BigDecimal.ZERO || it.isTaxInclusive) it.taxableAmount else it.total, fx)
                     val lTax = toBaseBdExact(it.taxAmount, fx)
                     sumItemTax = sumItemTax.add(lTax)
                     val lCode = it.taxCode.ifBlank { tCode }
@@ -2410,7 +2366,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 partnerOrPayee = supName,
                 taxCode = tCode,
                 taxType = tType,
-                taxRate = ret.taxRate,
+                taxRate = ret.taxRate.toDouble(),
                 isTaxInclusive = ret.isTaxInclusive,
                 isTaxExempt = ret.isTaxExempt,
                 taxableAmount = round2(negTaxable),
@@ -2419,7 +2375,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 taxDirection = "INPUT",
                 taxableAmountDecimal = fmtDec(negTaxable),
                 taxAmountDecimal = fmtDec(negTax),
-                netAmountDecimal = fmtDec(negNet)
+                netAmountDecimal = fmtDec(negNet),
+                taxRateDecimal = fmtRate(ret.taxRate)
             )
         }
 
@@ -2432,16 +2389,16 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (filter.customerId != null || filter.supplierId != null) continue
 
             val fx = exp.exchangeRate
-            val taxableB = toBaseBdExact(if (exp.taxableAmount > 0.0 || exp.isTaxInclusive) exp.taxableAmount else exp.amount, fx)
+            val taxableB = toBaseBdExact(if (exp.taxableAmount > BigDecimal.ZERO || exp.isTaxInclusive) exp.taxableAmount else exp.amount, fx)
             val taxB = toBaseBdExact(exp.taxAmount, fx)
-            val netB = if (exp.baseNetAmount > 0.0) MoneyMath.bdExact(exp.baseNetAmount) else toBaseBdExact(exp.netAmount, fx)
+            val netB = if (exp.baseNetAmount > BigDecimal.ZERO) exp.baseNetAmount else toBaseBdExact(exp.netAmount, fx)
             val tCode = exp.taxCode.ifBlank { if (!isExactZeroBd(taxB)) "VAT15" else "ZERO" }
             val tType = exp.taxType.ifBlank { if (!isExactZeroBd(taxB)) "VAT" else "ZERO_RATED" }
 
             expenseTaxableTot = expenseTaxableTot.add(taxableB)
             expenseInputTax = expenseInputTax.add(taxB)
             if (exp.isTaxExempt || tType == "EXEMPT") exemptPurchTot = exemptPurchTot.add(taxableB)
-            else if (tType == "ZERO_RATED" || exp.taxRate == 0.0) zeroPurchTot = zeroPurchTot.add(taxableB)
+            else if (tType == "ZERO_RATED" || exp.taxRate.compareTo(BigDecimal.ZERO) == 0) zeroPurchTot = zeroPurchTot.add(taxableB)
 
             addBreakdown(exp.date, tCode, exp.taxName.ifBlank { tCode }, tType, exp.taxRate, BigDecimal.ZERO, BigDecimal.ZERO, taxableB, taxB, true)
             if (!isExactZeroBd(taxB)) {
@@ -2457,7 +2414,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 partnerOrPayee = exp.payeeName ?: exp.categoryName,
                 taxCode = tCode,
                 taxType = tType,
-                taxRate = exp.taxRate,
+                taxRate = exp.taxRate.toDouble(),
                 isTaxInclusive = exp.isTaxInclusive,
                 isTaxExempt = exp.isTaxExempt,
                 taxableAmount = round2(taxableB),
@@ -2466,7 +2423,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 taxDirection = if (exp.isTaxExempt) "EXEMPT" else if (isExactZeroBd(taxB)) "ZERO" else "INPUT",
                 taxableAmountDecimal = fmtDec(taxableB),
                 taxAmountDecimal = fmtDec(taxB),
-                netAmountDecimal = fmtDec(netB)
+                netAmountDecimal = fmtDec(netB),
+                taxRateDecimal = fmtRate(exp.taxRate)
             )
         }
 
@@ -2580,7 +2538,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     taxCode = it.taxCode,
                     taxName = it.taxName,
                     taxType = it.taxType,
-                    taxRate = it.taxRate,
+                    taxRate = it.taxRate.toDouble(),
                     documentCount = it.count,
                     salesTaxableAmount = round2(it.salesTaxable),
                     outputTaxAmount = round2(it.outputTax),
@@ -2591,7 +2549,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     outputTaxAmountDecimal = fmtDec(it.outputTax),
                     purchaseTaxableAmountDecimal = fmtDec(it.purchTaxable),
                     inputTaxAmountDecimal = fmtDec(it.inputTax),
-                    netTaxAmountDecimal = fmtDec(netT)
+                    netTaxAmountDecimal = fmtDec(netT),
+                    taxRateDecimal = fmtRate(it.taxRate)
                 )
             }.sortedByDescending { it.taxRate },
             byPeriod = byPeriodMap.values.map {
@@ -2696,14 +2655,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
         val discovered = discoverTaxAccounts(
             allAccounts = allAccounts,
-            allTaxConfigs = taxConfigs,
-            salesInvoices = salesInvoices,
-            purchaseInvoices = purchaseInvoices,
-            salesReturns = salesReturns,
-            purchaseReturns = purchReturns,
-            expenses = expenses,
-            nonDraftJes = allNonDraftJes,
-            jeLinesByJe = allJeLines
+            allTaxConfigs = taxConfigs
         )
         val defaultOutId = discovered.defaultOutId
         val defaultInId = discovered.defaultInId
@@ -2969,26 +2921,12 @@ class ReportingEngine(private val engine: AccountingEngine) {
         ) {
             if (docBranchId == null) {
                 val docKey = sourceType to sourceId
-                if (docKey !in docsWithUnresolvableTaxJe && flaggedUnresolvableDocKeys.add(docKey)) {
+                val isFirstDocFlag = flaggedUnresolvableDocKeys.add(docKey)
+                if (docKey !in docsWithUnresolvableTaxJe && isFirstDocFlag) {
                     unresolvableBranchCount++
                     unresolvableTaxTotal = unresolvableTaxTotal.add(docBaseTax.abs())
                 }
-                if (filter.branchId == null && flaggedUnresolvableDocKeys.add(docKey)) {
-                    discrepancies += TaxReconciliationDiscrepancyDto(
-                        severity = "WARNING",
-                        sourceType = BranchIssueCode.UNRESOLVABLE_BRANCH,
-                        sourceId = sourceId,
-                        documentNo = docNo,
-                        date = docDate,
-                        description = "تعذر تحديد فرع المستند ($sourceType #$docNo) لغياب بيانات الفرع والمستودع",
-                        expectedAmount = 0.0,
-                        recordedAmount = 0.0,
-                        difference = 0.0,
-                        expectedAmountDecimal = "0.00",
-                        recordedAmountDecimal = "0.00",
-                        differenceDecimal = "0.00"
-                    )
-                } else if (filter.branchId == null && discrepancies.none { it.sourceType == BranchIssueCode.UNRESOLVABLE_BRANCH && it.sourceId == sourceId && it.documentNo == docNo }) {
+                if (filter.branchId == null && (isFirstDocFlag || discrepancies.none { it.sourceType == BranchIssueCode.UNRESOLVABLE_BRANCH && it.sourceId == sourceId && it.documentNo == docNo })) {
                     discrepancies += TaxReconciliationDiscrepancyDto(
                         severity = "WARNING",
                         sourceType = BranchIssueCode.UNRESOLVABLE_BRANCH,
@@ -3116,7 +3054,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             val headerAccId = resolveTaxAccountStrict(inv.taxConfigId, true, taxConfigsById, accountsById, defaultOutId, defaultInId)
             val items = salesItemsByInv[inv.id].orEmpty()
-            if (items.any { it.taxAmount > 0.0 }) {
+            if (items.any { it.taxAmount > BigDecimal.ZERO }) {
                 var sumLineTax = BigDecimal.ZERO
                 for (it in items) {
                     val lt = toBaseBdExact(it.taxAmount, fx)
@@ -3180,7 +3118,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             val headerAccId = resolveTaxAccountStrict(ret.taxConfigId, true, taxConfigsById, accountsById, defaultOutId, defaultInId)
             val items = salesRetItemsById[ret.id].orEmpty()
-            if (items.any { it.taxAmount > 0.0 }) {
+            if (items.any { it.taxAmount > BigDecimal.ZERO }) {
                 var sumLineTax = BigDecimal.ZERO
                 for (it in items) {
                     val lt = toBaseBdExact(it.taxAmount, fx)
@@ -3242,7 +3180,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             val headerAccId = resolveTaxAccountStrict(inv.taxConfigId, false, taxConfigsById, accountsById, defaultOutId, defaultInId)
             val items = purchItemsByInv[inv.id].orEmpty()
-            if (items.any { it.taxAmount > 0.0 }) {
+            if (items.any { it.taxAmount > BigDecimal.ZERO }) {
                 var sumLineTax = BigDecimal.ZERO
                 for (it in items) {
                     val lt = toBaseBdExact(it.taxAmount, fx)
@@ -3306,7 +3244,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
             val headerAccId = resolveTaxAccountStrict(ret.taxConfigId, false, taxConfigsById, accountsById, defaultOutId, defaultInId)
             val items = purchRetItemsById[ret.id].orEmpty()
-            if (items.any { it.taxAmount > 0.0 }) {
+            if (items.any { it.taxAmount > BigDecimal.ZERO }) {
                 var sumLineTax = BigDecimal.ZERO
                 for (it in items) {
                     val lt = toBaseBdExact(it.taxAmount, fx)
@@ -3811,6 +3749,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
             glClosingNetPayable = round2(glClosePayable),
             glBalanceCheckSupported = false,
             glBalanceCheckApplied = false,
+            glBalanceCheckStatus = "UNSUPPORTED_LOCAL_MODE",
+            glBalanceSkippedReason = "Local Mode computes GL balances directly from journal entries without a cached GlBalance table.",
             hasBranchResolutionIssues = hasBranchResolutionIssues,
             unresolvableBranchCount = unresolvableBranchCount,
             branchConflictCount = branchConflictCount,
@@ -3897,16 +3837,16 @@ class ReportingEngine(private val engine: AccountingEngine) {
         }
 
         val totalSalesBd = sales.fold(BigDecimal.ZERO) { a, it ->
-            a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+            a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
         }
         val totalPurchasesBd = purchases.fold(BigDecimal.ZERO) { a, it ->
-            a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+            a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
         }
         val totalSRetBd = sReturns.fold(BigDecimal.ZERO) { a, it ->
-            a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+            a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
         }
         val totalPRetBd = pReturns.fold(BigDecimal.ZERO) { a, it ->
-            a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+            a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
         }
         val netSalesBd = totalSalesBd.subtract(totalSRetBd)
         val netPurchasesBd = totalPurchasesBd.subtract(totalPRetBd)
@@ -3925,23 +3865,23 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val customers = dao.getCustomers()
         val suppliers = dao.getSuppliers()
         val custRecvBd = customers.fold(BigDecimal.ZERO) { a, c ->
-            a.add(MoneyMath.bdExact(c.currentBalance).max(BigDecimal.ZERO))
+            a.add(c.currentBalance.max(BigDecimal.ZERO))
         }
         val supPayBd = suppliers.fold(BigDecimal.ZERO) { a, s ->
-            a.add(MoneyMath.bdExact(s.currentBalance).max(BigDecimal.ZERO))
+            a.add(s.currentBalance.max(BigDecimal.ZERO))
         }
 
         // Daily Sales Chart (sorted ascending, up to 14 latest days in window)
         val retByDate = sReturns.groupBy { it.date }
         val dailyMap = linkedMapOf<String, Pair<BigDecimal, Int>>()
         for (s in sales) {
-            val net = if (s.baseNetAmount > 0.0) MoneyMath.bdExact(s.baseNetAmount) else toBaseBdExact(s.netAmount, s.exchangeRate)
+            val net = if (s.baseNetAmount > BigDecimal.ZERO) s.baseNetAmount else toBaseBdExact(s.netAmount, s.exchangeRate)
             val prev = dailyMap[s.date] ?: (BigDecimal.ZERO to 0)
             dailyMap[s.date] = prev.first.add(net) to (prev.second + 1)
         }
         for ((d, list) in retByDate) {
             val retNet = list.fold(BigDecimal.ZERO) { a, it ->
-                a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+                a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
             }
             val prev = dailyMap[d] ?: (BigDecimal.ZERO to 0)
             dailyMap[d] = prev.first.subtract(retNet) to prev.second
@@ -3975,19 +3915,19 @@ class ReportingEngine(private val engine: AccountingEngine) {
         }
         val monthlySeries = monthsSet.toList().takeLast(6).map { ym ->
             val mSales = sales.filter { it.date.startsWith(ym) }.fold(BigDecimal.ZERO) { a, it ->
-                a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+                a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
             }
             val mSRet = sReturns.filter { it.date.startsWith(ym) }.fold(BigDecimal.ZERO) { a, it ->
-                a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+                a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
             }
             val mPurch = purchases.filter { it.date.startsWith(ym) }.fold(BigDecimal.ZERO) { a, it ->
-                a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+                a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
             }
             val mPRet = pReturns.filter { it.date.startsWith(ym) }.fold(BigDecimal.ZERO) { a, it ->
-                a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+                a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
             }
             val mExp = allExpenses.filter { it.date.startsWith(ym) }.fold(BigDecimal.ZERO) { a, it ->
-                a.add(if (it.baseNetAmount > 0.0) MoneyMath.bdExact(it.baseNetAmount) else toBaseBdExact(it.netAmount, it.exchangeRate))
+                a.add(if (it.baseNetAmount > BigDecimal.ZERO) it.baseNetAmount else toBaseBdExact(it.netAmount, it.exchangeRate))
             }
             val mPnl = computePnLWindow("$ym-01", "$ym-31", filter.branchId, false)
             val mNetSales = mSales.subtract(mSRet)
@@ -4034,7 +3974,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 val cid = g.key.toIntOrNull() ?: 0
                 val c = custById[cid]
                 val netBd = g.netAmountDecimal?.let(::BigDecimal) ?: MoneyMath.bdExact(g.netAmount)
-                val outBd = c?.let { MoneyMath.bdExact(it.currentBalance) }
+                val outBd = c?.currentBalance
                     ?: (g.outstandingAmountDecimal?.let(::BigDecimal) ?: MoneyMath.bdExact(g.outstandingAmount))
                 TopPartnerAnalyticsDto(
                     partnerId = cid,
@@ -4042,7 +3982,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     partnerName = g.label,
                     invoiceCount = g.count,
                     netTotal = g.netAmount,
-                    outstandingBalance = c?.currentBalance ?: g.outstandingAmount,
+                    outstandingBalance = c?.currentBalance?.toDouble() ?: g.outstandingAmount,
                     netTotalDecimal = fmtDec(netBd),
                     outstandingBalanceDecimal = fmtDec(outBd)
                 )

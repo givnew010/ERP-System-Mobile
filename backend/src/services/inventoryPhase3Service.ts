@@ -13,8 +13,10 @@ import {
   resolveCurrencyAndRate,
   roundMoney,
   toBaseAmount,
+  toBaseDec,
   toUtcDateOnly,
 } from './accountingService';
+import { formatExactDec } from './branchResolution';
 
 // ==================== Inventory Math Helpers ====================
 
@@ -930,10 +932,10 @@ export async function saveBatchMetadata(
 // ==================== Warehouse Transfers ====================
 
 function formatTransferDto(t: any) {
-  const totalCost = roundMoney(
-    t.items.reduce((s: number, it: any) => s + Number(it.totalCost), 0),
-    2
-  );
+  const totalCostDec = t.items.reduce(
+    (s: Prisma.Decimal, it: any) => s.add(dec(it.totalCost)),
+    new Prisma.Decimal(0)
+  ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   return {
     id: t.id,
     no: t.no,
@@ -949,22 +951,35 @@ function formatTransferDto(t: any) {
     postedAt: t.postedAt?.toISOString() ?? null,
     reversedAt: t.reversedAt?.toISOString() ?? null,
     reversalOfId: t.reversalOfId,
-    totalCost,
-    items: t.items.map((it: any) => ({
-      id: it.id,
-      productId: it.productId,
-      productName: it.product?.name ?? '',
-      unitName: it.unitName,
-      factor: it.factor,
-      quantity: Number(it.quantity),
-      baseQuantity: Number(it.baseQuantity),
-      unitCostBase: Number(it.unitCostBase),
-      totalCost: Number(it.totalCost),
-      batchId: it.batchId,
-      batchNo: it.batchNo,
-      expiryDate: it.expiryDate ? formatDateIso(it.expiryDate) : null,
-      note: it.note,
-    })),
+    totalCost: totalCostDec.toNumber(),
+    totalCostDecimal: formatExactDec(totalCostDec),
+    items: t.items.map((it: any) => {
+      const fDec = dec(it.factor ?? 1);
+      const qDec = dec(it.quantity ?? 0);
+      const bqDec = dec(it.baseQuantity ?? 0);
+      const ucDec = dec(it.unitCostBase ?? 0);
+      const tcDec = dec(it.totalCost ?? 0);
+      return {
+        id: it.id,
+        productId: it.productId,
+        productName: it.product?.name ?? '',
+        unitName: it.unitName,
+        factor: fDec.toNumber(),
+        factorDecimal: formatExactDec(fDec),
+        quantity: qDec.toNumber(),
+        quantityDecimal: formatExactDec(qDec),
+        baseQuantity: bqDec.toNumber(),
+        baseQuantityDecimal: formatExactDec(bqDec),
+        unitCostBase: ucDec.toNumber(),
+        unitCostBaseDecimal: formatExactDec(ucDec),
+        totalCost: tcDec.toNumber(),
+        totalCostDecimal: formatExactDec(tcDec),
+        batchId: it.batchId,
+        batchNo: it.batchNo,
+        expiryDate: it.expiryDate ? formatDateIso(it.expiryDate) : null,
+        note: it.note,
+      };
+    }),
   };
 }
 
@@ -1365,22 +1380,36 @@ function formatAdjustmentDto(adj: any) {
     postedAt: adj.postedAt?.toISOString() ?? null,
     reversedAt: adj.reversedAt?.toISOString() ?? null,
     note: adj.note,
-    items: adj.items.map((it: any) => ({
-      id: it.id,
-      productId: it.productId,
-      productName: it.product?.name ?? '',
-      unitName: it.unitName,
-      factor: it.factor,
-      systemQty: Number(it.systemQty),
-      actualQty: Number(it.actualQty),
-      quantityDifference: Number(it.quantityDifference),
-      unitCost: Number(it.unitCost),
-      totalCost: Number(it.totalCost),
-      batchId: it.batchId,
-      batchNo: it.batchNo,
-      expiryDate: it.expiryDate ? formatDateIso(it.expiryDate) : null,
-      reason: it.reason,
-    })),
+    items: adj.items.map((it: any) => {
+      const fDec = dec(it.factor ?? 1);
+      const sysDec = dec(it.systemQty ?? 0);
+      const actDec = dec(it.actualQty ?? 0);
+      const diffDec = dec(it.quantityDifference ?? 0);
+      const ucDec = dec(it.unitCost ?? 0);
+      const tcDec = dec(it.totalCost ?? 0);
+      return {
+        id: it.id,
+        productId: it.productId,
+        productName: it.product?.name ?? '',
+        unitName: it.unitName,
+        factor: fDec.toNumber(),
+        factorDecimal: formatExactDec(fDec),
+        systemQty: sysDec.toNumber(),
+        systemQtyDecimal: formatExactDec(sysDec),
+        actualQty: actDec.toNumber(),
+        actualQtyDecimal: formatExactDec(actDec),
+        quantityDifference: diffDec.toNumber(),
+        quantityDifferenceDecimal: formatExactDec(diffDec),
+        unitCost: ucDec.toNumber(),
+        unitCostDecimal: formatExactDec(ucDec),
+        totalCost: tcDec.toNumber(),
+        totalCostDecimal: formatExactDec(tcDec),
+        batchId: it.batchId,
+        batchNo: it.batchNo,
+        expiryDate: it.expiryDate ? formatDateIso(it.expiryDate) : null,
+        reason: it.reason,
+      };
+    }),
   };
 }
 
@@ -1803,21 +1832,33 @@ async function formatCountSessionDto(sessionId: number, db: DbClient = prisma) {
     postedAt: s.postedAt?.toISOString() ?? null,
     hasPostSnapshotMovements: postMoves.length > 0,
     postSnapshotMovementCount: postMoves.length,
-    items: s.items.map((it) => ({
-      id: it.id,
-      productId: it.productId,
-      productName: it.product.name,
-      barcode: it.product.barcode,
-      batchId: it.batchId,
-      batchNo: it.batchNo,
-      snapshotQtyBase: Number(it.snapshotQtyBase),
-      countedQtyBase: it.countedQtyBase != null ? Number(it.countedQtyBase) : null,
-      varianceQtyBase: Number(it.varianceQtyBase),
-      unitCostBase: Number(it.unitCostBase),
-      varianceValue: Number(it.varianceValue),
-      reason: it.reason,
-      hasMovementConflict: conflictPids.has(it.productId) || it.hasMovementConflict,
-    })),
+    items: s.items.map((it) => {
+      const snapDec = dec(it.snapshotQtyBase);
+      const cntDec = it.countedQtyBase != null ? dec(it.countedQtyBase) : null;
+      const varQtyDec = dec(it.varianceQtyBase);
+      const ucDec = dec(it.unitCostBase);
+      const varValDec = dec(it.varianceValue);
+      return {
+        id: it.id,
+        productId: it.productId,
+        productName: it.product.name,
+        barcode: it.product.barcode,
+        batchId: it.batchId,
+        batchNo: it.batchNo,
+        snapshotQtyBase: snapDec.toNumber(),
+        snapshotQtyBaseDecimal: formatExactDec(snapDec),
+        countedQtyBase: cntDec != null ? cntDec.toNumber() : null,
+        countedQtyBaseDecimal: cntDec != null ? formatExactDec(cntDec) : null,
+        varianceQtyBase: varQtyDec.toNumber(),
+        varianceQtyBaseDecimal: formatExactDec(varQtyDec),
+        unitCostBase: ucDec.toNumber(),
+        unitCostBaseDecimal: formatExactDec(ucDec),
+        varianceValue: varValDec.toNumber(),
+        varianceValueDecimal: formatExactDec(varValDec),
+        reason: it.reason,
+        hasMovementConflict: conflictPids.has(it.productId) || it.hasMovementConflict,
+      };
+    }),
   };
 }
 
@@ -2229,15 +2270,20 @@ export async function postSalesReturn(
 
     const totalCostNum = totalRestoredCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
     const creditAccountId = sr.paymentType === 'cash' ? cashId : sr.paymentType === 'transfer' ? bankId : arId;
-    const baseNet = toBaseAmount(sr.netAmount, fxRate);
-    const baseTax = toBaseAmount(sr.taxAmount, fxRate);
-    const taxableForeign =
-      Number(sr.taxableAmount ?? 0) > 0 || sr.isTaxInclusive
-        ? Math.max(0, roundMoney(Number(sr.taxableAmount ?? 0)))
-        : Math.max(0, roundMoney(Number(sr.total)));
-    let baseSub = toBaseAmount(taxableForeign, fxRate);
-    const diff = roundMoney(baseNet - (baseSub + baseTax));
-    if (diff !== 0) baseSub = roundMoney(baseSub + diff);
+    const fxRateDec = dec(sr.exchangeRate).gt(0) && !currency.isDefault ? dec(sr.exchangeRate) : dec(fxRate);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
+    const baseNetDec = toBaseDec(sr.netAmount, fxRateDec, 2);
+    const baseTaxDec = toBaseDec(sr.taxAmount, fxRateDec, 2);
+    const taxableForeignDec =
+      dec(sr.taxableAmount ?? 0).gt(0) || sr.isTaxInclusive
+        ? Prisma.Decimal.max(0, dec(sr.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
+        : Prisma.Decimal.max(0, dec(sr.total).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP));
+    let baseSubDec = toBaseDec(taxableForeignDec, fxRateDec, 2);
+    const diffDec = baseNetDec.sub(baseSubDec.add(baseTaxDec)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!diffDec.isZero()) baseSubDec = baseSubDec.add(diffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const baseNet = baseNetDec.toNumber();
+    const baseTax = baseTaxDec.toNumber();
+    const baseSub = baseSubDec.toNumber();
 
     if (sr.paymentType === 'credit') {
       await tx.customer.update({
@@ -2481,17 +2527,22 @@ export async function postPurchaseReturn(
       });
     }
 
-    const invCostNum = totalCreditInventoryCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+    const invCostDec = totalCreditInventoryCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const invCostNum = invCostDec.toNumber();
     const debitAccountId = pr.paymentType === 'cash' ? cashId : pr.paymentType === 'transfer' ? bankId : apId;
-    const baseNet = toBaseAmount(pr.netAmount, fxRate);
-    const baseTax = toBaseAmount(pr.taxAmount, fxRate);
-    const taxableForeign =
-      Number(pr.taxableAmount ?? 0) > 0 || pr.isTaxInclusive
-        ? Math.max(0, roundMoney(Number(pr.taxableAmount ?? 0)))
-        : Math.max(0, roundMoney(Number(pr.total)));
-    let baseSub = toBaseAmount(taxableForeign, fxRate);
-    const diff = roundMoney(baseNet - (baseSub + baseTax));
-    if (diff !== 0) baseSub = roundMoney(baseSub + diff);
+    const fxRateDec = dec(pr.exchangeRate).gt(0) && !currency.isDefault ? dec(pr.exchangeRate) : dec(fxRate);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
+    const baseNetDec = toBaseDec(pr.netAmount, fxRateDec, 2);
+    const baseTaxDec = toBaseDec(pr.taxAmount, fxRateDec, 2);
+    const taxableForeignDec =
+      dec(pr.taxableAmount ?? 0).gt(0) || pr.isTaxInclusive
+        ? Prisma.Decimal.max(0, dec(pr.taxableAmount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
+        : Prisma.Decimal.max(0, dec(pr.total).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP));
+    let baseSubDec = toBaseDec(taxableForeignDec, fxRateDec, 2);
+    const diffDec = baseNetDec.sub(baseSubDec.add(baseTaxDec)).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!diffDec.isZero()) baseSubDec = baseSubDec.add(diffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const baseNet = baseNetDec.toNumber();
+    const baseTax = baseTaxDec.toNumber();
 
     if (pr.paymentType === 'credit') {
       await tx.supplier.update({
@@ -2506,7 +2557,7 @@ export async function postPurchaseReturn(
         debit: baseNet,
         credit: 0,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
         supplierId: pr.supplierId,
         invoiceNo: pr.invoiceNo,
         note: `مردود مشتريات #${pr.invoiceNo ?? pr.id}`,
@@ -2521,8 +2572,9 @@ export async function postPurchaseReturn(
         note: 'تخفيض المخزون بالمتوسط المرجح',
       });
     }
-    const variance = roundMoney(baseSub - invCostNum, 2);
-    if (variance > 0.009) {
+    const varianceDec = baseSubDec.sub(invCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const variance = varianceDec.toNumber();
+    if (varianceDec.gt(new Prisma.Decimal('0.009'))) {
       lines.push({
         accountId: purchaseReturnAccId,
         debit: 0,
@@ -2530,10 +2582,10 @@ export async function postPurchaseReturn(
         invoiceNo: pr.invoiceNo,
         note: 'فارق تكلفة مردود مشتريات',
       });
-    } else if (variance < -0.009) {
+    } else if (varianceDec.lt(new Prisma.Decimal('-0.009'))) {
       lines.push({
         accountId: purchaseReturnAccId,
-        debit: Math.abs(variance),
+        debit: varianceDec.abs().toNumber(),
         credit: 0,
         invoiceNo: pr.invoiceNo,
         note: 'فارق تكلفة مردود مشتريات',

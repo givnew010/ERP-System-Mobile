@@ -12,8 +12,10 @@ import {
   recordAuditLog,
   requireOpenPeriod,
   resolveCurrencyAndRate,
+  resolveDecInput,
   roundMoney,
   toBaseAmount,
+  toBaseDec,
   toUtcDateOnly,
   updateGlBalanceForEntry,
 } from './accountingService';
@@ -372,24 +374,40 @@ export async function getAccountLedger(
 // ==================== MANUAL JOURNAL ENTRIES ====================
 
 export function mapJournalEntryDto(je: any) {
-  const lines = (je.lines ?? []).map((l: any) => ({
-    id: l.id,
-    accountId: l.accountId,
-    accountCode: l.account?.code ?? '',
-    accountName: l.account?.name ?? '',
-    debit: roundMoney(l.debit),
-    credit: roundMoney(l.credit),
-    currencyId: l.currencyId ?? 1,
-    exchangeRate: Number(l.exchangeRate ?? 1),
-    foreignDebit: roundMoney(l.foreignDebit ?? 0),
-    foreignCredit: roundMoney(l.foreignCredit ?? 0),
-    customerId: l.customerId ?? null,
-    supplierId: l.supplierId ?? null,
-    invoiceNo: l.invoiceNo ?? null,
-    note: l.note ?? null,
-  }));
-  const totalDebit = roundMoney(lines.reduce((s: number, x: any) => s + x.debit, 0));
-  const totalCredit = roundMoney(lines.reduce((s: number, x: any) => s + x.credit, 0));
+  let totalDebitDec = new Prisma.Decimal(0);
+  let totalCreditDec = new Prisma.Decimal(0);
+  const lines = (je.lines ?? []).map((l: any) => {
+    const dDec = dec(l.debit);
+    const cDec = dec(l.credit);
+    const fxDec = dec(l.exchangeRate ?? 1);
+    const fdDec = dec(l.foreignDebit ?? 0);
+    const fcDec = dec(l.foreignCredit ?? 0);
+    totalDebitDec = totalDebitDec.add(dDec);
+    totalCreditDec = totalCreditDec.add(cDec);
+    return {
+      id: l.id,
+      accountId: l.accountId,
+      accountCode: l.account?.code ?? '',
+      accountName: l.account?.name ?? '',
+      debit: roundMoney(dDec),
+      debitDecimal: formatExactDec(dDec),
+      credit: roundMoney(cDec),
+      creditDecimal: formatExactDec(cDec),
+      currencyId: l.currencyId ?? 1,
+      exchangeRate: fxDec.toNumber(),
+      exchangeRateDecimal: formatExactDec(fxDec),
+      foreignDebit: roundMoney(fdDec, 6),
+      foreignDebitDecimal: formatExactDec(fdDec),
+      foreignCredit: roundMoney(fcDec, 6),
+      foreignCreditDecimal: formatExactDec(fcDec),
+      customerId: l.customerId ?? null,
+      supplierId: l.supplierId ?? null,
+      invoiceNo: l.invoiceNo ?? null,
+      branchId: l.branchId ?? null,
+      note: l.note ?? null,
+    };
+  });
+  const jeFxDec = dec(je.exchangeRate ?? 1);
   return {
     id: je.id,
     entryNo: je.entryNo ?? je.id,
@@ -401,14 +419,17 @@ export function mapJournalEntryDto(je: any) {
     status: je.status,
     financialPeriodId: je.financialPeriodId ?? null,
     currencyId: je.currencyId ?? 1,
-    exchangeRate: Number(je.exchangeRate ?? 1),
+    exchangeRate: jeFxDec.toNumber(),
+    exchangeRateDecimal: formatExactDec(jeFxDec),
     createdBy: je.createdBy ?? null,
     branchId: je.branchId ?? null,
     reversalOfId: je.reversalOfId ?? null,
     reversedById: je.reversedById ?? null,
     postedAt: je.postedAt ? je.postedAt.toISOString() : null,
-    totalDebit,
-    totalCredit,
+    totalDebit: roundMoney(totalDebitDec),
+    totalDebitDecimal: formatExactDec(totalDebitDec),
+    totalCredit: roundMoney(totalCreditDec),
+    totalCreditDecimal: formatExactDec(totalCreditDec),
     lines,
   };
 }
@@ -429,17 +450,23 @@ export async function saveManualJournalEntry(
     description: string;
     referenceNo?: string | null;
     currencyId: number;
-    exchangeRate: number;
+    exchangeRate: number | string;
+    exchangeRateDecimal?: string | null;
     branchId?: number | null;
     lines: Array<{
       accountId: number;
-      debit: number;
-      credit: number;
-      foreignDebit: number;
-      foreignCredit: number;
+      debit: number | string;
+      debitDecimal?: string | null;
+      credit: number | string;
+      creditDecimal?: string | null;
+      foreignDebit?: number | string;
+      foreignDebitDecimal?: string | null;
+      foreignCredit?: number | string;
+      foreignCreditDecimal?: string | null;
       customerId?: number | null;
       supplierId?: number | null;
       invoiceNo?: number | null;
+      branchId?: number | null;
       note?: string | null;
     }>;
   },
@@ -449,11 +476,14 @@ export async function saveManualJournalEntry(
   const savedId = await prisma.$transaction(async (tx) => {
     const dt = toUtcDateOnly(input.date);
     const period = await findFinancialPeriodForDate(dt, tx);
+    const fxInputDec = resolveDecInput(input.exchangeRate, input.exchangeRateDecimal, 1);
     const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
       input.currencyId,
-      input.exchangeRate,
+      fxInputDec.toNumber(),
       tx
     );
+    const fxRateDec = fxInputDec.gt(0) && !currency.isDefault ? fxInputDec : dec(fxRate);
+    const curScale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const isForeign = !currency.isDefault;
 
     const preparedLines = [];
@@ -466,33 +496,41 @@ export async function saveManualJournalEntry(
           `الحساب (${acc.code} - ${acc.name}) غير نشط أو غير قابل للترحيل المباشر`
         );
       }
-      const d =
-        isForeign && l.foreignDebit > 0 && l.debit === 0
-          ? toBaseAmount(l.foreignDebit, fxRate)
-          : roundMoney(l.debit);
-      const c =
-        isForeign && l.foreignCredit > 0 && l.credit === 0
-          ? toBaseAmount(l.foreignCredit, fxRate)
-          : roundMoney(l.credit);
-      if (d < 0 || c < 0 || (d > 0 && c > 0) || (d === 0 && c === 0)) {
+      const inDebit = resolveDecInput(l.debit, l.debitDecimal, 0);
+      const inCredit = resolveDecInput(l.credit, l.creditDecimal, 0);
+      const inForeignDebit = resolveDecInput(l.foreignDebit ?? 0, l.foreignDebitDecimal, 0);
+      const inForeignCredit = resolveDecInput(l.foreignCredit ?? 0, l.foreignCreditDecimal, 0);
+
+      const dDec =
+        isForeign && inForeignDebit.gt(0) && inDebit.eq(0)
+          ? toBaseDec(inForeignDebit, fxRateDec, 2)
+          : inDebit.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const cDec =
+        isForeign && inForeignCredit.gt(0) && inCredit.eq(0)
+          ? toBaseDec(inForeignCredit, fxRateDec, 2)
+          : inCredit.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      if (dDec.lt(0) || cDec.lt(0) || (dDec.gt(0) && cDec.gt(0)) || (dDec.eq(0) && cDec.eq(0))) {
         throw new DomainError(400, `قيم السطر ${idx + 1} غير صالحة`);
       }
+      const fDebitDec = isForeign
+        ? (inForeignDebit.gt(0) ? inForeignDebit : dDec.div(fxRateDec)).toDecimalPlaces(curScale, Prisma.Decimal.ROUND_HALF_UP)
+        : new Prisma.Decimal(0);
+      const fCreditDec = isForeign
+        ? (inForeignCredit.gt(0) ? inForeignCredit : cDec.div(fxRateDec)).toDecimalPlaces(curScale, Prisma.Decimal.ROUND_HALF_UP)
+        : new Prisma.Decimal(0);
+
       preparedLines.push({
         accountId: acc.id,
-        debit: d,
-        credit: c,
+        debit: dDec.toNumber(),
+        credit: cDec.toNumber(),
         currencyId: currency.id,
-        exchangeRate: fxRate,
-        foreignDebit: isForeign
-          ? roundMoney(l.foreignDebit > 0 ? l.foreignDebit : d / fxRate)
-          : 0,
-        foreignCredit: isForeign
-          ? roundMoney(l.foreignCredit > 0 ? l.foreignCredit : c / fxRate)
-          : 0,
+        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+        foreignDebit: fDebitDec.toNumber(),
+        foreignCredit: fCreditDec.toNumber(),
         customerId: l.customerId ?? null,
         supplierId: l.supplierId ?? null,
         invoiceNo: l.invoiceNo ?? null,
-        branchId: input.branchId ?? 1,
+        branchId: l.branchId ?? input.branchId ?? 1,
         note: l.note ?? null,
       });
     }
@@ -518,9 +556,9 @@ export async function saveManualJournalEntry(
           referenceNo: input.referenceNo ?? null,
           financialPeriodId: period?.id ?? null,
           currencyId: currency.id,
-          exchangeRate: fxRate,
+          exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
           branchId: resolvedBranch,
-          lines: { create: preparedLines.map((pl) => ({ ...pl, branchId: resolvedBranch })) },
+          lines: { create: preparedLines.map((pl) => ({ ...pl, branchId: pl.branchId ?? resolvedBranch })) },
         },
       });
       await recordAuditLog('JournalEntry', 'UPDATE_DRAFT', userId, existing, { id, entryNo }, tx);
@@ -538,7 +576,7 @@ export async function saveManualJournalEntry(
           status: 'draft',
           financialPeriodId: period?.id ?? null,
           currencyId: currency.id,
-          exchangeRate: fxRate,
+          exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
           userId: userId ?? null,
           createdBy: actorName ?? null,
           branchId: input.branchId ?? 1,
@@ -710,25 +748,42 @@ export async function reverseJournalEntry(
 // ==================== OPENING BALANCES ====================
 
 function mapOpeningBatchDto(batch: any) {
-  const lines = (batch.lines ?? []).map((l: any) => ({
-    id: l.id,
-    targetType: l.targetType,
-    accountId: l.accountId,
-    accountCode: l.account?.code ?? '',
-    accountName: l.account?.name ?? '',
-    customerId: l.customerId ?? null,
-    customerName: l.customer?.name ?? null,
-    supplierId: l.supplierId ?? null,
-    supplierName: l.supplier?.name ?? null,
-    currencyId: l.currencyId,
-    currencyCode: l.currency?.code ?? 'SAR',
-    exchangeRate: Number(l.exchangeRate ?? 1),
-    debitForeign: roundMoney(l.debitForeign),
-    creditForeign: roundMoney(l.creditForeign),
-    debitBase: roundMoney(l.debitBase),
-    creditBase: roundMoney(l.creditBase),
-    note: l.note ?? null,
-  }));
+  let totalDebitBaseDec = new Prisma.Decimal(0);
+  let totalCreditBaseDec = new Prisma.Decimal(0);
+  const lines = (batch.lines ?? []).map((l: any) => {
+    const scale = Math.max(0, Math.min(6, Number(l.currency?.decimal ?? 2)));
+    const fxDec = dec(l.exchangeRate ?? 1);
+    const dfDec = dec(l.debitForeign).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const cfDec = dec(l.creditForeign).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const dbDec = dec(l.debitBase).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const cbDec = dec(l.creditBase).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    totalDebitBaseDec = totalDebitBaseDec.add(dbDec);
+    totalCreditBaseDec = totalCreditBaseDec.add(cbDec);
+    return {
+      id: l.id,
+      targetType: l.targetType,
+      accountId: l.accountId,
+      accountCode: l.account?.code ?? '',
+      accountName: l.account?.name ?? '',
+      customerId: l.customerId ?? null,
+      customerName: l.customer?.name ?? null,
+      supplierId: l.supplierId ?? null,
+      supplierName: l.supplier?.name ?? null,
+      currencyId: l.currencyId,
+      currencyCode: l.currency?.code ?? 'SAR',
+      exchangeRate: fxDec.toNumber(),
+      exchangeRateDecimal: formatExactDec(fxDec),
+      debitForeign: dfDec.toNumber(),
+      debitForeignDecimal: dfDec.toFixed(scale),
+      creditForeign: cfDec.toNumber(),
+      creditForeignDecimal: cfDec.toFixed(scale),
+      debitBase: dbDec.toNumber(),
+      debitBaseDecimal: dbDec.toFixed(2),
+      creditBase: cbDec.toNumber(),
+      creditBaseDecimal: cbDec.toFixed(2),
+      note: l.note ?? null,
+    };
+  });
   return {
     id: batch.id,
     no: batch.no,
@@ -742,8 +797,10 @@ function mapOpeningBatchDto(batch: any) {
     reversalJournalEntryId: batch.reversalJournalEntryId ?? null,
     createdBy: batch.createdBy ?? null,
     postedAt: batch.postedAt ? batch.postedAt.toISOString() : null,
-    totalDebitBase: roundMoney(lines.reduce((s: number, l: any) => s + l.debitBase, 0)),
-    totalCreditBase: roundMoney(lines.reduce((s: number, l: any) => s + l.creditBase, 0)),
+    totalDebitBase: roundMoney(totalDebitBaseDec),
+    totalDebitBaseDecimal: formatExactDec(totalDebitBaseDec),
+    totalCreditBase: roundMoney(totalCreditBaseDec),
+    totalCreditBaseDecimal: formatExactDec(totalCreditBaseDec),
     lines,
   };
 }
@@ -794,29 +851,40 @@ export async function saveOpeningBalance(
         resolvedAccId = acc.id;
       }
 
+      const fxInDec = resolveDecInput(line.exchangeRate, line.exchangeRateDecimal, 1);
       const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
         line.currencyId,
-        line.exchangeRate,
+        fxInDec.toNumber(),
         tx
       );
-      const dF = roundMoney(line.debitForeign > 0 ? line.debitForeign : line.debitBase);
-      const cF = roundMoney(line.creditForeign > 0 ? line.creditForeign : line.creditBase);
-      if (dF < 0 || cF < 0 || (dF > 0 && cF > 0) || (dF === 0 && cF === 0)) {
+      const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : dec(fxRate);
+      const curScale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
+      const inDF = resolveDecInput(line.debitForeign ?? 0, line.debitForeignDecimal, 0);
+      const inCF = resolveDecInput(line.creditForeign ?? 0, line.creditForeignDecimal, 0);
+      const inDB = resolveDecInput(line.debitBase ?? 0, line.debitBaseDecimal, 0);
+      const inCB = resolveDecInput(line.creditBase ?? 0, line.creditBaseDecimal, 0);
+      const dFDec = (inDF.gt(0) ? inDF : inDB).toDecimalPlaces(curScale, Prisma.Decimal.ROUND_HALF_UP);
+      const cFDec = (inCF.gt(0) ? inCF : inCB).toDecimalPlaces(curScale, Prisma.Decimal.ROUND_HALF_UP);
+      if (dFDec.lt(0) || cFDec.lt(0) || (dFDec.gt(0) && cFDec.gt(0)) || (dFDec.eq(0) && cFDec.eq(0))) {
         throw new DomainError(400, `مبالغ السطر ${idx + 1} غير صالحة`);
       }
-      const dBase = currency.isDefault ? dF : toBaseAmount(dF, fxRate);
-      const cBase = currency.isDefault ? cF : toBaseAmount(cF, fxRate);
+      const dBaseDec = currency.isDefault
+        ? dFDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+        : toBaseDec(dFDec, fxRateDec, 2);
+      const cBaseDec = currency.isDefault
+        ? cFDec.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP)
+        : toBaseDec(cFDec, fxRateDec, 2);
       normalizedLines.push({
         targetType: line.targetType,
         accountId: resolvedAccId,
         customerId: line.customerId ?? null,
         supplierId: line.supplierId ?? null,
         currencyId: currency.id,
-        exchangeRate: fxRate,
-        debitForeign: dF,
-        creditForeign: cF,
-        debitBase: dBase,
-        creditBase: cBase,
+        exchangeRate: fxRateDec.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+        debitForeign: dFDec.toNumber(),
+        creditForeign: cFDec.toNumber(),
+        debitBase: dBaseDec.toNumber(),
+        creditBase: cBaseDec.toNumber(),
         note: line.note ?? null,
       });
     }

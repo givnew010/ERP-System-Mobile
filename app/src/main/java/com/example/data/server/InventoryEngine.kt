@@ -7,7 +7,7 @@ import com.example.util.BatchAllocationCandidate
 import com.example.util.BatchAllocationResult
 import com.example.util.InventoryMath
 import com.example.util.MoneyMath
-import kotlin.math.abs
+import java.math.BigDecimal
 
 class InventoryEngine(internal val engine: AccountingEngine) {
     internal val db: AppDatabase get() = engine.db
@@ -91,11 +91,12 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         val branches = dao.getBranches().associateBy { it.id }
         val stocks = dao.getAllProductStocks()
         val pUnits = dao.getAllProductUnits()
+        val eps = BigDecimal("0.0001")
         return dao.getWarehouses().map { w ->
             val whStocks = stocks.filter { it.warehouseId == w.id }
-            val totalQty = MoneyMath.sum(whStocks.map { it.quantity }, 4)
-            val totalVal = MoneyMath.sum(whStocks.map { st ->
-                val avg = effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
+            val totalQtyBd = MoneyMath.sumBd(whStocks.map { it.quantity }, 4)
+            val totalValBd = MoneyMath.sumBd(whStocks.map { st ->
+                val avg = effectiveAvgCostBd(st, pUnits.filter { it.productStockId == st.id })
                 InventoryMath.computeLineValue(st.quantity, avg)
             }, 2)
             WarehouseDto(
@@ -109,9 +110,11 @@ class InventoryEngine(internal val engine: AccountingEngine) {
                 isActive = w.isActive,
                 branchId = w.branchId,
                 branchName = w.branchId?.let { branches[it]?.name },
-                totalProducts = whStocks.count { abs(it.quantity) > 0.0001 },
-                totalQuantity = totalQty,
-                totalValuation = totalVal
+                totalProducts = whStocks.count { it.quantity.abs().compareTo(eps) > 0 },
+                totalQuantity = totalQtyBd.toDouble(),
+                totalValuation = totalValBd.toDouble(),
+                totalQuantityDecimal = MoneyMath.formatDecimal(totalQtyBd, 2),
+                totalValuationDecimal = MoneyMath.formatDecimal(totalValBd, 2)
             )
         }
     }
@@ -193,18 +196,25 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         val pUnits = dao.getAllProductUnits()
         val stocks = dao.getStocksByWarehouse(warehouseId).mapNotNull { st ->
             val p = products[st.productId] ?: return@mapNotNull null
-            val avg = effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
+            val avgBd = effectiveAvgCostBd(st, pUnits.filter { it.productStockId == st.id })
+            val qtyBd = MoneyMath.round(st.quantity, 4)
+            val avgRounded = MoneyMath.round(avgBd, 6)
+            val valBd = InventoryMath.computeLineValue(st.quantity, avgBd)
             WarehouseStockItemDto(
                 productId = p.id,
                 productNo = p.no,
                 productName = p.name,
                 barcode = p.barcode,
-                quantity = MoneyMath.round(st.quantity, 4),
-                avgCostBase = MoneyMath.round(avg, 6),
-                totalValue = InventoryMath.computeLineValue(st.quantity, avg),
-                minStockLevel = p.minStockLevel,
+                quantity = qtyBd.toDouble(),
+                avgCostBase = avgRounded.toDouble(),
+                totalValue = valBd.toDouble(),
+                minStockLevel = p.minStockLevel.toDouble(),
                 trackBatch = p.trackBatch,
-                trackExpiry = p.trackExpiry
+                trackExpiry = p.trackExpiry,
+                quantityDecimal = MoneyMath.formatDecimal(qtyBd, 2),
+                avgCostBaseDecimal = MoneyMath.formatDecimal(avgRounded, 2),
+                totalValueDecimal = MoneyMath.formatDecimal(valBd, 2),
+                minStockLevelDecimal = MoneyMath.formatDecimal(p.minStockLevel, 2)
             )
         }.sortedBy { it.productNo }
 
@@ -248,12 +258,12 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         }
         val otherStock = dao.getAllProductStocks().firstOrNull { it.productId == productId }
         val otherUnits = otherStock?.let { dao.getProductUnitsByStock(it.id) }.orEmpty()
-        val initialCost = otherStock?.let { effectiveAvgCost(it, otherUnits) } ?: 0.0
+        val initialCost = otherStock?.let { effectiveAvgCostBd(it, otherUnits) } ?: BigDecimal.ZERO
         val sid = dao.insertProductStock(
             ProductStockEntity(
                 productId = productId,
                 warehouseId = warehouseId,
-                quantity = 0.0,
+                quantity = BigDecimal.ZERO,
                 avgCostBase = initialCost,
                 updatedAt = engine.nowTimestamp()
             )
@@ -282,21 +292,29 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         }
     }
 
-    fun effectiveAvgCost(stock: ProductStockEntity, units: List<ProductUnitEntity>): Double {
-        if (stock.avgCostBase > 0.000001) return stock.avgCostBase
+    fun effectiveAvgCostBd(stock: ProductStockEntity, units: List<ProductUnitEntity>): BigDecimal {
+        val eps = BigDecimal("0.000001")
+        if (stock.avgCostBase.compareTo(eps) > 0) return stock.avgCostBase
         val baseUnit = units.firstOrNull { it.isBaseUnit } ?: units.firstOrNull()
-        return baseUnit?.costPrice?.takeIf { it > 0.000001 }
-            ?: baseUnit?.purchasePrice?.takeIf { it > 0.000001 }
-            ?: 0.0
+        return baseUnit?.costPrice?.takeIf { it.compareTo(eps) > 0 }
+            ?: baseUnit?.purchasePrice?.takeIf { it.compareTo(eps) > 0 }
+            ?: BigDecimal.ZERO
     }
 
-    suspend fun syncBaseCostToUnits(stockId: Int, newAvgCostBase: Double) {
+    fun effectiveAvgCost(stock: ProductStockEntity, units: List<ProductUnitEntity>): Double =
+        effectiveAvgCostBd(stock, units).toDouble()
+
+    suspend fun syncBaseCostToUnits(stockId: Int, newAvgCostBase: BigDecimal) {
         val units = dao.getProductUnitsByStock(stockId)
         for (u in units) {
-            val unitCost = MoneyMath.multiply(newAvgCostBase, if (u.factor > 0) u.factor else 1.0, 4)
+            val factor = if (u.factor.compareTo(BigDecimal.ZERO) > 0) u.factor else BigDecimal.ONE
+            val unitCost = MoneyMath.round(newAvgCostBase.multiply(factor), 4)
             dao.updateProductUnit(u.copy(costPrice = unitCost))
         }
     }
+
+    suspend fun syncBaseCostToUnits(stockId: Int, newAvgCostBase: Double) =
+        syncBaseCostToUnits(stockId, MoneyMath.bdExact(newAvgCostBase))
 
     // ==================== STOCK MOVEMENTS FILTERED ====================
 
@@ -332,21 +350,28 @@ class InventoryEngine(internal val engine: AccountingEngine) {
                     movementType = m.movementType,
                     referenceType = m.referenceType,
                     referenceId = m.referenceId,
-                    quantityBaseIn = m.quantityBaseIn,
-                    quantityBaseOut = m.quantityBaseOut,
-                    beforeQtyBase = m.beforeQtyBase,
-                    afterQtyBase = m.afterQtyBase,
-                    unitCostBase = m.unitCostBase,
-                    totalCost = m.totalCost,
+                    quantityBaseIn = m.quantityBaseIn.toDouble(),
+                    quantityBaseOut = m.quantityBaseOut.toDouble(),
+                    beforeQtyBase = m.beforeQtyBase.toDouble(),
+                    afterQtyBase = m.afterQtyBase.toDouble(),
+                    unitCostBase = m.unitCostBase.toDouble(),
+                    totalCost = m.totalCost.toDouble(),
                     unitName = m.unitName,
-                    factor = m.factor,
+                    factor = m.factor.toDouble(),
                     batchId = m.batchId,
                     batchNo = m.batchNo,
                     createdBy = m.createdBy,
                     createdAt = m.createdAt,
                     isReversal = m.isReversal,
                     reversalOfId = m.reversalOfId,
-                    note = m.note
+                    note = m.note,
+                    quantityBaseInDecimal = MoneyMath.formatDecimal(m.quantityBaseIn, 2),
+                    quantityBaseOutDecimal = MoneyMath.formatDecimal(m.quantityBaseOut, 2),
+                    beforeQtyBaseDecimal = MoneyMath.formatDecimal(m.beforeQtyBase, 2),
+                    afterQtyBaseDecimal = MoneyMath.formatDecimal(m.afterQtyBase, 2),
+                    unitCostBaseDecimal = MoneyMath.formatDecimal(m.unitCostBase, 2),
+                    totalCostDecimal = MoneyMath.formatDecimal(m.totalCost, 2),
+                    factorDecimal = MoneyMath.formatDecimal(m.factor, 0)
                 )
             }
     }
@@ -381,10 +406,13 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         val (level, days) = InventoryMath.classifyExpiry(b.expiryDate, todayStr, warningDays)
         val computedStatus = when {
             b.status == "BLOCKED" -> "BLOCKED"
-            b.remainingQtyBase <= 0.000001 -> "DEPLETED"
+            b.remainingQtyBase.compareTo(BigDecimal("0.000001")) <= 0 -> "DEPLETED"
             level == "EXPIRED" -> "EXPIRED"
             else -> "ACTIVE"
         }
+        val recBd = MoneyMath.round(b.receivedQtyBase, 4)
+        val remBd = MoneyMath.round(b.remainingQtyBase, 4)
+        val costBd = MoneyMath.round(b.unitCostBase, 6)
         return ProductBatchDto(
             id = b.id,
             productId = b.productId,
@@ -394,15 +422,18 @@ class InventoryEngine(internal val engine: AccountingEngine) {
             batchNo = b.batchNo,
             manufacturingDate = b.manufacturingDate,
             expiryDate = b.expiryDate,
-            receivedQtyBase = MoneyMath.round(b.receivedQtyBase, 4),
-            remainingQtyBase = MoneyMath.round(b.remainingQtyBase, 4),
-            unitCostBase = MoneyMath.round(b.unitCostBase, 6),
+            receivedQtyBase = recBd.toDouble(),
+            remainingQtyBase = remBd.toDouble(),
+            unitCostBase = costBd.toDouble(),
             sourceType = b.sourceType,
             sourceId = b.sourceId,
             status = computedStatus,
             expiryAlertLevel = level,
             daysToExpiry = days,
-            createdAt = b.createdAt
+            createdAt = b.createdAt,
+            receivedQtyBaseDecimal = MoneyMath.formatDecimal(recBd, 2),
+            remainingQtyBaseDecimal = MoneyMath.formatDecimal(remBd, 2),
+            unitCostBaseDecimal = MoneyMath.formatDecimal(costBd, 2)
         )
     }
 
@@ -430,6 +461,7 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         }
         val safeStatus = dto.status.uppercase().takeIf { it in listOf("ACTIVE", "BLOCKED", "EXPIRED", "DEPLETED") } ?: "ACTIVE"
         val existing = if (dto.id > 0) dao.getProductBatchById(dto.id) else dao.getProductBatchByNo(prod.id, wh.id, cleanBatchNo)
+        val unitCostBd = (MoneyMath.bdOrNull(dto.unitCostBaseDecimal) ?: MoneyMath.bdExact(dto.unitCostBase)).max(BigDecimal.ZERO)
         val savedId = if (existing != null) {
             dao.updateProductBatch(
                 existing.copy(
@@ -448,9 +480,9 @@ class InventoryEngine(internal val engine: AccountingEngine) {
                     batchNo = cleanBatchNo,
                     manufacturingDate = dto.manufacturingDate?.trim()?.takeIf { it.isNotEmpty() },
                     expiryDate = dto.expiryDate?.trim()?.takeIf { it.isNotEmpty() },
-                    receivedQtyBase = 0.0,
-                    remainingQtyBase = 0.0,
-                    unitCostBase = dto.unitCostBase.coerceAtLeast(0.0),
+                    receivedQtyBase = BigDecimal.ZERO,
+                    remainingQtyBase = BigDecimal.ZERO,
+                    unitCostBase = unitCostBd,
                     sourceType = "MANUAL",
                     status = safeStatus,
                     createdAt = engine.nowTimestamp()
@@ -467,8 +499,8 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         batchNoRaw: String?,
         mfgDate: String?,
         expiryDate: String?,
-        qtyBase: Double,
-        unitCostBase: Double,
+        qtyBase: BigDecimal,
+        unitCostBase: BigDecimal,
         sourceType: String,
         sourceId: Int?
     ): Pair<Int?, String?> {
@@ -492,8 +524,8 @@ class InventoryEngine(internal val engine: AccountingEngine) {
 
         val existing = dao.getProductBatchByNo(product.id, warehouseId, cleanBatch)
         val batchId = if (existing != null) {
-            val newRec = MoneyMath.add(existing.receivedQtyBase, qtyBase, 6)
-            val newRem = MoneyMath.add(existing.remainingQtyBase, qtyBase, 6)
+            val newRec = MoneyMath.round(existing.receivedQtyBase.add(qtyBase), 6)
+            val newRem = MoneyMath.round(existing.remainingQtyBase.add(qtyBase), 6)
             val newCost = InventoryMath.computeWac(existing.remainingQtyBase, existing.unitCostBase, qtyBase, unitCostBase)
             dao.updateProductBatch(
                 existing.copy(
@@ -502,7 +534,7 @@ class InventoryEngine(internal val engine: AccountingEngine) {
                     receivedQtyBase = newRec,
                     remainingQtyBase = newRem,
                     unitCostBase = newCost,
-                    status = if (newRem > 0.0001) "ACTIVE" else existing.status
+                    status = if (newRem.compareTo(BigDecimal("0.0001")) > 0) "ACTIVE" else existing.status
                 )
             )
             existing.id
@@ -527,10 +559,32 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         return batchId to cleanBatch
     }
 
+    suspend fun receiveIntoBatch(
+        product: ProductEntity,
+        warehouseId: Int,
+        batchNoRaw: String?,
+        mfgDate: String?,
+        expiryDate: String?,
+        qtyBase: Double,
+        unitCostBase: Double,
+        sourceType: String,
+        sourceId: Int?
+    ): Pair<Int?, String?> = receiveIntoBatch(
+        product = product,
+        warehouseId = warehouseId,
+        batchNoRaw = batchNoRaw,
+        mfgDate = mfgDate,
+        expiryDate = expiryDate,
+        qtyBase = MoneyMath.bdExact(qtyBase),
+        unitCostBase = MoneyMath.bdExact(unitCostBase),
+        sourceType = sourceType,
+        sourceId = sourceId
+    )
+
     suspend fun consumeFromBatches(
         product: ProductEntity,
         warehouseId: Int,
-        qtyBase: Double,
+        qtyBase: BigDecimal,
         preferredBatchId: Int? = null,
         preferredBatchNo: String? = null
     ): List<BatchAllocationResult> {
@@ -554,9 +608,11 @@ class InventoryEngine(internal val engine: AccountingEngine) {
                 batchId = it.id,
                 batchNo = it.batchNo,
                 expiryDate = it.expiryDate,
-                remainingQtyBase = it.remainingQtyBase,
-                unitCostBase = it.unitCostBase,
-                status = it.status
+                remainingQtyBase = it.remainingQtyBase.toDouble(),
+                unitCostBase = it.unitCostBase.toDouble(),
+                status = it.status,
+                remainingQtyBaseBd = it.remainingQtyBase,
+                unitCostBaseBd = it.unitCostBase
             )
         }
         val allocations = InventoryMath.allocateBatches(
@@ -569,19 +625,36 @@ class InventoryEngine(internal val engine: AccountingEngine) {
         )
         for (alloc in allocations) {
             val batch = dao.getProductBatchById(alloc.batchId) ?: continue
-            val nextRem = MoneyMath.subtract(batch.remainingQtyBase, alloc.allocatedQtyBase, 6).coerceAtLeast(0.0)
-            val nextStatus = if (nextRem <= 0.000001) "DEPLETED" else batch.status
+            val nextRem = MoneyMath.round(batch.remainingQtyBase.subtract(alloc.allocatedQtyBaseBd).max(BigDecimal.ZERO), 6)
+            val nextStatus = if (nextRem.compareTo(BigDecimal("0.000001")) <= 0) "DEPLETED" else batch.status
             dao.updateProductBatch(batch.copy(remainingQtyBase = nextRem, status = nextStatus))
         }
         return allocations
     }
 
-    suspend fun restoreToBatch(batchId: Int?, qtyBase: Double) {
-        if (batchId == null || qtyBase <= 0.000001) return
+    suspend fun consumeFromBatches(
+        product: ProductEntity,
+        warehouseId: Int,
+        qtyBase: Double,
+        preferredBatchId: Int? = null,
+        preferredBatchNo: String? = null
+    ): List<BatchAllocationResult> = consumeFromBatches(
+        product = product,
+        warehouseId = warehouseId,
+        qtyBase = MoneyMath.bdExact(qtyBase),
+        preferredBatchId = preferredBatchId,
+        preferredBatchNo = preferredBatchNo
+    )
+
+    suspend fun restoreToBatch(batchId: Int?, qtyBase: BigDecimal) {
+        if (batchId == null || qtyBase.compareTo(BigDecimal("0.000001")) <= 0) return
         val batch = dao.getProductBatchById(batchId) ?: return
-        val nextRem = MoneyMath.add(batch.remainingQtyBase, qtyBase, 6)
+        val nextRem = MoneyMath.round(batch.remainingQtyBase.add(qtyBase), 6)
         dao.updateProductBatch(batch.copy(remainingQtyBase = nextRem, status = "ACTIVE"))
     }
+
+    suspend fun restoreToBatch(batchId: Int?, qtyBase: Double) =
+        restoreToBatch(batchId, MoneyMath.bdExact(qtyBase))
 
     suspend fun getProductStockDetails(productId: Int): ProductStockDetailsDto {
         val product = engine.getProductsDto().firstOrNull { it.id == productId }

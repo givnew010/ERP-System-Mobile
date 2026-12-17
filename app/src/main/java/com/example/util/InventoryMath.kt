@@ -12,7 +12,9 @@ data class BatchAllocationCandidate(
     val expiryDate: String?,
     val remainingQtyBase: Double,
     val unitCostBase: Double,
-    val status: String
+    val status: String,
+    val remainingQtyBaseBd: BigDecimal = MoneyMath.bdExact(remainingQtyBase),
+    val unitCostBaseBd: BigDecimal = MoneyMath.bdExact(unitCostBase)
 )
 
 data class BatchAllocationResult(
@@ -20,14 +22,18 @@ data class BatchAllocationResult(
     val batchNo: String,
     val allocatedQtyBase: Double,
     val unitCostBase: Double,
-    val expiryDate: String?
+    val expiryDate: String?,
+    val allocatedQtyBaseBd: BigDecimal = MoneyMath.bdExact(allocatedQtyBase),
+    val unitCostBaseBd: BigDecimal = MoneyMath.bdExact(unitCostBase)
 )
 
 data class StockValuationSnapshot(
     val productId: Int,
     val warehouseId: Int,
     val quantityBase: Double,
-    val avgCostBase: Double
+    val avgCostBase: Double,
+    val quantityBaseBd: BigDecimal = MoneyMath.bdExact(quantityBase),
+    val avgCostBaseBd: BigDecimal = MoneyMath.bdExact(avgCostBase)
 )
 
 data class ValuationReconciliationSummary(
@@ -36,24 +42,42 @@ data class ValuationReconciliationSummary(
     val glBalance: Double,
     val variance: Double,
     val isReconciled: Boolean,
-    val negativeCount: Int
+    val negativeCount: Int,
+    val totalPhysicalQtyBd: BigDecimal = MoneyMath.bdExact(totalPhysicalQty),
+    val totalPhysicalValueBd: BigDecimal = MoneyMath.bdExact(totalPhysicalValue),
+    val glBalanceBd: BigDecimal = MoneyMath.bdExact(glBalance),
+    val varianceBd: BigDecimal = MoneyMath.bdExact(variance)
 )
 
 object InventoryMath {
     private val ZERO = BigDecimal.ZERO
 
+    fun validateQuantityPrecision(quantity: BigDecimal, unitPrecision: Int, fieldLabel: String = "الكمية"): BigDecimal {
+        if (quantity.compareTo(ZERO) < 0) {
+            throw IllegalArgumentException("$fieldLabel غير صالحة: يجب أن تكون قيمة غير سالبة")
+        }
+        val scale = unitPrecision.coerceIn(0, 6)
+        val rounded = quantity.setScale(scale, RoundingMode.HALF_UP)
+        val diff = quantity.subtract(rounded).abs()
+        if (diff.compareTo(BigDecimal("0.000001")) > 0) {
+            throw IllegalArgumentException("$fieldLabel (${MoneyMath.formatDecimal(quantity, 0)}) تتجاوز الدقة العشرية المحددة للصنف ($scale خانات)")
+        }
+        return rounded
+    }
+
+    fun requirePositivePrecision(quantity: BigDecimal, unitPrecision: Int, fieldLabel: String = "الكمية"): BigDecimal {
+        val validated = validateQuantityPrecision(quantity, unitPrecision, fieldLabel)
+        if (validated.compareTo(BigDecimal("0.0000001")) <= 0) {
+            throw IllegalArgumentException("$fieldLabel يجب أن تكون أكبر من صفر")
+        }
+        return validated
+    }
+
     fun validateQuantityPrecision(quantity: Double, unitPrecision: Int, fieldLabel: String = "الكمية"): Double {
         if (quantity.isNaN() || quantity.isInfinite() || quantity < 0.0) {
             throw IllegalArgumentException("$fieldLabel غير صالحة: يجب أن تكون قيمة غير سالبة")
         }
-        val scale = unitPrecision.coerceIn(0, 6)
-        val raw = MoneyMath.bd(quantity)
-        val rounded = raw.setScale(scale, RoundingMode.HALF_UP)
-        val diff = raw.subtract(rounded).abs()
-        if (diff.compareTo(BigDecimal("0.000001")) > 0) {
-            throw IllegalArgumentException("$fieldLabel ($quantity) تتجاوز الدقة العشرية المحددة للصنف ($scale خانات)")
-        }
-        return rounded.toDouble()
+        return validateQuantityPrecision(MoneyMath.bd(quantity), unitPrecision, fieldLabel).toDouble()
     }
 
     fun requirePositivePrecision(quantity: Double, unitPrecision: Int, fieldLabel: String = "الكمية"): Double {
@@ -69,26 +93,37 @@ object InventoryMath {
         currentAvgCost: Double,
         incomingQty: Double,
         incomingUnitCost: Double
-    ): Double {
-        if (incomingQty <= 0.0000001) {
-            return MoneyMath.round(currentAvgCost.coerceAtLeast(0.0), 6)
+    ): Double = computeWac(
+        MoneyMath.bdExact(currentQty),
+        MoneyMath.bdExact(currentAvgCost),
+        MoneyMath.bdExact(incomingQty),
+        MoneyMath.bdExact(incomingUnitCost)
+    ).toDouble()
+
+    fun computeWac(
+        currentQty: BigDecimal,
+        currentAvgCost: BigDecimal,
+        incomingQty: BigDecimal,
+        incomingUnitCost: BigDecimal
+    ): BigDecimal {
+        if (incomingQty.compareTo(ZERO) <= 0) {
+            return currentAvgCost.max(ZERO).setScale(6, RoundingMode.HALF_UP)
         }
-        val safeInCost = incomingUnitCost.coerceAtLeast(0.0)
-        if (currentQty <= 0.0000001) {
-            return MoneyMath.round(safeInCost, 6)
+        val safeInCost = incomingUnitCost.max(ZERO)
+        if (currentQty.compareTo(ZERO) <= 0) {
+            return safeInCost.setScale(6, RoundingMode.HALF_UP)
         }
-        val safeCurCost = currentAvgCost.coerceAtLeast(0.0)
-        val curQtyBd = MoneyMath.bd(currentQty)
-        val curCostBd = MoneyMath.bd(safeCurCost)
-        val inQtyBd = MoneyMath.bd(incomingQty)
-        val inCostBd = MoneyMath.bd(safeInCost)
-        val totalQtyBd = curQtyBd.add(inQtyBd)
+        val safeCurCost = currentAvgCost.max(ZERO)
+        val totalQtyBd = currentQty.add(incomingQty)
         if (totalQtyBd.compareTo(ZERO) <= 0) {
-            return MoneyMath.round(safeInCost, 6)
+            return safeInCost.setScale(6, RoundingMode.HALF_UP)
         }
-        val totalValBd = curQtyBd.multiply(curCostBd).add(inQtyBd.multiply(inCostBd))
-        return totalValBd.divide(totalQtyBd, 6, RoundingMode.HALF_UP).toDouble()
+        val totalValBd = currentQty.multiply(safeCurCost).add(incomingQty.multiply(safeInCost))
+        return totalValBd.divide(totalQtyBd, 6, RoundingMode.HALF_UP)
     }
+
+    fun computeLineValue(qtyBase: BigDecimal, unitCostBase: BigDecimal): BigDecimal =
+        qtyBase.multiply(unitCostBase).setScale(2, RoundingMode.HALF_UP)
 
     fun computeLineValue(qtyBase: Double, unitCostBase: Double): Double =
         MoneyMath.multiply(qtyBase, unitCostBase, 2)
@@ -99,15 +134,31 @@ object InventoryMath {
     fun assertStockAvailable(
         productName: String,
         warehouseName: String,
+        availableQty: BigDecimal,
+        requestedQty: BigDecimal,
+        allowNegative: Boolean
+    ) {
+        if (!allowNegative && availableQty.subtract(requestedQty).compareTo(ZERO) < 0) {
+            throw IllegalStateException(
+                "الرصيد غير كافٍ للصنف ($productName) في ($warehouseName): المتاح ${MoneyMath.formatDecimal(availableQty, 4)} والمطلوب ${MoneyMath.formatDecimal(requestedQty, 4)} ولا يُسمح بالسحب بالسالب"
+            )
+        }
+    }
+
+    fun assertStockAvailable(
+        productName: String,
+        warehouseName: String,
         availableQty: Double,
         requestedQty: Double,
         allowNegative: Boolean
     ) {
-        if (!allowNegative && MoneyMath.subtract(availableQty, requestedQty, 6) < -0.000001) {
-            throw IllegalStateException(
-                "الرصيد غير كافٍ للصنف ($productName) في ($warehouseName): المتاح ${MoneyMath.round(availableQty, 4)} والمطلوب ${MoneyMath.round(requestedQty, 4)} ولا يُسمح بالسحب بالسالب"
-            )
-        }
+        assertStockAvailable(
+            productName,
+            warehouseName,
+            MoneyMath.bdExact(availableQty),
+            MoneyMath.bdExact(requestedQty),
+            allowNegative
+        )
     }
 
     fun classifyExpiry(expiryDate: String?, todayDate: String, warningDays: Int = 30): Pair<String, Int?> {
@@ -133,9 +184,29 @@ object InventoryMath {
         blockExpired: Boolean,
         allocationPolicy: String = "FEFO",
         preferredBatchId: Int? = null
+    ): List<BatchAllocationResult> = allocateBatches(
+        candidates = candidates,
+        requiredQtyBase = MoneyMath.bdExact(requiredQtyBase),
+        todayDate = todayDate,
+        blockExpired = blockExpired,
+        allocationPolicy = allocationPolicy,
+        preferredBatchId = preferredBatchId
+    )
+
+    fun allocateBatches(
+        candidates: List<BatchAllocationCandidate>,
+        requiredQtyBase: BigDecimal,
+        todayDate: String,
+        blockExpired: Boolean,
+        allocationPolicy: String = "FEFO",
+        preferredBatchId: Int? = null
     ): List<BatchAllocationResult> {
-        if (requiredQtyBase <= 0.000001) return emptyList()
-        val usable = candidates.filter { it.remainingQtyBase > 0.000001 && !it.status.equals("BLOCKED", ignoreCase = true) }
+        val reqBd = requiredQtyBase
+        if (reqBd.compareTo(ZERO) <= 0) return emptyList()
+        val usable = candidates.filter {
+            it.remainingQtyBaseBd.compareTo(ZERO) > 0 &&
+                !it.status.equals("BLOCKED", ignoreCase = true)
+        }
 
         if (preferredBatchId != null) {
             val selected = usable.firstOrNull { it.batchId == preferredBatchId }
@@ -144,18 +215,22 @@ object InventoryMath {
             if (blockExpired && (level == "EXPIRED" || selected.status.equals("EXPIRED", ignoreCase = true))) {
                 throw IllegalStateException("لا يمكن الصرف من الدفعة (${selected.batchNo}) لأنها منتهية الصلاحية (${selected.expiryDate ?: ""})")
             }
-            if (selected.remainingQtyBase + 0.000001 < requiredQtyBase) {
+            val selRemBd = selected.remainingQtyBaseBd
+            if (selRemBd.compareTo(reqBd) < 0) {
                 throw IllegalStateException(
-                    "الرصيد المتاح في الدفعة (${selected.batchNo}) هو ${MoneyMath.round(selected.remainingQtyBase, 4)} فقط والمطلوب ${MoneyMath.round(requiredQtyBase, 4)}"
+                    "الرصيد المتاح في الدفعة (${selected.batchNo}) هو ${MoneyMath.formatDecimal(selRemBd, 4)} فقط والمطلوب ${MoneyMath.formatDecimal(reqBd, 4)}"
                 )
             }
+            val allocBd = reqBd.setScale(6, RoundingMode.HALF_UP)
             return listOf(
                 BatchAllocationResult(
                     batchId = selected.batchId,
                     batchNo = selected.batchNo,
-                    allocatedQtyBase = MoneyMath.round(requiredQtyBase, 6),
-                    unitCostBase = selected.unitCostBase,
-                    expiryDate = selected.expiryDate
+                    allocatedQtyBase = allocBd.toDouble(),
+                    unitCostBase = selected.unitCostBaseBd.toDouble(),
+                    expiryDate = selected.expiryDate,
+                    allocatedQtyBaseBd = allocBd,
+                    unitCostBaseBd = selected.unitCostBaseBd
                 )
             )
         }
@@ -181,27 +256,31 @@ object InventoryMath {
             ))
         }
 
-        var remainingNeed = requiredQtyBase
+        var remainingNeed = reqBd
         val result = mutableListOf<BatchAllocationResult>()
         for (batch in sorted) {
-            if (remainingNeed <= 0.000001) break
-            val take = minOf(remainingNeed, batch.remainingQtyBase)
-            if (take > 0.000001) {
+            if (remainingNeed.compareTo(ZERO) <= 0) break
+            val remBd = batch.remainingQtyBaseBd
+            val take = if (remainingNeed.compareTo(remBd) <= 0) remainingNeed else remBd
+            if (take.compareTo(ZERO) > 0) {
+                val takeScaled = take.setScale(6, RoundingMode.HALF_UP)
                 result += BatchAllocationResult(
                     batchId = batch.batchId,
                     batchNo = batch.batchNo,
-                    allocatedQtyBase = MoneyMath.round(take, 6),
-                    unitCostBase = batch.unitCostBase,
-                    expiryDate = batch.expiryDate
+                    allocatedQtyBase = takeScaled.toDouble(),
+                    unitCostBase = batch.unitCostBaseBd.toDouble(),
+                    expiryDate = batch.expiryDate,
+                    allocatedQtyBaseBd = takeScaled,
+                    unitCostBaseBd = batch.unitCostBaseBd
                 )
-                remainingNeed = MoneyMath.subtract(remainingNeed, take, 6)
+                remainingNeed = remainingNeed.subtract(take).max(ZERO).setScale(6, RoundingMode.HALF_UP)
             }
         }
 
-        if (remainingNeed > 0.0001) {
-            val available = eligible.sumOf { it.remainingQtyBase }
+        if (remainingNeed.compareTo(BigDecimal("0.0001")) > 0) {
+            val available = eligible.fold(ZERO) { a, b -> a.add(b.remainingQtyBaseBd) }
             throw IllegalStateException(
-                "رصيد الدفعات الصالحة للصرف غير كافٍ: المتاح ${MoneyMath.round(available, 4)} والمطلوب ${MoneyMath.round(requiredQtyBase, 4)}"
+                "رصيد الدفعات الصالحة للصرف غير كافٍ: المتاح ${MoneyMath.formatDecimal(available, 4)} والمطلوب ${MoneyMath.formatDecimal(reqBd, 4)}"
             )
         }
         return result
@@ -210,18 +289,31 @@ object InventoryMath {
     fun summarizeValuation(
         stocks: List<StockValuationSnapshot>,
         glInventoryBalance: Double
+    ): ValuationReconciliationSummary = summarizeValuation(stocks, MoneyMath.bdExact(glInventoryBalance))
+
+    fun summarizeValuation(
+        stocks: List<StockValuationSnapshot>,
+        glInventoryBalance: BigDecimal
     ): ValuationReconciliationSummary {
-        val totalQty = MoneyMath.sum(stocks.map { it.quantityBase }, 4)
-        val totalVal = MoneyMath.sum(stocks.map { computeLineValue(it.quantityBase, it.avgCostBase) }, 2)
-        val variance = MoneyMath.subtract(totalVal, glInventoryBalance, 2)
-        val negCount = stocks.count { it.quantityBase < -0.000001 }
+        val totalQty = stocks.fold(ZERO) { a, s -> a.add(s.quantityBaseBd) }
+            .setScale(4, RoundingMode.HALF_UP)
+        val totalVal = stocks.fold(ZERO) { a, s ->
+            a.add(computeLineValue(s.quantityBaseBd, s.avgCostBaseBd))
+        }.setScale(2, RoundingMode.HALF_UP)
+        val glBd = glInventoryBalance.setScale(2, RoundingMode.HALF_UP)
+        val variance = totalVal.subtract(glBd).setScale(2, RoundingMode.HALF_UP)
+        val negCount = stocks.count { it.quantityBaseBd.compareTo(ZERO) < 0 }
         return ValuationReconciliationSummary(
-            totalPhysicalQty = totalQty,
-            totalPhysicalValue = totalVal,
-            glBalance = MoneyMath.round(glInventoryBalance, 2),
-            variance = variance,
-            isReconciled = abs(variance) <= 0.05,
-            negativeCount = negCount
+            totalPhysicalQty = totalQty.toDouble(),
+            totalPhysicalValue = totalVal.toDouble(),
+            glBalance = glBd.toDouble(),
+            variance = variance.toDouble(),
+            isReconciled = variance.abs().compareTo(BigDecimal("0.05")) <= 0,
+            negativeCount = negCount,
+            totalPhysicalQtyBd = totalQty,
+            totalPhysicalValueBd = totalVal,
+            glBalanceBd = glBd,
+            varianceBd = variance
         )
     }
 }

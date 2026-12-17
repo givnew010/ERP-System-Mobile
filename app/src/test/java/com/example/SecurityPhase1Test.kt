@@ -487,7 +487,8 @@ class SecurityPhase1Test {
                 AppDatabase.MIGRATION_3_4,
                 AppDatabase.MIGRATION_4_5,
                 AppDatabase.MIGRATION_5_6,
-                AppDatabase.MIGRATION_6_7
+                AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -502,6 +503,103 @@ class SecurityPhase1Test {
         assertTrue(migratedDb.dao().getReceiptVouchers().isEmpty())
         assertEquals("WAC", migratedDb.dao().getInventoryPolicy()?.costingMethod)
         assertTrue(migratedDb.dao().getTaxConfigs().any { it.code == "VAT15" && it.isDefault })
+        assertEquals(0, java.math.BigDecimal("500.0").compareTo(migratedCustomer!!.currentBalance))
         migratedDb.close()
+    }
+
+    @Test
+    fun migration7To8_preservesRealValuesAsExactBigDecimalText(): Unit = runBlocking {
+        val dbName = "migration_v7_v8_test.db"
+        context.deleteDatabase(dbName)
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        // Create genuine SQLite v1 tables with REAL financial values
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { sq ->
+            sq.execSQL("CREATE TABLE branches (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, name TEXT NOT NULL, address TEXT, phone TEXT, managerName TEXT)")
+            sq.execSQL("CREATE TABLE warehouses (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, name TEXT NOT NULL, address TEXT, phone TEXT, branchId INTEGER)")
+            sq.execSQL("CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, name TEXT NOT NULL, description TEXT, parentId INTEGER)")
+            sq.execSQL("CREATE TABLE units (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, name TEXT NOT NULL, description TEXT)")
+            sq.execSQL("CREATE TABLE currencies (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, symbol TEXT NOT NULL, decimalPlaces INTEGER NOT NULL, exchangeRate REAL NOT NULL, isDefault INTEGER NOT NULL)")
+            sq.execSQL("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, username TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, password TEXT NOT NULL, roleName TEXT NOT NULL, isActive INTEGER NOT NULL, branchId INTEGER)")
+            sq.execSQL("CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, name TEXT NOT NULL, barcode TEXT, categoryId INTEGER NOT NULL, isStopped INTEGER NOT NULL, expiryDate TEXT, notes TEXT)")
+            sq.execSQL("CREATE TABLE product_stock (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, productId INTEGER NOT NULL, warehouseId INTEGER NOT NULL, quantity REAL NOT NULL)")
+            sq.execSQL("CREATE UNIQUE INDEX index_product_stock_productId_warehouseId ON product_stock (productId, warehouseId)")
+            sq.execSQL("CREATE TABLE product_units (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, productStockId INTEGER NOT NULL, unitId INTEGER NOT NULL, isBaseUnit INTEGER NOT NULL, factor REAL NOT NULL, salePrice REAL NOT NULL, purchasePrice REAL NOT NULL, costPrice REAL NOT NULL)")
+            sq.execSQL("CREATE UNIQUE INDEX index_product_units_productStockId_unitId ON product_units (productStockId, unitId)")
+            sq.execSQL("CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, name TEXT NOT NULL, email TEXT, phone TEXT, address TEXT, taxNumber TEXT, commercialReg TEXT, customerType TEXT, isActive INTEGER NOT NULL, openingBalance REAL NOT NULL, balanceType TEXT NOT NULL, currentBalance REAL NOT NULL)")
+            sq.execSQL("CREATE TABLE suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, name TEXT NOT NULL, email TEXT, phone TEXT, address TEXT, commercialReg TEXT, supplierType TEXT, isActive INTEGER NOT NULL, openingBalance REAL NOT NULL, balanceType TEXT NOT NULL, currentBalance REAL NOT NULL)")
+            sq.execSQL("CREATE TABLE invoice_sales (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, date TEXT NOT NULL, paymentType TEXT NOT NULL, status TEXT NOT NULL, customerId INTEGER, warehouseId INTEGER NOT NULL, currencyId INTEGER NOT NULL, branchId INTEGER, totalAmount REAL NOT NULL, discountTotal REAL NOT NULL, taxAmount REAL NOT NULL, netAmount REAL NOT NULL, note TEXT)")
+            sq.execSQL("CREATE TABLE invoice_sales_items (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, invoiceId INTEGER NOT NULL, productStockId INTEGER NOT NULL, productId INTEGER NOT NULL, productName TEXT NOT NULL, unitName TEXT NOT NULL, factor REAL NOT NULL, quantity REAL NOT NULL, price REAL NOT NULL, discount REAL NOT NULL)")
+            sq.execSQL("CREATE TABLE sales_returns (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, invoiceNo INTEGER NOT NULL, date TEXT NOT NULL, saleId INTEGER NOT NULL, customerId INTEGER NOT NULL, warehouseId INTEGER NOT NULL, currencyId INTEGER NOT NULL, paymentType TEXT NOT NULL, status TEXT NOT NULL, totalAmount REAL NOT NULL, taxAmount REAL NOT NULL, netAmount REAL NOT NULL, note TEXT)")
+            sq.execSQL("CREATE TABLE sales_return_items (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, salesReturnId INTEGER NOT NULL, productId INTEGER NOT NULL, productStockId INTEGER NOT NULL, productName TEXT NOT NULL, unitName TEXT NOT NULL, factor REAL NOT NULL, quantity REAL NOT NULL, price REAL NOT NULL, total REAL NOT NULL)")
+            sq.execSQL("CREATE TABLE invoice_purchases (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, invoiceNo INTEGER NOT NULL, date TEXT NOT NULL, supplierId INTEGER NOT NULL, warehouseId INTEGER NOT NULL, currencyId INTEGER NOT NULL, branchId INTEGER, paymentType TEXT NOT NULL, status TEXT NOT NULL, totalAmount REAL NOT NULL, discountTotal REAL NOT NULL, taxAmount REAL NOT NULL, netAmount REAL NOT NULL, note TEXT)")
+            sq.execSQL("CREATE TABLE invoice_purchase_items (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, invoiceId INTEGER NOT NULL, productId INTEGER NOT NULL, productUnitId INTEGER, productName TEXT NOT NULL, unitName TEXT NOT NULL, factor REAL NOT NULL, quantity REAL NOT NULL, price REAL NOT NULL, discount REAL NOT NULL, total REAL NOT NULL)")
+            sq.execSQL("CREATE TABLE purchase_returns (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, invoiceNo INTEGER NOT NULL, date TEXT NOT NULL, purchaseId INTEGER NOT NULL, supplierId INTEGER NOT NULL, warehouseId INTEGER NOT NULL, currencyId INTEGER NOT NULL, paymentType TEXT NOT NULL, status TEXT NOT NULL, totalAmount REAL NOT NULL, taxAmount REAL NOT NULL, netAmount REAL NOT NULL, note TEXT)")
+            sq.execSQL("CREATE TABLE purchase_return_items (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, purchaseReturnId INTEGER NOT NULL, productId INTEGER NOT NULL, productUnitId INTEGER, productName TEXT NOT NULL, unitName TEXT NOT NULL, factor REAL NOT NULL, quantity REAL NOT NULL, price REAL NOT NULL, total REAL NOT NULL)")
+            sq.execSQL("CREATE TABLE stock_movements (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, productId INTEGER NOT NULL, warehouseId INTEGER NOT NULL, date TEXT NOT NULL, movementType TEXT NOT NULL, referenceType TEXT NOT NULL, referenceId INTEGER NOT NULL, quantityBaseIn REAL NOT NULL, quantityBaseOut REAL NOT NULL, beforeQtyBase REAL NOT NULL, afterQtyBase REAL NOT NULL, unitCostBase REAL NOT NULL, totalCost REAL NOT NULL, note TEXT)")
+            sq.execSQL("CREATE TABLE inventory_adjustments (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, no INTEGER NOT NULL, date TEXT NOT NULL, warehouseId INTEGER NOT NULL, status TEXT NOT NULL, note TEXT)")
+            sq.execSQL("CREATE TABLE inventory_adjustment_items (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, adjustmentId INTEGER NOT NULL, productId INTEGER NOT NULL, productName TEXT NOT NULL, systemQty REAL NOT NULL, actualQty REAL NOT NULL, quantityDifference REAL NOT NULL, unitCost REAL NOT NULL, reason TEXT)")
+            sq.execSQL("CREATE TABLE accounts (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, normalBalance TEXT NOT NULL, systemKey TEXT, parentId INTEGER, isSystem INTEGER NOT NULL, isLeaf INTEGER NOT NULL, isActive INTEGER NOT NULL)")
+            sq.execSQL("CREATE TABLE journal_entries (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, date TEXT NOT NULL, description TEXT NOT NULL, sourceType TEXT NOT NULL, sourceId INTEGER NOT NULL, status TEXT NOT NULL)")
+            sq.execSQL("CREATE TABLE journal_lines (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, journalEntryId INTEGER NOT NULL, accountId INTEGER NOT NULL, accountCode TEXT NOT NULL, accountName TEXT NOT NULL, debit REAL NOT NULL, credit REAL NOT NULL, customerId INTEGER, supplierId INTEGER, invoiceNo INTEGER, note TEXT)")
+            sq.execSQL("CREATE TABLE audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, tableName TEXT NOT NULL, action TEXT NOT NULL, userName TEXT NOT NULL, summary TEXT NOT NULL, createdAt TEXT NOT NULL)")
+            sq.execSQL("CREATE TABLE sequences (name TEXT PRIMARY KEY NOT NULL, currentNo INTEGER NOT NULL)")
+            sq.execSQL("INSERT INTO currencies (id, no, code, name, symbol, decimalPlaces, exchangeRate, isDefault) VALUES (2, 2, 'KWD', 'دينار كويتي', 'د.ك', 3, 12.235, 0)")
+            sq.execSQL("INSERT INTO customers (id, no, name, isActive, openingBalance, balanceType, currentBalance) VALUES (1, 1, 'عميل v7', 1, 1234.567, 'debit', 1234.567)")
+            sq.version = 1
+        }
+
+        // First upgrade v1 -> v7 using actual app migrations, then seed a fractional tax_config in v7, then upgrade v7 -> v8
+        val v7Helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(7) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        AppDatabase.MIGRATION_1_2.migrate(db)
+                        AppDatabase.MIGRATION_2_3.migrate(db)
+                        AppDatabase.MIGRATION_3_4.migrate(db)
+                        AppDatabase.MIGRATION_4_5.migrate(db)
+                        AppDatabase.MIGRATION_5_6.migrate(db)
+                        AppDatabase.MIGRATION_6_7.migrate(db)
+                    }
+                })
+                .build()
+        )
+        val v7Db = v7Helper.writableDatabase
+        v7Db.execSQL("INSERT INTO tax_configs (id, code, name, rate, taxType, calculationMode, isDefault, isActive, createdAt) VALUES (99, 'VAT5555', 'ضريبة كسرية', 0.05555, 'VAT', 'EXCLUSIVE', 0, 1, '2026-01-01')")
+        v7Helper.close()
+
+        val v8Helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(8) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                        if (oldVersion == 7 && newVersion == 8) {
+                            AppDatabase.MIGRATION_7_8.migrate(db)
+                        }
+                    }
+                })
+                .build()
+        )
+        val migratedSql = v8Helper.writableDatabase
+        migratedSql.query("SELECT exchangeRate FROM currencies WHERE id = 2").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("12.235", c.getString(0))
+        }
+        migratedSql.query("SELECT openingBalance, currentBalance FROM customers WHERE id = 1").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("1234.567", c.getString(0))
+            assertEquals("1234.567", c.getString(1))
+        }
+        migratedSql.query("SELECT rate FROM tax_configs WHERE id = 99").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("0.05555", c.getString(0))
+        }
+        v8Helper.close()
+        context.deleteDatabase(dbName)
+        Unit
     }
 }

@@ -1,7 +1,11 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Prisma } from '@prisma/client';
-import { prisma, dec } from '../src/services/accountingService';
+import {
+  createBalancedJournalEntry,
+  prisma,
+  dec,
+} from '../src/services/accountingService';
 import { getAccountLedger, getAccountsTree } from '../src/services/accountingPhase2Service';
 import {
   getGeneralLedgerReport,
@@ -9,6 +13,8 @@ import {
   getTaxReport,
   getTrialBalanceReport,
 } from '../src/services/reportingPhase4Service';
+import { aggregateDocumentLines, computeLineTax } from '../src/services/taxPhase4Service';
+import { mapCurrencyDto, mapSalesInvoiceDto, mapSalesReturnDto } from '../src/mappers/dtoMappers';
 import { BackendBranchResolver, BranchIssueCode } from '../src/services/branchResolution';
 
 interface MockTaxState {
@@ -626,14 +632,19 @@ test('External Mode: non-silent filtered diagnostics, header-vs-line BRANCH_CONF
   assert.equal(leg4Fail.accountChecks.find((c: any) => c.accountCode === '6101').glVsReportDiffDecimal, '15.00');
 });
 
-test('External Mode: non-61* systemTag & structural tax discovery (NEVER matching Account.name)', async () => {
-  // Custom non-61* accounts: 2391 (systemTag=TAX_OUTPUT), 1491 (systemTag=TAX_INPUT),
-  // 2888 (untagged structural historical tax account), and 5299 (expense account whose name contains "ضريبة")
+test('External Mode: non-61* systemTag & structural tax discovery (NEVER matching Account.name or arbitrary doc amounts)', async () => {
+  // Custom non-61* accounts:
+  // - 2391 (systemTag=TAX_OUTPUT)
+  // - 1491 (systemTag=TAX_INPUT)
+  // - 2888 (untagged leaf under parentId=2 '6000' tax subtree, unlinked to TaxConfig -> discovered structurally + emits TAX_ACCOUNT_UNLINKED)
+  // - 2999 (unrelated LIABILITY with NO tax parent/tag/config whose JE amount matches invoice tax 10.00 -> MUST NOT be discovered)
+  // - 5299 (expense account whose name contains "ضريبة" -> MUST NOT be discovered)
   state.accounts.push(
     { id: 201, code: '2391', name: 'ذمم التزامات المخرجات', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null, systemTag: 'TAX_OUTPUT' },
     { id: 202, code: '1491', name: 'ذمم أصول المدخلات', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, systemTag: 'TAX_INPUT' },
-    { id: 203, code: '2888', name: 'التزام تنظيمي قديم', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null, systemTag: null },
+    { id: 203, code: '2888', name: 'التزام تنظيمي قديم', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: 2, systemTag: null },
     { id: 204, code: '5299', name: 'ضريبة بلدية ورسوم مستهلكة', type: 'EXPENSE', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: null, systemTag: null },
+    { id: 205, code: '2999', name: 'التزام مورد أجنبي', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: null, systemTag: null },
   );
   state.taxConfigs.push({
     id: 10, code: 'CUSTOM_NP', name: 'ضريبة مخصصة', rate: dec('0.15'), taxType: 'VAT', isDefault: false, isActive: true, salesAccountId: 201, purchaseAccountId: 202,
@@ -661,18 +672,30 @@ test('External Mode: non-61* systemTag & structural tax discovery (NEVER matchin
     { id: 202, entryNo: 202, date: new Date('2026-03-06T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 202, branchId: 1, status: 'posted', reversalOfId: null },
     { id: 203, entryNo: 203, date: new Date('2026-03-07T00:00:00Z'), sourceType: 'INVOICE_PURCHASE', sourceId: 201, branchId: 1, status: 'posted', reversalOfId: null },
     { id: 204, entryNo: 204, date: new Date('2026-03-08T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: 1, status: 'posted', reversalOfId: null, description: 'مصروف بلدي' },
+    // Unrelated JE on 2999 whose amount happens to equal invoice #202 taxAmount (10.00)
+    { id: 205, entryNo: 205, date: new Date('2026-03-09T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 998877, branchId: 1, status: 'posted', reversalOfId: null },
   );
   state.journalLines.push(
     { id: 201, journalEntryId: 201, accountId: 201, debit: dec(0), credit: dec('15.00'), branchId: 1 },
     { id: 202, journalEntryId: 202, accountId: 203, debit: dec(0), credit: dec('10.00'), branchId: 1 },
     { id: 203, journalEntryId: 203, accountId: 202, debit: dec('15.00'), credit: dec(0), branchId: 1 },
     { id: 204, journalEntryId: 204, accountId: 204, debit: dec('77.00'), credit: dec(0), branchId: 1 },
+    { id: 205, journalEntryId: 205, accountId: 205, debit: dec(0), credit: dec('10.00'), branchId: 1 },
   );
 
   const recon = await getTaxReconciliationReport({ fromDate: '2026-03-01', toDate: '2026-03-31', branchId: 1 });
   assert.ok(recon.accountChecks.some((c: any) => c.accountCode === '2391'), 'Non-61* TAX_OUTPUT systemTag discovered');
   assert.ok(recon.accountChecks.some((c: any) => c.accountCode === '1491'), 'Non-61* TAX_INPUT systemTag discovered');
-  assert.ok(recon.accountChecks.some((c: any) => c.accountCode === '2888'), 'Structural historical posted doc account discovered');
+  assert.ok(recon.accountChecks.some((c: any) => c.accountCode === '2888'), 'Account under 6000 tax subtree discovered');
+  assert.ok(
+    recon.discrepancies.some((d: any) => d.sourceType === 'TAX_ACCOUNT_UNLINKED' && d.severity === 'WARNING'),
+    'Unlinked structural tax account under 6000 emits TAX_ACCOUNT_UNLINKED warning'
+  );
+  assert.equal(
+    recon.accountChecks.some((c: any) => c.accountCode === '2999'),
+    false,
+    'Unrelated LIABILITY account matching an invoice tax amount MUST NOT be discovered'
+  );
   assert.equal(
     recon.accountChecks.some((c: any) => c.accountCode === '5299'),
     false,
@@ -765,16 +788,22 @@ test('External Mode: all 10 Reversal Chain cases, line-level branch split, retur
   const octFiltered = await getTaxReconciliationReport({ fromDate: '2026-10-01', toDate: '2026-10-31', branchId: 2 });
   assert.equal(octFiltered.glBalanceCheckSupported, true);
   assert.equal(octFiltered.glBalanceCheckApplied, false);
+  assert.equal(octFiltered.glBalanceCheckStatus, 'SKIPPED_PARTIAL_OR_BRANCH_FILTER');
+  assert.ok(octFiltered.glBalanceSkippedReason && octFiltered.glBalanceSkippedReason.length > 0);
   assert.equal(octFiltered.outputTaxSnapshotTotalDecimal, '15.00'); // 30 sale - 15 return inheriting branch 2!
   assert.equal(octFiltered.outputTaxGlBalanceDecimal, '35.00'); // 15 net + 20 line split in branch 2
 
   const octPartial = await getTaxReconciliationReport({ fromDate: '2026-10-01', toDate: '2026-10-15' });
   assert.equal(octPartial.glBalanceCheckSupported, true);
   assert.equal(octPartial.glBalanceCheckApplied, false);
+  assert.equal(octPartial.glBalanceCheckStatus, 'SKIPPED_PARTIAL_OR_BRANCH_FILTER');
+  assert.ok(octPartial.glBalanceSkippedReason && octPartial.glBalanceSkippedReason.length > 0);
 
   const octFullUnfiltered = await getTaxReconciliationReport({ fromDate: '2026-10-01', toDate: '2026-10-31' });
   assert.equal(octFullUnfiltered.glBalanceCheckSupported, true);
   assert.equal(octFullUnfiltered.glBalanceCheckApplied, true);
+  assert.equal(octFullUnfiltered.glBalanceCheckStatus, 'APPLIED');
+  assert.equal(octFullUnfiltered.glBalanceSkippedReason, null);
   assert.ok(octFullUnfiltered.discrepancies.some((d: any) => d.sourceType === 'GL_BALANCE_DRIFT' && d.severity === 'ERROR'));
 
   // Add broken dangling reversal in November -> brokenReversalCount == 1 & ERROR even under branch filter
@@ -791,4 +820,201 @@ test('External Mode: all 10 Reversal Chain cases, line-level branch split, retur
   assert.equal(novFiltered.isFullyReconciled, false);
   assert.ok(novFiltered.discrepancies.some((d: any) => d.sourceType === 'DANGLING_TARGET' && d.severity === 'ERROR' && d.sourceId === 0));
 });
+
+test('External Mode Phase D: multi-branch GlBalance aggregation without false drift & per-line branch bucketing in createBalancedJournalEntry', async () => {
+  // Sales 100 + 15 VAT on Branch 1, Sales 200 + 30 VAT on Branch 2, Manual Adj -5 VAT on null branch
+  state.invoiceSales.push(
+    {
+      id: 401, no: 401, date: new Date('2026-12-03T00:00:00Z'), status: 'posted', branchId: 1, warehouseId: 1,
+      exchangeRate: dec(1), totalAmount: dec(100), discountTotal: dec(0), taxableAmount: dec(100), taxAmount: dec('15.00'), netAmount: dec('115.00'), baseNetAmount: dec('115.00'),
+      taxConfigId: 1, taxCode: 'VAT15', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+    },
+    {
+      id: 402, no: 402, date: new Date('2026-12-04T00:00:00Z'), status: 'posted', branchId: 2, warehouseId: 2,
+      exchangeRate: dec(1), totalAmount: dec(200), discountTotal: dec(0), taxableAmount: dec(200), taxAmount: dec('30.00'), netAmount: dec('230.00'), baseNetAmount: dec('230.00'),
+      taxConfigId: 1, taxCode: 'VAT15', taxRate: dec('0.15'), taxType: 'VAT', isTaxInclusive: false, isTaxExempt: false, items: [],
+    }
+  );
+  state.journalEntries.push(
+    { id: 401, entryNo: 401, date: new Date('2026-12-03T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 401, branchId: 1, status: 'posted', reversalOfId: null },
+    { id: 402, entryNo: 402, date: new Date('2026-12-04T00:00:00Z'), sourceType: 'INVOICE_SALES', sourceId: 402, branchId: 2, status: 'posted', reversalOfId: null },
+    { id: 403, entryNo: 403, date: new Date('2026-12-05T00:00:00Z'), sourceType: 'MANUAL', sourceId: 0, branchId: null, status: 'posted', reversalOfId: null, description: 'تسوية ضريبية مركزية' },
+  );
+  state.journalLines.push(
+    { id: 401, journalEntryId: 401, accountId: 10, debit: dec(0), credit: dec('15.00'), branchId: 1 },
+    { id: 402, journalEntryId: 402, accountId: 10, debit: dec(0), credit: dec('30.00'), branchId: 2 },
+    { id: 403, journalEntryId: 403, accountId: 10, debit: dec('5.00'), credit: dec(0), branchId: null },
+  );
+
+  // Per-branch + null GlBalance rows summing to net credit 40.00 (15 + 30 - 5)
+  state.glBalances.push(
+    { accountId: 10, year: 2026, month: 12, branchId: 1, debit: dec(0), credit: dec('15.00'), opening: dec(0) },
+    { accountId: 10, year: 2026, month: 12, branchId: 2, debit: dec(0), credit: dec('30.00'), opening: dec(0) },
+    { accountId: 10, year: 2026, month: 12, branchId: null, debit: dec('5.00'), credit: dec(0), opening: dec(0) },
+  );
+
+  const decFull = await getTaxReconciliationReport({ fromDate: '2026-12-01', toDate: '2026-12-31' });
+  assert.equal(decFull.glBalanceCheckStatus, 'APPLIED');
+  assert.equal(decFull.glBalanceSkippedReason, null);
+  assert.equal(decFull.outputTaxGlBalanceDecimal, '40.00');
+  assert.equal(decFull.discrepancies.some((d: any) => d.sourceType === 'GL_BALANCE_DRIFT'), false);
+
+  // Mutate branch 2 bucket to 28.00 -> must detect GL_BALANCE_DRIFT (40.00 vs 38.00)
+  state.glBalances[1].credit = dec('28.00');
+  const decDrift = await getTaxReconciliationReport({ fromDate: '2026-12-01', toDate: '2026-12-31' });
+  assert.equal(decDrift.isFullyReconciled, false);
+  assert.ok(decDrift.discrepancies.some((d: any) => d.sourceType === 'GL_BALANCE_DRIFT' && d.severity === 'ERROR'));
+
+  // Verify createBalancedJournalEntry + updateGlBalanceForEntry buckets GlBalance per line.branchId
+  const p = prisma as any;
+  const upserts: any[] = [];
+  let seq = 500;
+  p.__isUnitMock = true;
+  p.financialPeriod = {
+    findFirst: async () => ({
+      id: 1,
+      name: '2026-12',
+      status: 'open',
+      fiscalYear: { name: '2026', status: 'open' },
+    }),
+  };
+  p.sequence = { upsert: async () => ({ currentNo: ++seq }) };
+  p.account.update = async () => ({});
+  p.journalEntry.create = async ({ data }: any) => ({ id: 900, ...data, lines: [] });
+  p.glBalance.findFirst = async () => null;
+  p.glBalance.create = async ({ data }: any) => {
+    upserts.push({ op: 'create', ...data });
+    return data;
+  };
+  p.glBalance.update = async ({ data }: any) => {
+    upserts.push({ op: 'update', ...data });
+    return data;
+  };
+
+  try {
+    await createBalancedJournalEntry(
+      {
+        date: '2026-12-15',
+        description: 'Split branch JE',
+        sourceType: 'MANUAL',
+        sourceId: 0,
+        branchId: 1,
+        lines: [
+          { accountId: 1, debit: 50, credit: 0, branchId: 1 },
+          { accountId: 10, debit: 0, credit: 20, branchId: 1 },
+          { accountId: 10, debit: 0, credit: 30, branchId: 2 },
+        ],
+      },
+      p
+    );
+  } finally {
+    delete p.__isUnitMock;
+  }
+  const taxB1 = upserts.find((u) => u.accountId === 10 && u.branchId === 1);
+  const taxB2 = upserts.find((u) => u.accountId === 10 && u.branchId === 2);
+  assert.ok(taxB1 && dec(taxB1.credit).eq(20), 'Line branch 1 bucketed into GlBalance branchId=1');
+  assert.ok(taxB2 && dec(taxB2.credit).eq(30), 'Line branch 2 bucketed into GlBalance branchId=2');
+});
+
+test('External Mode Phase B: KWD 3-decimal tax calculation, 0.05555 rate preservation, and *Decimal DTO mappers', () => {
+  const kwdLine = computeLineTax(
+    {
+      quantity: '2.500',
+      price: '12.345',
+      discount: '0',
+      taxRate: '0.05555',
+      isInclusive: false,
+      isExempt: false,
+    },
+    3
+  );
+  assert.equal(kwdLine.effectiveRateDecimal, '0.05555');
+  assert.equal(kwdLine.taxableAmountDecimal, '30.863');
+  assert.equal(kwdLine.taxAmountDecimal, '1.714');
+  assert.equal(kwdLine.netAmountDecimal, '32.577');
+
+  const kwdAgg = aggregateDocumentLines(
+    [
+      { quantity: '1', price: '10.001', taxRate: '0.05555' },
+      { quantity: '1', price: '20.002', taxRate: '0.05555' },
+    ],
+    3
+  );
+  assert.equal(kwdAgg.taxableAmountDecimal, '30.003');
+  assert.equal(kwdAgg.taxAmountDecimal, '1.667');
+  assert.equal(kwdAgg.netAmountDecimal, '31.670');
+
+  const currDto = mapCurrencyDto({
+    id: 2,
+    no: 2,
+    code: 'KWD',
+    name: 'دينار كويتي',
+    symbol: 'د.ك',
+    decimal: 3,
+    exchangeRate: dec('12.123456'),
+    isDefault: false,
+  });
+  assert.equal(currDto.exchangeRateDecimal, '12.123456');
+
+  const invDto = mapSalesInvoiceDto({
+    id: 10,
+    no: 10,
+    date: new Date('2026-06-01T00:00:00Z'),
+    isCash: true,
+    paymentType: 'cash',
+    status: 'posted',
+    customerId: 1,
+    customer: { name: 'عميل كويتي' },
+    warehouseId: 1,
+    branchId: 1,
+    currencyId: 2,
+    currency: { code: 'KWD', decimal: 3 },
+    exchangeRate: dec('12.123456'),
+    totalAmount: dec('30.003'),
+    discountTotal: dec('0'),
+    taxRate: dec('0.05555'),
+    taxType: 'VAT',
+    taxCalculationMode: 'EXCLUSIVE',
+    isTaxInclusive: false,
+    isTaxExempt: false,
+    taxableAmount: dec('30.003'),
+    taxAmount: dec('1.667'),
+    netAmount: dec('31.670'),
+    baseNetAmount: dec('383.95'),
+    paidAmount: dec('0'),
+    items: [],
+  });
+  assert.equal(invDto.currencyDecimalPlaces, 3);
+  assert.equal(invDto.taxRateDecimal, '0.05555');
+  assert.equal(invDto.exchangeRateDecimal, '12.123456');
+  assert.equal(invDto.taxableAmountDecimal, '30.003');
+  assert.equal(invDto.taxAmountDecimal, '1.667');
+  assert.equal(invDto.netAmountDecimal, '31.670');
+  assert.equal(invDto.baseNetAmountDecimal, '383.95');
+
+  const retDto = mapSalesReturnDto({
+    id: 77,
+    invoiceNo: 77,
+    date: new Date('2026-06-02T00:00:00Z'),
+    saleId: 10,
+    customerId: 1,
+    warehouseId: 1,
+    branchId: 2,
+    paymentType: 'credit',
+    status: 'draft',
+    currencyId: 2,
+    currency: { code: 'KWD', decimal: 3 },
+    exchangeRate: dec('12.123456'),
+    total: dec('10.001'),
+    taxRate: dec('0.05555'),
+    taxableAmount: dec('10.001'),
+    taxAmount: dec('0.556'),
+    netAmount: dec('10.557'),
+    baseNetAmount: dec('127.99'),
+    items: [],
+  });
+  assert.equal(retDto.branchId, 2);
+  assert.equal(retDto.netAmountDecimal, '10.557');
+});
+
 

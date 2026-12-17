@@ -11,6 +11,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.AppGeneralSettings
 import com.example.data.local.BackupManager
 import com.example.data.local.BackupRestoreRepository
+import com.example.data.local.BigDecimalJsonAdapter
 import com.example.data.local.FullBackupPayload
 import com.example.data.server.AccountingEngine
 import com.example.data.server.LocalAccountingApiServer
@@ -66,7 +67,10 @@ class AccountingRepository internal constructor(
     @Volatile
     private var cachedService: AccountingApiService? = null
 
-    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi: Moshi = Moshi.Builder()
+        .add(BigDecimalJsonAdapter())
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
 
     private val authInterceptor = AuthInterceptor(
         tokenProvider = { currentToken },

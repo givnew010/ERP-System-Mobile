@@ -7,11 +7,12 @@ import com.example.util.MoneyMath
 import com.example.util.TaxMath
 import java.math.BigDecimal
 import java.util.Locale
-import kotlin.math.abs
 
 class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
     private val db: AppDatabase get() = engine.db
     private val dao: AccountingDao get() = engine.dao
+
+    private fun fmtDec(v: BigDecimal, minScale: Int = 2): String = MoneyMath.formatDecimal(v, minScale)
 
     private suspend fun requireCashOrBankAccount(accountId: Int): AccountEntity {
         val acc = dao.getAccountById(accountId)
@@ -36,18 +37,26 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         val cust = dao.getCustomerById(v.customerId)
         val cashAcc = dao.getAccountById(v.cashAccountId)
         val curr = dao.getCurrencies().firstOrNull { it.id == v.currencyId }
+        val dec = (curr?.decimalPlaces ?: 2).coerceIn(0, 6)
         val allocs = dao.getReceiptVoucherAllocations(v.id).map { a ->
             val inv = dao.getSalesInvoiceById(a.salesInvoiceId)
-            val remaining = if (inv != null) MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0) else 0.0
+            val netBd = inv?.netAmount ?: BigDecimal.ZERO
+            val paidBd = inv?.paidAmount ?: BigDecimal.ZERO
+            val remainingBd = netBd.subtract(paidBd).max(BigDecimal.ZERO)
             VoucherAllocationDto(
                 invoiceId = a.salesInvoiceId,
                 invoiceNo = inv?.no ?: 0,
                 invoiceDate = inv?.date ?: "",
-                invoiceNetAmount = inv?.netAmount ?: 0.0,
-                invoicePaidAmount = inv?.paidAmount ?: 0.0,
-                invoiceRemainingAmount = remaining,
-                allocatedAmount = a.allocatedAmount,
-                allocatedBaseAmount = a.allocatedBaseAmount
+                invoiceNetAmount = netBd.toDouble(),
+                invoicePaidAmount = paidBd.toDouble(),
+                invoiceRemainingAmount = remainingBd.toDouble(),
+                allocatedAmount = a.allocatedAmount.toDouble(),
+                allocatedBaseAmount = a.allocatedBaseAmount.toDouble(),
+                invoiceNetAmountDecimal = fmtDec(netBd, dec),
+                invoicePaidAmountDecimal = fmtDec(paidBd, dec),
+                invoiceRemainingAmountDecimal = fmtDec(remainingBd, dec),
+                allocatedAmountDecimal = fmtDec(a.allocatedAmount, dec),
+                allocatedBaseAmountDecimal = fmtDec(a.allocatedBaseAmount, 2)
             )
         }
         return ReceiptVoucherDto(
@@ -61,9 +70,9 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             paymentMethod = v.paymentMethod,
             currencyId = v.currencyId,
             currencyCode = curr?.code ?: "SAR",
-            exchangeRate = v.exchangeRate,
-            amount = v.amount,
-            baseAmount = v.baseAmount,
+            exchangeRate = v.exchangeRate.toDouble(),
+            amount = v.amount.toDouble(),
+            baseAmount = v.baseAmount.toDouble(),
             isAdvance = v.isAdvance,
             referenceNo = v.referenceNo,
             note = v.note,
@@ -74,7 +83,10 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             reversalJournalEntryId = v.reversalJournalEntryId,
             createdBy = v.createdBy,
             postedAt = v.postedAt,
-            allocations = allocs
+            allocations = allocs,
+            exchangeRateDecimal = fmtDec(v.exchangeRate, 0),
+            amountDecimal = fmtDec(v.amount, dec),
+            baseAmountDecimal = fmtDec(v.baseAmount, 2)
         )
     }
 
@@ -90,28 +102,35 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         if (method !in setOf("cash", "transfer", "cheque")) {
             throw IllegalStateException("طريقة التحصيل غير صالحة")
         }
-        if (!MoneyMath.isPositive(dto.amount)) {
+        val rawAmountBd = MoneyMath.bdOrNull(dto.amountDecimal) ?: MoneyMath.bdExact(dto.amount)
+        val reqFxBd = MoneyMath.bdOrNull(dto.exchangeRateDecimal) ?: MoneyMath.bdExact(dto.exchangeRate)
+        val (curr, fxRateBd) = engine.resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
+        val dec = curr.decimalPlaces.coerceIn(0, 6)
+        if (!MoneyMath.isPositive(rawAmountBd, dec)) {
             throw IllegalStateException("مبلغ سند القبض يجب أن يكون أكبر من صفر")
         }
-        val (curr, fxRate) = engine.resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
-        val amount = MoneyMath.round(dto.amount, curr.decimalPlaces.coerceIn(0, 4))
-        val baseAmount = MoneyMath.toBase(amount, fxRate)
+        val amountBd = MoneyMath.round(rawAmountBd, dec)
+        val baseAmountBd = MoneyMath.toBase(amountBd, fxRateBd)
 
-        val allocTotal = MoneyMath.sum(dto.allocations.map { it.allocatedAmount })
-        if (MoneyMath.subtract(allocTotal, amount) > 0.01) {
-            throw IllegalStateException("مجموع التخصيص على الفواتير ($allocTotal) يتجاوز قيمة السند ($amount)")
+        val allocPairs = dto.allocations.map { a ->
+            val allocAmt = MoneyMath.round(MoneyMath.bdOrNull(a.allocatedAmountDecimal) ?: MoneyMath.bdExact(a.allocatedAmount), dec)
+            a to allocAmt
         }
-        for (a in dto.allocations) {
-            if (!MoneyMath.isPositive(a.allocatedAmount)) {
+        val allocTotalBd = MoneyMath.sumBd(allocPairs.map { it.second }, dec)
+        if (allocTotalBd.subtract(amountBd) > BigDecimal("0.000001")) {
+            throw IllegalStateException("مجموع التخصيص على الفواتير ($allocTotalBd) يتجاوز قيمة السند ($amountBd)")
+        }
+        for ((a, allocAmtBd) in allocPairs) {
+            if (!MoneyMath.isPositive(allocAmtBd, dec)) {
                 throw IllegalStateException("قيمة التخصيص للفاتورة يجب أن تكون أكبر من صفر")
             }
             val inv = dao.getSalesInvoiceById(a.invoiceId) ?: throw IllegalStateException("الفاتورة المخصصة غير موجودة")
             if (inv.customerId != cust.id || inv.status != "posted" || inv.paymentType != "credit") {
                 throw IllegalStateException("الفاتورة #${inv.no} غير مؤهلة للتحصيل لهذا العميل")
             }
-            val rem = MoneyMath.subtract(inv.netAmount, inv.paidAmount)
-            if (MoneyMath.subtract(a.allocatedAmount, rem) > 0.01) {
-                throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي ($rem)")
+            val remBd = inv.netAmount.subtract(inv.paidAmount)
+            if (allocAmtBd.subtract(remBd) > BigDecimal("0.000001")) {
+                throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي ($remBd)")
             }
         }
 
@@ -133,9 +152,9 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 cashAccountId = dto.cashAccountId,
                 paymentMethod = method,
                 currencyId = curr.id,
-                exchangeRate = fxRate,
-                amount = amount,
-                baseAmount = baseAmount,
+                exchangeRate = fxRateBd,
+                amount = amountBd,
+                baseAmount = baseAmountBd,
                 isAdvance = dto.isAdvance || dto.allocations.isEmpty(),
                 referenceNo = dto.referenceNo?.trim(),
                 note = dto.note?.trim(),
@@ -151,14 +170,13 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             } else {
                 dao.insertReceiptVoucher(entity).toInt()
             }
-            for (a in dto.allocations) {
-                val allocAmt = MoneyMath.round(a.allocatedAmount)
+            for ((a, allocAmtBd) in allocPairs) {
                 dao.insertReceiptVoucherAllocation(
                     ReceiptVoucherAllocationEntity(
                         voucherId = vid,
                         salesInvoiceId = a.invoiceId,
-                        allocatedAmount = allocAmt,
-                        allocatedBaseAmount = MoneyMath.toBase(allocAmt, fxRate)
+                        allocatedAmount = allocAmtBd,
+                        allocatedBaseAmount = MoneyMath.toBase(allocAmtBd, fxRateBd)
                     )
                 )
             }
@@ -186,7 +204,8 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             val cust = dao.getCustomerById(v.customerId) ?: throw IllegalStateException("العميل غير موجود")
             val cashAcc = requireCashOrBankAccount(v.cashAccountId)
             val arAcc = dao.getAccountBySystemKey("AR") ?: throw IllegalStateException("حساب الذمم المدينة غير موجود")
-            val (curr, fxRate) = engine.resolveCurrencyAndRate(v.currencyId, v.exchangeRate)
+            val (curr, fxRateBd) = engine.resolveCurrencyAndRateBd(v.currencyId, v.exchangeRate)
+            val dec = curr.decimalPlaces.coerceIn(0, 6)
             val isForeign = !curr.isDefault
 
             val allocs = dao.getReceiptVoucherAllocations(v.id)
@@ -199,30 +218,27 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 if (inv.status != "posted" || inv.paymentType != "credit" || inv.customerId != cust.id) {
                     throw IllegalStateException("الفاتورة #${inv.no} غير صالحة للسداد")
                 }
-                val rem = MoneyMath.subtract(inv.netAmount, inv.paidAmount)
-                if (MoneyMath.subtract(a.allocatedAmount, rem) > 0.01) {
-                    throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز الرصيد المتبقي ($rem)")
+                val remBd = inv.netAmount.subtract(inv.paidAmount)
+                if (a.allocatedAmount.subtract(remBd) > BigDecimal("0.000001")) {
+                    throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز الرصيد المتبقي ($remBd)")
                 }
-                val newPaid = MoneyMath.add(inv.paidAmount, a.allocatedAmount).coerceAtMost(inv.netAmount)
-                dao.updateSalesInvoice(inv.copy(paidAmount = newPaid))
-                val allocBd = MoneyMath.bdExact(a.allocatedAmount)
-                allocatedForeignBd = allocatedForeignBd.add(allocBd)
-                val invRate = if (inv.exchangeRate > 0.0) inv.exchangeRate else 1.0
-                arCreditBaseBd = arCreditBaseBd.add(allocBd.multiply(MoneyMath.bdExact(invRate)))
+                val newPaid = inv.paidAmount.add(a.allocatedAmount).min(inv.netAmount)
+                dao.updateSalesInvoice(inv.copy(paidAmount = MoneyMath.round(newPaid, dec)))
+                allocatedForeignBd = allocatedForeignBd.add(a.allocatedAmount)
+                val invRate = if (inv.exchangeRate > BigDecimal.ZERO) inv.exchangeRate else BigDecimal.ONE
+                arCreditBaseBd = arCreditBaseBd.add(a.allocatedAmount.multiply(invRate))
             }
 
-            val allocatedForeign = MoneyMath.round2Double(allocatedForeignBd)
-            if (MoneyMath.subtract(allocatedForeign, v.amount) > 0.01) {
+            if (allocatedForeignBd.subtract(v.amount) > BigDecimal("0.000001")) {
                 throw IllegalStateException("مجموع التخصيصات يتجاوز قيمة السند")
             }
-            val unallocatedForeignBd = MoneyMath.bdExact(v.amount).subtract(allocatedForeignBd)
+            val unallocatedForeignBd = v.amount.subtract(allocatedForeignBd)
             if (unallocatedForeignBd > BigDecimal.ZERO) {
-                arCreditBaseBd = arCreditBaseBd.add(unallocatedForeignBd.multiply(MoneyMath.bdExact(fxRate)))
+                arCreditBaseBd = arCreditBaseBd.add(unallocatedForeignBd.multiply(fxRateBd))
             }
-            val arCreditBase = MoneyMath.round2Double(arCreditBaseBd)
-
-            val baseCash = MoneyMath.toBase(v.amount, fxRate)
-            val fxDiff = MoneyMath.subtract(baseCash, arCreditBase)
+            val arCreditBase = MoneyMath.round2(arCreditBaseBd)
+            val baseCash = MoneyMath.toBase(v.amount, fxRateBd)
+            val fxDiff = baseCash.subtract(arCreditBase)
 
             val jeId = dao.insertJournalEntry(
                 JournalEntryEntity(
@@ -235,7 +251,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     status = "posted",
                     financialPeriodId = period.id,
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     createdBy = actor,
                     branchId = v.branchId,
                     postedAt = engine.nowTimestamp()
@@ -245,40 +261,40 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name,
-                    debit = baseCash, credit = 0.0,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) v.amount else 0.0, foreignCredit = 0.0,
+                    debit = baseCash, credit = BigDecimal.ZERO,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = if (isForeign) v.amount else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                     customerId = cust.id, branchId = v.branchId, note = "تحصيل سند قبض #${v.no}"
                 )
             )
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = arAcc.id, accountCode = arAcc.code, accountName = arAcc.name,
-                    debit = 0.0, credit = arCreditBase,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = 0.0, foreignCredit = if (isForeign) v.amount else 0.0,
+                    debit = BigDecimal.ZERO, credit = arCreditBase,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) v.amount else BigDecimal.ZERO,
                     customerId = cust.id, branchId = v.branchId, note = "تسوية ذمم العميل - سند #${v.no}"
                 )
             )
-            if (fxDiff > 0.005) {
+            if (fxDiff > BigDecimal("0.005")) {
                 val fxGainAcc = dao.getAccountBySystemKey("FX_GAIN")!!
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = fxGainAcc.id, accountCode = fxGainAcc.code, accountName = fxGainAcc.name,
-                        debit = 0.0, credit = fxDiff, customerId = cust.id, branchId = v.branchId, note = "ربح فرق عملة - سند قبض #${v.no}"
+                        debit = BigDecimal.ZERO, credit = fxDiff, customerId = cust.id, branchId = v.branchId, note = "ربح فرق عملة - سند قبض #${v.no}"
                     )
                 )
-            } else if (fxDiff < -0.005) {
+            } else if (fxDiff < BigDecimal("-0.005")) {
                 val fxLossAcc = dao.getAccountBySystemKey("FX_LOSS")!!
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = fxLossAcc.id, accountCode = fxLossAcc.code, accountName = fxLossAcc.name,
-                        debit = abs(fxDiff), credit = 0.0, customerId = cust.id, branchId = v.branchId, note = "خسارة فرق عملة - سند قبض #${v.no}"
+                        debit = fxDiff.abs(), credit = BigDecimal.ZERO, customerId = cust.id, branchId = v.branchId, note = "خسارة فرق عملة - سند قبض #${v.no}"
                     )
                 )
             }
 
-            dao.updateCustomer(cust.copy(currentBalance = MoneyMath.subtract(cust.currentBalance, arCreditBase)))
+            dao.updateCustomer(cust.copy(currentBalance = MoneyMath.round2(cust.currentBalance.subtract(arCreditBase))))
             dao.updateReceiptVoucher(
                 v.copy(
                     status = "posted",
@@ -340,14 +356,14 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             val allocs = dao.getReceiptVoucherAllocations(v.id)
             for (a in allocs) {
                 dao.getSalesInvoiceById(a.salesInvoiceId)?.let { inv ->
-                    val revertedPaid = MoneyMath.subtract(inv.paidAmount, a.allocatedAmount).coerceAtLeast(0.0)
+                    val revertedPaid = inv.paidAmount.subtract(a.allocatedAmount).max(BigDecimal.ZERO)
                     dao.updateSalesInvoice(inv.copy(paidAmount = revertedPaid))
                 }
             }
-            val arLineCredit = MoneyMath.sum(origLines.filter { it.accountCode == "1103" }.map { it.credit })
+            val arLineCredit = MoneyMath.sumBd(origLines.filter { it.accountCode == "1103" }.map { it.credit })
             val revertBal = if (MoneyMath.isPositive(arLineCredit)) arLineCredit else v.baseAmount
             dao.getCustomerById(v.customerId)?.let { cust ->
-                dao.updateCustomer(cust.copy(currentBalance = MoneyMath.add(cust.currentBalance, revertBal)))
+                dao.updateCustomer(cust.copy(currentBalance = MoneyMath.round2(cust.currentBalance.add(revertBal))))
             }
             dao.updateReceiptVoucher(v.copy(status = "reversed", reversalJournalEntryId = revJeId))
             engine.audit("ReceiptVoucher", "REVERSE", "عكس سند قبض #${v.no}", actor)
@@ -370,18 +386,26 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         val cashAcc = dao.getAccountById(v.cashAccountId)
         val targetAcc = v.targetAccountId?.let { dao.getAccountById(it) }
         val curr = dao.getCurrencies().firstOrNull { it.id == v.currencyId }
+        val dec = (curr?.decimalPlaces ?: 2).coerceIn(0, 6)
         val allocs = dao.getPaymentVoucherAllocations(v.id).map { a ->
             val inv = dao.getPurchaseInvoiceById(a.purchaseInvoiceId)
-            val remaining = if (inv != null) MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0) else 0.0
+            val netBd = inv?.netAmount ?: BigDecimal.ZERO
+            val paidBd = inv?.paidAmount ?: BigDecimal.ZERO
+            val remainingBd = netBd.subtract(paidBd).max(BigDecimal.ZERO)
             VoucherAllocationDto(
                 invoiceId = a.purchaseInvoiceId,
                 invoiceNo = inv?.invoiceNo ?: 0,
                 invoiceDate = inv?.date ?: "",
-                invoiceNetAmount = inv?.netAmount ?: 0.0,
-                invoicePaidAmount = inv?.paidAmount ?: 0.0,
-                invoiceRemainingAmount = remaining,
-                allocatedAmount = a.allocatedAmount,
-                allocatedBaseAmount = a.allocatedBaseAmount
+                invoiceNetAmount = netBd.toDouble(),
+                invoicePaidAmount = paidBd.toDouble(),
+                invoiceRemainingAmount = remainingBd.toDouble(),
+                allocatedAmount = a.allocatedAmount.toDouble(),
+                allocatedBaseAmount = a.allocatedBaseAmount.toDouble(),
+                invoiceNetAmountDecimal = fmtDec(netBd, dec),
+                invoicePaidAmountDecimal = fmtDec(paidBd, dec),
+                invoiceRemainingAmountDecimal = fmtDec(remainingBd, dec),
+                allocatedAmountDecimal = fmtDec(a.allocatedAmount, dec),
+                allocatedBaseAmountDecimal = fmtDec(a.allocatedBaseAmount, 2)
             )
         }
         return PaymentVoucherDto(
@@ -400,9 +424,9 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             paymentMethod = v.paymentMethod,
             currencyId = v.currencyId,
             currencyCode = curr?.code ?: "SAR",
-            exchangeRate = v.exchangeRate,
-            amount = v.amount,
-            baseAmount = v.baseAmount,
+            exchangeRate = v.exchangeRate.toDouble(),
+            amount = v.amount.toDouble(),
+            baseAmount = v.baseAmount.toDouble(),
             isAdvance = v.isAdvance,
             referenceNo = v.referenceNo,
             note = v.note,
@@ -413,7 +437,10 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             reversalJournalEntryId = v.reversalJournalEntryId,
             createdBy = v.createdBy,
             postedAt = v.postedAt,
-            allocations = allocs
+            allocations = allocs,
+            exchangeRateDecimal = fmtDec(v.exchangeRate, 0),
+            amountDecimal = fmtDec(v.amount, dec),
+            baseAmountDecimal = fmtDec(v.baseAmount, 2)
         )
     }
 
@@ -432,37 +459,46 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         if (method !in setOf("cash", "transfer", "cheque")) {
             throw IllegalStateException("طريقة الدفع غير صالحة")
         }
-        if (!MoneyMath.isPositive(dto.amount)) {
+        val rawAmountBd = MoneyMath.bdOrNull(dto.amountDecimal) ?: MoneyMath.bdExact(dto.amount)
+        val reqFxBd = MoneyMath.bdOrNull(dto.exchangeRateDecimal) ?: MoneyMath.bdExact(dto.exchangeRate)
+        val (curr, fxRateBd) = engine.resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
+        val dec = curr.decimalPlaces.coerceIn(0, 6)
+        if (!MoneyMath.isPositive(rawAmountBd, dec)) {
             throw IllegalStateException("مبلغ سند الصرف يجب أن يكون أكبر من صفر")
         }
-        val (curr, fxRate) = engine.resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
-        val amount = MoneyMath.round(dto.amount, curr.decimalPlaces.coerceIn(0, 4))
-        val baseAmount = MoneyMath.toBase(amount, fxRate)
+        val amountBd = MoneyMath.round(rawAmountBd, dec)
+        val baseAmountBd = MoneyMath.toBase(amountBd, fxRateBd)
 
         val resolvedTargetAccountId: Int?
+        val allocPairs: List<Pair<VoucherAllocationDto, BigDecimal>>
         if (vType == "SUPPLIER") {
             val supId = dto.supplierId ?: throw IllegalStateException("يجب اختيار المورد")
             dao.getSupplierById(supId) ?: throw IllegalStateException("المورد غير موجود")
             val apAcc = dao.getAccountBySystemKey("AP") ?: throw IllegalStateException("حساب الموردين غير موجود")
             resolvedTargetAccountId = apAcc.id
-            val allocTotal = MoneyMath.sum(dto.allocations.map { it.allocatedAmount })
-            if (MoneyMath.subtract(allocTotal, amount) > 0.01) {
+            allocPairs = dto.allocations.map { a ->
+                val allocAmt = MoneyMath.round(MoneyMath.bdOrNull(a.allocatedAmountDecimal) ?: MoneyMath.bdExact(a.allocatedAmount), dec)
+                a to allocAmt
+            }
+            val allocTotalBd = MoneyMath.sumBd(allocPairs.map { it.second }, dec)
+            if (allocTotalBd.subtract(amountBd) > BigDecimal("0.000001")) {
                 throw IllegalStateException("مجموع التخصيص يتجاوز قيمة سند الصرف")
             }
-            for (a in dto.allocations) {
-                if (!MoneyMath.isPositive(a.allocatedAmount)) {
+            for ((a, allocAmtBd) in allocPairs) {
+                if (!MoneyMath.isPositive(allocAmtBd, dec)) {
                     throw IllegalStateException("مبلغ التخصيص يجب أن يكون أكبر من صفر")
                 }
                 val inv = dao.getPurchaseInvoiceById(a.invoiceId) ?: throw IllegalStateException("فاتورة المشتريات غير موجودة")
                 if (inv.supplierId != supId || inv.status != "posted" || inv.paymentType != "credit") {
                     throw IllegalStateException("فاتورة المشتريات #${inv.invoiceNo} غير مؤهلة للسداد لهذا المورد")
                 }
-                val rem = MoneyMath.subtract(inv.netAmount, inv.paidAmount)
-                if (MoneyMath.subtract(a.allocatedAmount, rem) > 0.01) {
-                    throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.invoiceNo} يتجاوز المتبقي ($rem)")
+                val remBd = inv.netAmount.subtract(inv.paidAmount)
+                if (allocAmtBd.subtract(remBd) > BigDecimal("0.000001")) {
+                    throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.invoiceNo} يتجاوز المتبقي ($remBd)")
                 }
             }
         } else {
+            allocPairs = emptyList()
             if (dto.expenseId != null) {
                 val exp = dao.getExpenseById(dto.expenseId)
                     ?: throw IllegalStateException("المصروف المرتبط غير موجود")
@@ -513,9 +549,9 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 expenseId = if (vType != "SUPPLIER") dto.expenseId else null,
                 paymentMethod = method,
                 currencyId = curr.id,
-                exchangeRate = fxRate,
-                amount = amount,
-                baseAmount = baseAmount,
+                exchangeRate = fxRateBd,
+                amount = amountBd,
+                baseAmount = baseAmountBd,
                 isAdvance = dto.isAdvance || (vType == "SUPPLIER" && dto.allocations.isEmpty()),
                 referenceNo = dto.referenceNo?.trim(),
                 note = dto.note?.trim(),
@@ -532,14 +568,13 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 dao.insertPaymentVoucher(entity).toInt()
             }
             if (vType == "SUPPLIER") {
-                for (a in dto.allocations) {
-                    val allocAmt = MoneyMath.round(a.allocatedAmount)
+                for ((a, allocAmtBd) in allocPairs) {
                     dao.insertPaymentVoucherAllocation(
                         PaymentVoucherAllocationEntity(
                             voucherId = vid,
                             purchaseInvoiceId = a.invoiceId,
-                            allocatedAmount = allocAmt,
-                            allocatedBaseAmount = MoneyMath.toBase(allocAmt, fxRate)
+                            allocatedAmount = allocAmtBd,
+                            allocatedBaseAmount = MoneyMath.toBase(allocAmtBd, fxRateBd)
                         )
                     )
                 }
@@ -566,9 +601,10 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             if (v.status != "draft") throw IllegalStateException("سند الصرف مرحل أو معكوس مسبقاً")
             val period = engine.requireOpenPeriod(v.date)
             val cashAcc = requireCashOrBankAccount(v.cashAccountId)
-            val (curr, fxRate) = engine.resolveCurrencyAndRate(v.currencyId, v.exchangeRate)
+            val (curr, fxRateBd) = engine.resolveCurrencyAndRateBd(v.currencyId, v.exchangeRate)
+            val dec = curr.decimalPlaces.coerceIn(0, 6)
             val isForeign = !curr.isDefault
-            val baseCash = MoneyMath.toBase(v.amount, fxRate)
+            val baseCash = MoneyMath.toBase(v.amount, fxRateBd)
 
             val jeId = dao.insertJournalEntry(
                 JournalEntryEntity(
@@ -581,7 +617,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     status = "posted",
                     financialPeriodId = period.id,
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     createdBy = actor,
                     branchId = v.branchId,
                     postedAt = engine.nowTimestamp()
@@ -601,66 +637,64 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     if (inv.status != "posted" || inv.paymentType != "credit" || inv.supplierId != sup.id) {
                         throw IllegalStateException("فاتورة المشتريات #${inv.invoiceNo} غير مؤهلة للسداد")
                     }
-                    val rem = MoneyMath.subtract(inv.netAmount, inv.paidAmount)
-                    if (MoneyMath.subtract(a.allocatedAmount, rem) > 0.01) {
+                    val remBd = inv.netAmount.subtract(inv.paidAmount)
+                    if (a.allocatedAmount.subtract(remBd) > BigDecimal("0.000001")) {
                         throw IllegalStateException("المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo}")
                     }
                     dao.updatePurchaseInvoice(
-                        inv.copy(paidAmount = MoneyMath.add(inv.paidAmount, a.allocatedAmount).coerceAtMost(inv.netAmount))
+                        inv.copy(paidAmount = MoneyMath.round(inv.paidAmount.add(a.allocatedAmount).min(inv.netAmount), dec))
                     )
-                    val allocBd = MoneyMath.bdExact(a.allocatedAmount)
-                    allocForeignBd = allocForeignBd.add(allocBd)
-                    val invRate = if (inv.exchangeRate > 0.0) inv.exchangeRate else 1.0
-                    apDebitBaseBd = apDebitBaseBd.add(allocBd.multiply(MoneyMath.bdExact(invRate)))
+                    allocForeignBd = allocForeignBd.add(a.allocatedAmount)
+                    val invRate = if (inv.exchangeRate > BigDecimal.ZERO) inv.exchangeRate else BigDecimal.ONE
+                    apDebitBaseBd = apDebitBaseBd.add(a.allocatedAmount.multiply(invRate))
                 }
-                val allocForeign = MoneyMath.round2Double(allocForeignBd)
-                if (MoneyMath.subtract(allocForeign, v.amount) > 0.01) {
+                if (allocForeignBd.subtract(v.amount) > BigDecimal("0.000001")) {
                     throw IllegalStateException("مجموع التخصيصات يتجاوز قيمة السند")
                 }
-                val unallocatedBd = MoneyMath.bdExact(v.amount).subtract(allocForeignBd)
+                val unallocatedBd = v.amount.subtract(allocForeignBd)
                 if (unallocatedBd > BigDecimal.ZERO) {
-                    apDebitBaseBd = apDebitBaseBd.add(unallocatedBd.multiply(MoneyMath.bdExact(fxRate)))
+                    apDebitBaseBd = apDebitBaseBd.add(unallocatedBd.multiply(fxRateBd))
                 }
-                val apDebitBase = MoneyMath.round2Double(apDebitBaseBd)
+                val apDebitBase = MoneyMath.round2(apDebitBaseBd)
 
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = apAcc.id, accountCode = apAcc.code, accountName = apAcc.name,
-                        debit = apDebitBase, credit = 0.0,
-                        currencyId = curr.id, exchangeRate = fxRate,
-                        foreignDebit = if (isForeign) v.amount else 0.0, foreignCredit = 0.0,
+                        debit = apDebitBase, credit = BigDecimal.ZERO,
+                        currencyId = curr.id, exchangeRate = fxRateBd,
+                        foreignDebit = if (isForeign) v.amount else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                         supplierId = sup.id, branchId = v.branchId, note = "سداد ذمم المورد - سند #${v.no}"
                     )
                 )
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name,
-                        debit = 0.0, credit = baseCash,
-                        currencyId = curr.id, exchangeRate = fxRate,
-                        foreignDebit = 0.0, foreignCredit = if (isForeign) v.amount else 0.0,
+                        debit = BigDecimal.ZERO, credit = baseCash,
+                        currencyId = curr.id, exchangeRate = fxRateBd,
+                        foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) v.amount else BigDecimal.ZERO,
                         supplierId = sup.id, branchId = v.branchId, note = "صرف نقدي/بنكي - سند #${v.no}"
                     )
                 )
                 // If AP settled > cash paid => FX Gain; if cash paid > AP settled => FX Loss
-                val fxDiff = MoneyMath.subtract(apDebitBase, baseCash)
-                if (fxDiff > 0.005) {
+                val fxDiff = apDebitBase.subtract(baseCash)
+                if (fxDiff > BigDecimal("0.005")) {
                     val fxGainAcc = dao.getAccountBySystemKey("FX_GAIN")!!
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = fxGainAcc.id, accountCode = fxGainAcc.code, accountName = fxGainAcc.name,
-                            debit = 0.0, credit = fxDiff, supplierId = sup.id, branchId = v.branchId, note = "ربح فرق عملة - سند صرف #${v.no}"
+                            debit = BigDecimal.ZERO, credit = fxDiff, supplierId = sup.id, branchId = v.branchId, note = "ربح فرق عملة - سند صرف #${v.no}"
                         )
                     )
-                } else if (fxDiff < -0.005) {
+                } else if (fxDiff < BigDecimal("-0.005")) {
                     val fxLossAcc = dao.getAccountBySystemKey("FX_LOSS")!!
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = fxLossAcc.id, accountCode = fxLossAcc.code, accountName = fxLossAcc.name,
-                            debit = abs(fxDiff), credit = 0.0, supplierId = sup.id, branchId = v.branchId, note = "خسارة فرق عملة - سند صرف #${v.no}"
+                            debit = fxDiff.abs(), credit = BigDecimal.ZERO, supplierId = sup.id, branchId = v.branchId, note = "خسارة فرق عملة - سند صرف #${v.no}"
                         )
                     )
                 }
-                dao.updateSupplier(sup.copy(currentBalance = MoneyMath.subtract(sup.currentBalance, apDebitBase)))
+                dao.updateSupplier(sup.copy(currentBalance = MoneyMath.round2(sup.currentBalance.subtract(apDebitBase))))
             } else {
                 if (v.expenseId != null) {
                     val alreadyPaid = dao.getPaymentVouchers().any {
@@ -676,18 +710,18 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = targetAcc.id, accountCode = targetAcc.code, accountName = targetAcc.name,
-                        debit = baseCash, credit = 0.0,
-                        currencyId = curr.id, exchangeRate = fxRate,
-                        foreignDebit = if (isForeign) v.amount else 0.0, foreignCredit = 0.0,
+                        debit = baseCash, credit = BigDecimal.ZERO,
+                        currencyId = curr.id, exchangeRate = fxRateBd,
+                        foreignDebit = if (isForeign) v.amount else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                         branchId = v.branchId, note = v.note ?: "سند صرف #${v.no}"
                     )
                 )
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name,
-                        debit = 0.0, credit = baseCash,
-                        currencyId = curr.id, exchangeRate = fxRate,
-                        foreignDebit = 0.0, foreignCredit = if (isForeign) v.amount else 0.0,
+                        debit = BigDecimal.ZERO, credit = baseCash,
+                        currencyId = curr.id, exchangeRate = fxRateBd,
+                        foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) v.amount else BigDecimal.ZERO,
                         branchId = v.branchId, note = "صرف نقدي/بنكي - سند #${v.no}"
                     )
                 )
@@ -755,14 +789,14 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 val allocs = dao.getPaymentVoucherAllocations(v.id)
                 for (a in allocs) {
                     dao.getPurchaseInvoiceById(a.purchaseInvoiceId)?.let { inv ->
-                        val revertedPaid = MoneyMath.subtract(inv.paidAmount, a.allocatedAmount).coerceAtLeast(0.0)
+                        val revertedPaid = inv.paidAmount.subtract(a.allocatedAmount).max(BigDecimal.ZERO)
                         dao.updatePurchaseInvoice(inv.copy(paidAmount = revertedPaid))
                     }
                 }
-                val apLineDebit = MoneyMath.sum(origLines.filter { it.accountCode == "2101" }.map { it.debit })
+                val apLineDebit = MoneyMath.sumBd(origLines.filter { it.accountCode == "2101" }.map { it.debit })
                 val revertBal = if (MoneyMath.isPositive(apLineDebit)) apLineDebit else v.baseAmount
                 dao.getSupplierById(v.supplierId)?.let { sup ->
-                    dao.updateSupplier(sup.copy(currentBalance = MoneyMath.add(sup.currentBalance, revertBal)))
+                    dao.updateSupplier(sup.copy(currentBalance = MoneyMath.round2(sup.currentBalance.add(revertBal))))
                 }
             }
             dao.updatePaymentVoucher(v.copy(status = "reversed", reversalJournalEntryId = revJeId))
@@ -785,7 +819,8 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         val expAcc = dao.getAccountById(e.expenseAccountId)
         val cashAcc = e.cashAccountId?.let { dao.getAccountById(it) }
         val curr = dao.getCurrencies().firstOrNull { it.id == e.currencyId }
-        val effTaxable = if (e.taxableAmount > 0.0) e.taxableAmount else e.amount
+        val dec = (curr?.decimalPlaces ?: 2).coerceIn(0, 6)
+        val effTaxable = if (e.taxableAmount > BigDecimal.ZERO) e.taxableAmount else e.amount
         return ExpenseDto(
             id = e.id,
             no = e.no,
@@ -799,19 +834,19 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             cashAccountName = cashAcc?.name ?: "",
             currencyId = e.currencyId,
             currencyCode = curr?.code ?: "SAR",
-            exchangeRate = e.exchangeRate,
-            amount = e.amount,
+            exchangeRate = e.exchangeRate.toDouble(),
+            amount = e.amount.toDouble(),
             taxConfigId = e.taxConfigId,
             taxCode = e.taxCode,
             taxName = e.taxName,
-            taxRate = e.taxRate,
+            taxRate = e.taxRate.toDouble(),
             taxType = e.taxType,
             isTaxInclusive = e.isTaxInclusive,
             isTaxExempt = e.isTaxExempt,
-            taxableAmount = effTaxable,
-            taxAmount = e.taxAmount,
-            netAmount = e.netAmount,
-            baseNetAmount = e.baseNetAmount,
+            taxableAmount = effTaxable.toDouble(),
+            taxAmount = e.taxAmount.toDouble(),
+            netAmount = e.netAmount.toDouble(),
+            baseNetAmount = e.baseNetAmount.toDouble(),
             referenceNo = e.referenceNo,
             note = e.note,
             status = e.status,
@@ -820,7 +855,14 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             journalEntryId = e.journalEntryId,
             reversalJournalEntryId = e.reversalJournalEntryId,
             createdBy = e.createdBy,
-            postedAt = e.postedAt
+            postedAt = e.postedAt,
+            exchangeRateDecimal = fmtDec(e.exchangeRate, 0),
+            amountDecimal = fmtDec(e.amount, dec),
+            taxAmountDecimal = fmtDec(e.taxAmount, dec),
+            netAmountDecimal = fmtDec(e.netAmount, dec),
+            baseNetAmountDecimal = fmtDec(e.baseNetAmount, 2),
+            taxRateDecimal = fmtDec(e.taxRate, 0),
+            taxableAmountDecimal = fmtDec(effTaxable, dec)
         )
     }
 
@@ -843,26 +885,30 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             val cId = dto.cashAccountId ?: throw IllegalStateException("يجب اختيار حساب الصندوق أو البنك للمصروف المدفوع")
             requireCashOrBankAccount(cId)
         }
-        if (!MoneyMath.isPositive(dto.amount) || dto.taxAmount < 0.0) {
+        val rawAmountBd = MoneyMath.bdOrNull(dto.amountDecimal) ?: MoneyMath.bdExact(dto.amount)
+        val rawTaxAmtBd = MoneyMath.bdOrNull(dto.taxAmountDecimal) ?: MoneyMath.bdExact(dto.taxAmount)
+        val reqFxBd = MoneyMath.bdOrNull(dto.exchangeRateDecimal) ?: MoneyMath.bdExact(dto.exchangeRate)
+        val (curr, fxRateBd) = engine.resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
+        val dec = curr.decimalPlaces.coerceIn(0, 6)
+        if (!MoneyMath.isPositive(rawAmountBd, dec) || rawTaxAmtBd < BigDecimal.ZERO) {
             throw IllegalStateException("مبلغ المصروف أو الضريبة غير صالح")
         }
-        val (curr, fxRate) = engine.resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
-        val dec = curr.decimalPlaces.coerceIn(0, 4)
 
+        val reqRateBd = MoneyMath.bdOrNull(dto.taxRateDecimal) ?: dto.taxRate?.let { MoneyMath.bdExact(it) }
         val hasConfigOverride = dto.taxConfigId != null ||
             !dto.taxCode.isNullOrBlank() ||
-            dto.taxRate != null ||
+            reqRateBd != null ||
             dto.isTaxInclusive != null ||
             dto.isTaxExempt != null
 
-        val amt: Double
-        val taxableAmt: Double
-        val tax: Double
-        val net: Double
+        val amtBd: BigDecimal
+        val taxableAmtBd: BigDecimal
+        val taxBd: BigDecimal
+        val netBd: BigDecimal
         val resolvedConfigId: Int?
         val resolvedCode: String
         val resolvedName: String
-        val resolvedRate: Double
+        val resolvedRateBd: BigDecimal
         val resolvedType: String
         val resolvedInclusive: Boolean
         val resolvedExempt: Boolean
@@ -872,45 +918,50 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 documentDate = dateStr,
                 requestedTaxConfigId = dto.taxConfigId,
                 requestedTaxCode = dto.taxCode,
-                requestedRate = dto.taxRate,
+                requestedRate = reqRateBd?.toDouble(),
+                requestedRateBd = reqRateBd,
                 requestedInclusive = dto.isTaxInclusive,
                 requestedExempt = dto.isTaxExempt,
                 partnerIsTaxExempt = false,
                 defaultZeroIfUnconfigured = true
             )
-            val calc = TaxMath.computeAmountTax(
-                amount = dto.amount,
-                taxRate = profile.rate,
+            val calc = TaxMath.computeAmountTaxBd(
+                amount = rawAmountBd,
+                taxRate = profile.rateBd,
                 isInclusive = profile.isInclusive,
                 isExempt = profile.isExempt,
                 taxType = profile.taxType,
                 decimals = dec
             )
-            amt = MoneyMath.round(dto.amount, dec)
-            taxableAmt = calc.first
-            tax = calc.second
-            net = calc.third
+            amtBd = MoneyMath.round(rawAmountBd, dec)
+            taxableAmtBd = calc.first
+            taxBd = calc.second
+            netBd = calc.third
             resolvedConfigId = profile.taxConfigId
             resolvedCode = profile.code
             resolvedName = profile.name
-            resolvedRate = profile.rate
+            resolvedRateBd = profile.rateBd
             resolvedType = profile.taxType
             resolvedInclusive = profile.isInclusive
             resolvedExempt = profile.isExempt
         } else {
-            amt = MoneyMath.round(dto.amount, dec)
-            taxableAmt = amt
-            tax = MoneyMath.round(dto.taxAmount, dec)
-            net = MoneyMath.add(amt, tax, dec)
+            amtBd = MoneyMath.round(rawAmountBd, dec)
+            taxableAmtBd = amtBd
+            taxBd = MoneyMath.round(rawTaxAmtBd, dec)
+            netBd = MoneyMath.round(amtBd.add(taxBd), dec)
             resolvedConfigId = null
-            resolvedCode = if (tax > 0.0) "CUSTOM" else "ZERO"
-            resolvedName = if (tax > 0.0) "ضريبة مدخلات" else "بدون ضريبة"
-            resolvedRate = if (tax > 0.0 && amt > 0.0) MoneyMath.divide(tax, amt, 4) else 0.0
-            resolvedType = if (tax > 0.0) "VAT" else "ZERO_RATED"
+            resolvedCode = if (taxBd > BigDecimal.ZERO) "CUSTOM" else "ZERO"
+            resolvedName = if (taxBd > BigDecimal.ZERO) "ضريبة مدخلات" else "بدون ضريبة"
+            resolvedRateBd = if (taxBd > BigDecimal.ZERO && amtBd > BigDecimal.ZERO) {
+                taxBd.divide(amtBd, 6, java.math.RoundingMode.HALF_UP)
+            } else {
+                BigDecimal.ZERO
+            }
+            resolvedType = if (taxBd > BigDecimal.ZERO) "VAT" else "ZERO_RATED"
             resolvedInclusive = false
             resolvedExempt = false
         }
-        val baseNet = MoneyMath.toBase(net, fxRate)
+        val baseNetBd = MoneyMath.toBase(netBd, fxRateBd)
 
         val savedId = db.withTransaction {
             val no = if (dto.id > 0) {
@@ -929,19 +980,19 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 paymentMode = mode,
                 cashAccountId = if (mode == "PAID") dto.cashAccountId else null,
                 currencyId = curr.id,
-                exchangeRate = fxRate,
-                amount = amt,
+                exchangeRate = fxRateBd,
+                amount = amtBd,
                 taxConfigId = resolvedConfigId,
                 taxCode = resolvedCode,
                 taxName = resolvedName,
-                taxRate = resolvedRate,
+                taxRate = resolvedRateBd,
                 taxType = resolvedType,
                 isTaxInclusive = resolvedInclusive,
                 isTaxExempt = resolvedExempt,
-                taxableAmount = taxableAmt,
-                taxAmount = tax,
-                netAmount = net,
-                baseNetAmount = baseNet,
+                taxableAmount = taxableAmtBd,
+                taxAmount = taxBd,
+                netAmount = netBd,
+                baseNetAmount = baseNetBd,
                 referenceNo = dto.referenceNo?.trim(),
                 note = dto.note?.trim(),
                 status = "draft",
@@ -988,15 +1039,15 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 dao.getAccountBySystemKey("ACCRUED_EXPENSES")
                     ?: throw IllegalStateException("حساب المصاريف المستحقة غير موجود")
             }
-            val (curr, fxRate) = engine.resolveCurrencyAndRate(e.currencyId, e.exchangeRate)
+            val (curr, fxRateBd) = engine.resolveCurrencyAndRateBd(e.currencyId, e.exchangeRate)
             val isForeign = !curr.isDefault
 
-            val foreignTaxable = if (e.taxableAmount > 0.0 || e.isTaxInclusive) e.taxableAmount else e.amount
-            val baseNet = MoneyMath.toBase(e.netAmount, fxRate)
-            val baseTax = MoneyMath.toBase(e.taxAmount, fxRate)
-            var baseExp = MoneyMath.toBase(foreignTaxable, fxRate)
-            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseExp, baseTax))
-            if (!MoneyMath.isZero(diff)) baseExp = MoneyMath.add(baseExp, diff)
+            val foreignTaxable = if (e.taxableAmount > BigDecimal.ZERO || e.isTaxInclusive) e.taxableAmount else e.amount
+            val baseNet = MoneyMath.toBase(e.netAmount, fxRateBd)
+            val baseTax = MoneyMath.toBase(e.taxAmount, fxRateBd)
+            var baseExp = MoneyMath.toBase(foreignTaxable, fxRateBd)
+            val diff = baseNet.subtract(baseExp.add(baseTax))
+            if (!MoneyMath.isZero2(diff)) baseExp = MoneyMath.round2(baseExp.add(diff))
 
             val jeId = dao.insertJournalEntry(
                 JournalEntryEntity(
@@ -1009,7 +1060,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     status = "posted",
                     financialPeriodId = period.id,
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     createdBy = actor,
                     branchId = e.branchId,
                     postedAt = engine.nowTimestamp()
@@ -1019,9 +1070,9 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = expAcc.id, accountCode = expAcc.code, accountName = expAcc.name,
-                    debit = baseExp, credit = 0.0,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) foreignTaxable else 0.0, foreignCredit = 0.0,
+                    debit = baseExp, credit = BigDecimal.ZERO,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = if (isForeign) foreignTaxable else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                     branchId = e.branchId, note = e.note ?: expAcc.name
                 )
             )
@@ -1031,9 +1082,9 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = taxInAcc.id, accountCode = taxInAcc.code, accountName = taxInAcc.name,
-                        debit = baseTax, credit = 0.0,
-                        currencyId = curr.id, exchangeRate = fxRate,
-                        foreignDebit = if (isForeign) e.taxAmount else 0.0, foreignCredit = 0.0,
+                        debit = baseTax, credit = BigDecimal.ZERO,
+                        currencyId = curr.id, exchangeRate = fxRateBd,
+                        foreignDebit = if (isForeign) e.taxAmount else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                         branchId = e.branchId, note = "ضريبة مدخلات مصروف #${e.no}"
                     )
                 )
@@ -1041,9 +1092,9 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = creditAcc.id, accountCode = creditAcc.code, accountName = creditAcc.name,
-                    debit = 0.0, credit = baseNet,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = 0.0, foreignCredit = if (isForeign) e.netAmount else 0.0,
+                    debit = BigDecimal.ZERO, credit = baseNet,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) e.netAmount else BigDecimal.ZERO,
                     branchId = e.branchId, note = if (e.paymentMode == "PAID") "دفع مصروف #${e.no}" else "مصروف مستحق #${e.no}"
                 )
             )

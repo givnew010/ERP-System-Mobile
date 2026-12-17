@@ -1,16 +1,20 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { Prisma } from '@prisma/client';
 import {
+  dec,
   DomainError,
   findFinancialPeriodForDate,
   formatDateIso,
   nextSequence,
   prisma,
   resolveCurrencyAndRate,
+  resolveDecInput,
   roundMoney,
   toBaseAmount,
+  toBaseDec,
   toUtcDateOnly,
 } from '../services/accountingService';
+import { formatExactDec } from '../services/branchResolution';
 import {
   computeInvoiceLinesTax,
   computeProportionalReturnLine,
@@ -667,7 +671,9 @@ phase3Routes.post(
     if (!(await enforceBranchAccess(req, res, whBranchId))) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
     const dateStr = formatDateIso(invDate);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(body.currencyId, body.exchangeRate ?? null);
+    const reqFx = (body as any).exchangeRateDecimal ?? body.exchangeRate ?? null;
+    const { currency, exchangeRateDec: fxRateDec } = await resolveCurrencyAndRate(body.currencyId, reqFx);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const period = await findFinancialPeriodForDate(invDate);
     const invoiceNo = await nextSequence('sales_return');
     const cust = await prisma.customer.findUnique({ where: { id: body.customerId } });
@@ -678,8 +684,12 @@ phase3Routes.post(
     });
 
     const hasExplicitTax =
-      Boolean(body.taxConfigId) || Boolean(body.taxCode) || body.taxRate !== undefined ||
-      body.isTaxInclusive !== undefined || body.isTaxExempt !== undefined;
+      Boolean(body.taxConfigId) ||
+      Boolean(body.taxCode) ||
+      body.taxRate !== undefined ||
+      Boolean((body as any).taxRateDecimal?.trim()) ||
+      body.isTaxInclusive !== undefined ||
+      body.isTaxExempt !== undefined;
 
     const headerProfile =
       hasExplicitTax || !refSale || partnerIsTaxExempt
@@ -687,7 +697,8 @@ phase3Routes.post(
             documentDate: dateStr,
             taxConfigId: body.taxConfigId ?? refSale?.taxConfigId ?? null,
             taxCode: body.taxCode ?? refSale?.taxCode ?? null,
-            taxRate: body.taxRate ?? (refSale ? Number(refSale.taxRate) : null),
+            taxRate: body.taxRate ?? (refSale ? refSale.taxRate : null),
+            taxRateDecimal: (body as any).taxRateDecimal ?? (refSale ? formatExactDec(dec(refSale.taxRate)) : null),
             isTaxInclusive: body.isTaxInclusive ?? refSale?.isTaxInclusive ?? null,
             isTaxExempt: body.isTaxExempt ?? refSale?.isTaxExempt ?? null,
             partnerIsTaxExempt,
@@ -697,6 +708,7 @@ phase3Routes.post(
             code: refSale.taxCode,
             name: refSale.taxName,
             rate: Number(refSale.taxRate),
+            rateDecimal: formatExactDec(dec(refSale.taxRate)),
             taxType: refSale.taxType,
             calculationMode: refSale.taxCalculationMode,
             isInclusive: refSale.isTaxInclusive,
@@ -705,22 +717,31 @@ phase3Routes.post(
             purchaseAccountId: null,
           };
 
-    let sumTaxable = 0;
-    let sumTax = 0;
-    let sumNet = 0;
+    let sumTaxableDec = new Prisma.Decimal(0);
+    let sumTaxDec = new Prisma.Decimal(0);
+    let sumNetDec = new Prisma.Decimal(0);
     const itemsCreate: any[] = [];
     for (const i of body.items) {
       const prod = await prisma.product.findUnique({ where: { id: i.productId } });
       const origItem = refSale?.items.find((o) => o.productStock.productId === i.productId);
       const useProp =
-        !partnerIsTaxExempt && !headerProfile.isExempt && !prod?.isTaxExempt &&
-        i.isTaxExempt !== true && !i.taxConfigId && i.taxRate === undefined &&
-        i.isTaxInclusive === undefined && Boolean(origItem);
+        !partnerIsTaxExempt &&
+        !headerProfile.isExempt &&
+        !prod?.isTaxExempt &&
+        i.isTaxExempt !== true &&
+        !i.taxConfigId &&
+        i.taxRate === undefined &&
+        !(i as any).taxRateDecimal?.trim() &&
+        i.isTaxInclusive === undefined &&
+        Boolean(origItem);
 
-      let lineTaxable = 0;
-      let lineTax = 0;
-      let lineNet = 0;
-      let effRate = headerProfile.rate;
+      const retQtyDec = resolveDecInput(i.quantity, (i as any).quantityDecimal, 0);
+      const retPriceDec = resolveDecInput(i.price, (i as any).priceDecimal, 0);
+
+      let lineTaxableDec = new Prisma.Decimal(0);
+      let lineTaxDec = new Prisma.Decimal(0);
+      let lineNetDec = new Prisma.Decimal(0);
+      let effRateDec = dec(headerProfile.rateDecimal);
       let taxType = headerProfile.taxType;
       let taxCode = headerProfile.code;
       let taxConfigId = headerProfile.taxConfigId;
@@ -728,29 +749,29 @@ phase3Routes.post(
       let isEx = headerProfile.isExempt;
 
       if (useProp && origItem) {
-        const origTaxable =
-          Number(origItem.taxableAmount ?? 0) > 0 || origItem.isTaxInclusive
-            ? Number(origItem.taxableAmount ?? 0)
-            : roundMoney(
-                Number(origItem.quantity) * Number(origItem.price) - Number(origItem.discount),
-                currency.decimal
-              );
+        const origTaxableDec =
+          dec(origItem.taxableAmount ?? 0).gt(0) || origItem.isTaxInclusive
+            ? dec(origItem.taxableAmount ?? 0)
+            : dec(origItem.quantity)
+                .mul(dec(origItem.price))
+                .sub(dec(origItem.discount))
+                .toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
         const res = computeProportionalReturnLine({
-          returnQuantity: i.quantity,
-          returnUnitPrice: i.price,
-          originalQuantity: Number(origItem.quantity),
-          originalTaxableAmount: origTaxable,
-          originalTaxAmount: Number(origItem.taxAmount ?? 0),
-          originalTaxRate: Number(origItem.taxRate ?? 0.15),
+          returnQuantity: retQtyDec,
+          returnUnitPrice: retPriceDec,
+          originalQuantity: dec(origItem.quantity),
+          originalTaxableAmount: origTaxableDec,
+          originalTaxAmount: dec(origItem.taxAmount ?? 0),
+          originalTaxRate: dec(origItem.taxRate ?? '0.15'),
           isInclusive: origItem.isTaxInclusive,
           isExempt: origItem.isTaxExempt,
           taxType: origItem.taxType,
-          decimals: currency.decimal,
+          decimals: scale,
         });
-        lineTaxable = res.taxableAmount;
-        lineTax = res.taxAmount;
-        lineNet = res.netAmount;
-        effRate = res.effectiveRate;
+        lineTaxableDec = dec(res.taxableAmountDecimal);
+        lineTaxDec = dec(res.taxAmountDecimal);
+        lineNetDec = dec(res.netAmountDecimal);
+        effRateDec = dec(res.effectiveRateDecimal);
         taxType = res.taxType;
         taxCode = origItem.taxCode;
         taxConfigId = origItem.taxConfigId;
@@ -761,23 +782,28 @@ phase3Routes.post(
           documentDate: dateStr,
           headerProfile,
           partnerIsTaxExempt,
-          decimals: currency.decimal,
-          items: [{
-            productId: i.productId,
-            quantity: i.quantity,
-            price: i.price,
-            taxConfigId: i.taxConfigId ?? null,
-            taxRate: i.taxRate ?? null,
-            isTaxInclusive: i.isTaxInclusive ?? null,
-            isTaxExempt: i.isTaxExempt ?? null,
-          }],
+          decimals: scale,
+          items: [
+            {
+              productId: i.productId,
+              quantity: retQtyDec,
+              quantityDecimal: (i as any).quantityDecimal ?? null,
+              price: retPriceDec,
+              priceDecimal: (i as any).priceDecimal ?? null,
+              taxConfigId: i.taxConfigId ?? null,
+              taxRate: i.taxRate ?? null,
+              taxRateDecimal: (i as any).taxRateDecimal ?? null,
+              isTaxInclusive: i.isTaxInclusive ?? null,
+              isTaxExempt: i.isTaxExempt ?? null,
+            },
+          ],
         });
         const lr = aggregate.lines[0];
         const lp = lineProfiles[0];
-        lineTaxable = lr.taxableAmount;
-        lineTax = lr.taxAmount;
-        lineNet = lr.netAmount;
-        effRate = lr.effectiveRate;
+        lineTaxableDec = dec(lr.taxableAmountDecimal);
+        lineTaxDec = dec(lr.taxAmountDecimal);
+        lineNetDec = dec(lr.netAmountDecimal);
+        effRateDec = dec(lr.effectiveRateDecimal);
         taxType = lr.taxType;
         taxCode = lp.code;
         taxConfigId = lp.taxConfigId;
@@ -785,28 +811,28 @@ phase3Routes.post(
         isEx = lr.isExempt;
       }
 
-      sumTaxable = roundMoney(sumTaxable + lineTaxable, currency.decimal);
-      sumTax = roundMoney(sumTax + lineTax, currency.decimal);
-      sumNet = roundMoney(sumNet + lineNet, currency.decimal);
+      sumTaxableDec = sumTaxableDec.add(lineTaxableDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      sumTaxDec = sumTaxDec.add(lineTaxDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      sumNetDec = sumNetDec.add(lineNetDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       itemsCreate.push({
         productId: i.productId,
-        quantity: i.quantity,
-        price: i.price,
-        total: lineTaxable,
+        quantity: retQtyDec,
+        price: retPriceDec,
+        total: lineTaxableDec,
         taxConfigId,
         taxCode,
-        taxRate: effRate,
+        taxRate: effRateDec,
         taxType,
         isTaxInclusive: isIncl,
         isTaxExempt: isEx,
-        taxableAmount: lineTaxable,
-        taxAmount: lineTax,
+        taxableAmount: lineTaxableDec,
+        taxAmount: lineTaxDec,
         batchId: i.batchId ?? null,
         batchNo: i.batchNo ?? null,
         expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
       });
     }
-    const baseNetAmount = toBaseAmount(sumNet, fxRate);
+    const baseNetAmountDec = toBaseDec(sumNetDec, fxRateDec, 2);
 
     const created = await prisma.salesReturn.create({
       data: {
@@ -820,21 +846,21 @@ phase3Routes.post(
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
         status: 'draft',
-        total: sumTaxable,
+        total: sumTaxableDec,
         taxConfigId: headerProfile.taxConfigId,
         taxCode: headerProfile.code,
         taxName: headerProfile.name,
-        taxRate: headerProfile.rate,
+        taxRate: dec(headerProfile.rateDecimal),
         taxType: headerProfile.taxType,
         taxCalculationMode: headerProfile.calculationMode,
         isTaxInclusive: headerProfile.isInclusive,
         isTaxExempt: headerProfile.isExempt,
-        taxableAmount: sumTaxable,
-        taxAmount: sumTax,
-        netAmount: sumNet,
-        baseNetAmount,
+        taxableAmount: sumTaxableDec,
+        taxAmount: sumTaxDec,
+        netAmount: sumNetDec,
+        baseNetAmount: baseNetAmountDec,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         note: body.note ?? null,
         items: { create: itemsCreate },
       },
@@ -940,7 +966,9 @@ phase3Routes.post(
     if (!(await enforceBranchAccess(req, res, whBranchId))) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
     const dateStr = formatDateIso(invDate);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(body.currencyId, body.exchangeRate ?? null);
+    const reqFx = (body as any).exchangeRateDecimal ?? body.exchangeRate ?? null;
+    const { currency, exchangeRateDec: fxRateDec } = await resolveCurrencyAndRate(body.currencyId, reqFx);
+    const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const period = await findFinancialPeriodForDate(invDate);
     const invoiceNo = await nextSequence('purchase_return');
     const sup = await prisma.supplier.findUnique({ where: { id: body.supplierId } });
@@ -951,8 +979,12 @@ phase3Routes.post(
     });
 
     const hasExplicitTax =
-      Boolean(body.taxConfigId) || Boolean(body.taxCode) || body.taxRate !== undefined ||
-      body.isTaxInclusive !== undefined || body.isTaxExempt !== undefined;
+      Boolean(body.taxConfigId) ||
+      Boolean(body.taxCode) ||
+      body.taxRate !== undefined ||
+      Boolean((body as any).taxRateDecimal?.trim()) ||
+      body.isTaxInclusive !== undefined ||
+      body.isTaxExempt !== undefined;
 
     const headerProfile =
       hasExplicitTax || !refPurchase || partnerIsTaxExempt
@@ -960,7 +992,8 @@ phase3Routes.post(
             documentDate: dateStr,
             taxConfigId: body.taxConfigId ?? refPurchase?.taxConfigId ?? null,
             taxCode: body.taxCode ?? refPurchase?.taxCode ?? null,
-            taxRate: body.taxRate ?? (refPurchase ? Number(refPurchase.taxRate) : null),
+            taxRate: body.taxRate ?? (refPurchase ? refPurchase.taxRate : null),
+            taxRateDecimal: (body as any).taxRateDecimal ?? (refPurchase ? formatExactDec(dec(refPurchase.taxRate)) : null),
             isTaxInclusive: body.isTaxInclusive ?? refPurchase?.isTaxInclusive ?? null,
             isTaxExempt: body.isTaxExempt ?? refPurchase?.isTaxExempt ?? null,
             partnerIsTaxExempt,
@@ -970,6 +1003,7 @@ phase3Routes.post(
             code: refPurchase.taxCode,
             name: refPurchase.taxName,
             rate: Number(refPurchase.taxRate),
+            rateDecimal: formatExactDec(dec(refPurchase.taxRate)),
             taxType: refPurchase.taxType,
             calculationMode: refPurchase.taxCalculationMode,
             isInclusive: refPurchase.isTaxInclusive,
@@ -978,22 +1012,31 @@ phase3Routes.post(
             purchaseAccountId: null,
           };
 
-    let sumTaxable = 0;
-    let sumTax = 0;
-    let sumNet = 0;
+    let sumTaxableDec = new Prisma.Decimal(0);
+    let sumTaxDec = new Prisma.Decimal(0);
+    let sumNetDec = new Prisma.Decimal(0);
     const itemsCreate: any[] = [];
     for (const i of body.items) {
       const prod = await prisma.product.findUnique({ where: { id: i.productId } });
       const origItem = refPurchase?.items.find((o) => o.productId === i.productId);
       const useProp =
-        !partnerIsTaxExempt && !headerProfile.isExempt && !prod?.isTaxExempt &&
-        i.isTaxExempt !== true && !i.taxConfigId && i.taxRate === undefined &&
-        i.isTaxInclusive === undefined && Boolean(origItem);
+        !partnerIsTaxExempt &&
+        !headerProfile.isExempt &&
+        !prod?.isTaxExempt &&
+        i.isTaxExempt !== true &&
+        !i.taxConfigId &&
+        i.taxRate === undefined &&
+        !(i as any).taxRateDecimal?.trim() &&
+        i.isTaxInclusive === undefined &&
+        Boolean(origItem);
 
-      let lineTaxable = 0;
-      let lineTax = 0;
-      let lineNet = 0;
-      let effRate = headerProfile.rate;
+      const retQtyDec = resolveDecInput(i.quantity, (i as any).quantityDecimal, 0);
+      const retPriceDec = resolveDecInput(i.price, (i as any).priceDecimal, 0);
+
+      let lineTaxableDec = new Prisma.Decimal(0);
+      let lineTaxDec = new Prisma.Decimal(0);
+      let lineNetDec = new Prisma.Decimal(0);
+      let effRateDec = dec(headerProfile.rateDecimal);
       let taxType = headerProfile.taxType;
       let taxCode = headerProfile.code;
       let taxConfigId = headerProfile.taxConfigId;
@@ -1001,29 +1044,29 @@ phase3Routes.post(
       let isEx = headerProfile.isExempt;
 
       if (useProp && origItem) {
-        const origTaxable =
-          Number(origItem.taxableAmount ?? 0) > 0 || origItem.isTaxInclusive
-            ? Number(origItem.taxableAmount ?? 0)
-            : roundMoney(
-                Number(origItem.quantity) * Number(origItem.price) - Number(origItem.discount),
-                currency.decimal
-              );
+        const origTaxableDec =
+          dec(origItem.taxableAmount ?? 0).gt(0) || origItem.isTaxInclusive
+            ? dec(origItem.taxableAmount ?? 0)
+            : dec(origItem.quantity)
+                .mul(dec(origItem.price))
+                .sub(dec(origItem.discount))
+                .toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
         const res = computeProportionalReturnLine({
-          returnQuantity: i.quantity,
-          returnUnitPrice: i.price,
-          originalQuantity: Number(origItem.quantity),
-          originalTaxableAmount: origTaxable,
-          originalTaxAmount: Number(origItem.taxAmount ?? 0),
-          originalTaxRate: Number(origItem.taxRate ?? 0.15),
+          returnQuantity: retQtyDec,
+          returnUnitPrice: retPriceDec,
+          originalQuantity: dec(origItem.quantity),
+          originalTaxableAmount: origTaxableDec,
+          originalTaxAmount: dec(origItem.taxAmount ?? 0),
+          originalTaxRate: dec(origItem.taxRate ?? '0.15'),
           isInclusive: origItem.isTaxInclusive,
           isExempt: origItem.isTaxExempt,
           taxType: origItem.taxType,
-          decimals: currency.decimal,
+          decimals: scale,
         });
-        lineTaxable = res.taxableAmount;
-        lineTax = res.taxAmount;
-        lineNet = res.netAmount;
-        effRate = res.effectiveRate;
+        lineTaxableDec = dec(res.taxableAmountDecimal);
+        lineTaxDec = dec(res.taxAmountDecimal);
+        lineNetDec = dec(res.netAmountDecimal);
+        effRateDec = dec(res.effectiveRateDecimal);
         taxType = res.taxType;
         taxCode = origItem.taxCode;
         taxConfigId = origItem.taxConfigId;
@@ -1034,23 +1077,28 @@ phase3Routes.post(
           documentDate: dateStr,
           headerProfile,
           partnerIsTaxExempt,
-          decimals: currency.decimal,
-          items: [{
-            productId: i.productId,
-            quantity: i.quantity,
-            price: i.price,
-            taxConfigId: i.taxConfigId ?? null,
-            taxRate: i.taxRate ?? null,
-            isTaxInclusive: i.isTaxInclusive ?? null,
-            isTaxExempt: i.isTaxExempt ?? null,
-          }],
+          decimals: scale,
+          items: [
+            {
+              productId: i.productId,
+              quantity: retQtyDec,
+              quantityDecimal: (i as any).quantityDecimal ?? null,
+              price: retPriceDec,
+              priceDecimal: (i as any).priceDecimal ?? null,
+              taxConfigId: i.taxConfigId ?? null,
+              taxRate: i.taxRate ?? null,
+              taxRateDecimal: (i as any).taxRateDecimal ?? null,
+              isTaxInclusive: i.isTaxInclusive ?? null,
+              isTaxExempt: i.isTaxExempt ?? null,
+            },
+          ],
         });
         const lr = aggregate.lines[0];
         const lp = lineProfiles[0];
-        lineTaxable = lr.taxableAmount;
-        lineTax = lr.taxAmount;
-        lineNet = lr.netAmount;
-        effRate = lr.effectiveRate;
+        lineTaxableDec = dec(lr.taxableAmountDecimal);
+        lineTaxDec = dec(lr.taxAmountDecimal);
+        lineNetDec = dec(lr.netAmountDecimal);
+        effRateDec = dec(lr.effectiveRateDecimal);
         taxType = lr.taxType;
         taxCode = lp.code;
         taxConfigId = lp.taxConfigId;
@@ -1058,28 +1106,28 @@ phase3Routes.post(
         isEx = lr.isExempt;
       }
 
-      sumTaxable = roundMoney(sumTaxable + lineTaxable, currency.decimal);
-      sumTax = roundMoney(sumTax + lineTax, currency.decimal);
-      sumNet = roundMoney(sumNet + lineNet, currency.decimal);
+      sumTaxableDec = sumTaxableDec.add(lineTaxableDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      sumTaxDec = sumTaxDec.add(lineTaxDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      sumNetDec = sumNetDec.add(lineNetDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       itemsCreate.push({
         productId: i.productId,
-        quantity: i.quantity,
-        price: i.price,
-        total: lineTaxable,
+        quantity: retQtyDec,
+        price: retPriceDec,
+        total: lineTaxableDec,
         taxConfigId,
         taxCode,
-        taxRate: effRate,
+        taxRate: effRateDec,
         taxType,
         isTaxInclusive: isIncl,
         isTaxExempt: isEx,
-        taxableAmount: lineTaxable,
-        taxAmount: lineTax,
+        taxableAmount: lineTaxableDec,
+        taxAmount: lineTaxDec,
         batchId: i.batchId ?? null,
         batchNo: i.batchNo ?? null,
         expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
       });
     }
-    const baseNetAmount = toBaseAmount(sumNet, fxRate);
+    const baseNetAmountDec = toBaseDec(sumNetDec, fxRateDec, 2);
 
     const created = await prisma.purchaseReturn.create({
       data: {
@@ -1093,21 +1141,21 @@ phase3Routes.post(
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
         status: 'draft',
-        total: sumTaxable,
+        total: sumTaxableDec,
         taxConfigId: headerProfile.taxConfigId,
         taxCode: headerProfile.code,
         taxName: headerProfile.name,
-        taxRate: headerProfile.rate,
+        taxRate: dec(headerProfile.rateDecimal),
         taxType: headerProfile.taxType,
         taxCalculationMode: headerProfile.calculationMode,
         isTaxInclusive: headerProfile.isInclusive,
         isTaxExempt: headerProfile.isExempt,
-        taxableAmount: sumTaxable,
-        taxAmount: sumTax,
-        netAmount: sumNet,
-        baseNetAmount,
+        taxableAmount: sumTaxableDec,
+        taxAmount: sumTaxDec,
+        netAmount: sumNetDec,
+        baseNetAmount: baseNetAmountDec,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         note: body.note ?? null,
         items: { create: itemsCreate },
       },

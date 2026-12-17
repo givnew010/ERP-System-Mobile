@@ -1,6 +1,6 @@
 {
-  "version": "1.0",
-  "description": "Shared Phase 1 Tax & GL Reconciliation Parity Contract Fixtures (Android Local Mode <-> Backend External Mode)",
+  "version": "2.0",
+  "description": "Shared Phase 1 Tax & GL Reconciliation Differential Parity Contract Fixtures (15 Scenarios: Android Local Mode <-> Backend External Mode)",
   "goldenPeriod": {
     "fromDate": "2026-06-01",
     "toDate": "2026-06-30",
@@ -58,6 +58,20 @@
     "expectedHalfUpDecimal": "0.005",
     "expectedHalfUpRounded": 0.01
   },
+  "kwdPrecision": {
+    "currencyCode": "KWD",
+    "decimalPlaces": 3,
+    "exchangeRateDecimal": "12.123456",
+    "quantityDecimal": "2.500",
+    "priceDecimal": "12.345",
+    "discountDecimal": "0.000",
+    "taxRateDecimal": "0.05555",
+    "expectedTaxableAmountDecimal": "30.863",
+    "expectedTaxAmountDecimal": "1.714",
+    "expectedNetAmountDecimal": "32.577",
+    "expectedBaseNetAmountDecimal": "394.95",
+    "expectedEffectiveRateDecimal": "0.05555"
+  },
   "reversalChainCases": [
     { "name": "NONE", "expectedBranchId": 2, "expectedIssueCode": null },
     { "name": "LEVEL_1", "expectedBranchId": 2, "expectedIssueCode": null },
@@ -74,5 +88,22 @@
     "invalidBranchIds": ["0", "-1", "abc", "1.5", "1e2", "+1", " 1 ", "   "],
     "duplicateBranchQuery": "branchId=1&branchId=2",
     "emptyBranchQuery": "branchId="
-  }
+  },
+  "scenarios": [
+    { "id": "01_golden_period_4way", "title": "Golden period 4-way reconciliation + opening/closing + return parent fallback" },
+    { "id": "02_sub_cent_precision_0_005", "title": "Sub-cent 0.004x10 + 0.005 HALF_UP precision across TB, GL, AccountLedger & Tax" },
+    { "id": "03_kwd_3_decimal_and_fractional_rate", "title": "KWD 3-decimal currency, 0.05555 fractional tax rate, 6-decimal FX rate" },
+    { "id": "04_empty_period_zero_strings", "title": "Empty period exact 0.00 decimal outputs and clean reconciliation" },
+    { "id": "05_opposite_sign_manual_adj", "title": "Opposite-sign manual adjustments canceling in net payable still fail per-account check" },
+    { "id": "06_tax_discovery_non_prefix_and_6000_subtree", "title": "systemTag + TaxConfig + 6000 subtree structural discovery & negative LIABILITY non-discovery" },
+    { "id": "07_line_level_branch_split", "title": "Line-level branchId split on a single header-null manual JE without cross-branch leak" },
+    { "id": "08_all_10_reversal_chains", "title": "All 10 Reversal Chain cases (depth 0..5, DEPTH_EXCEEDED, cycles, dangling, conflict, draft)" },
+    { "id": "09_cross_period_reversal_warning", "title": "Cross-period reversal emits REVERSAL_CROSS_PERIOD WARNING without polluting manual adj" },
+    { "id": "10_unresolvable_branch_diagnostics", "title": "Unresolvable branch non-silent WARNING unfiltered vs aggregate ERROR filtered" },
+    { "id": "11_leg4_orphan_je_mismatch", "title": "Independent Leg 4 orphan posted JE causes glVsReportDiff mismatch" },
+    { "id": "12_snapshot_corruption_detection", "title": "Corrupted invoice tax snapshot vs JE line triggers invoiceVsJournalDiff ERROR" },
+    { "id": "13_return_parent_fallback_and_phase2_invariant", "title": "Posted Sales Return resolves branch via parent invoice AND never mutates original invoice paidAmount" },
+    { "id": "14_gl_balance_check_status_parity", "title": "Explicit glBalanceCheckStatus & glBalanceSkippedReason contract across modes" },
+    { "id": "15_strict_branch_validation", "title": "Strict HTTP 400 validation for malformed/duplicate branchId and empty->null handling" }
+  ]
 }

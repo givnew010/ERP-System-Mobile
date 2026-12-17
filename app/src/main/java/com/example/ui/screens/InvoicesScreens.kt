@@ -33,8 +33,10 @@ import java.util.Locale
 
 private fun todayDate(): String = currentDateTimeString(includeTime = true)
 
-private fun formatTaxRatePct(rate: Double): String =
-    String.format(Locale.US, "%.2f", rate * 100.0).trimEnd('0').trimEnd('.')
+private fun formatTaxRatePct(rate: Double): String {
+    val bd = java.math.BigDecimal.valueOf(rate).multiply(java.math.BigDecimal(100)).stripTrailingZeros()
+    return if (bd.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
+}
 
 private fun resolveTaxDisplayLabel(
     taxName: String?,

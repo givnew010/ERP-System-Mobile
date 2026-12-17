@@ -14,7 +14,11 @@ data class LineTaxInput(
     val taxType: String = "VAT", // VAT | SALES | WITHHOLDING | ZERO_RATED | EXEMPT
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
-    val taxName: String = "ضريبة القيمة المضافة"
+    val taxName: String = "ضريبة القيمة المضافة",
+    val quantityBd: BigDecimal? = null,
+    val priceBd: BigDecimal? = null,
+    val discountBd: BigDecimal? = null,
+    val taxRateBd: BigDecimal? = null
 )
 
 data class LineTaxResult(
@@ -29,7 +33,13 @@ data class LineTaxResult(
     val taxType: String,
     val taxConfigId: Int?,
     val taxCode: String,
-    val taxName: String
+    val taxName: String,
+    val grossAmountBd: BigDecimal = MoneyMath.bdExact(grossAmount),
+    val discountAmountBd: BigDecimal = MoneyMath.bdExact(discountAmount),
+    val taxableAmountBd: BigDecimal = MoneyMath.bdExact(taxableAmount),
+    val taxAmountBd: BigDecimal = MoneyMath.bdExact(taxAmount),
+    val netAmountBd: BigDecimal = MoneyMath.bdExact(netAmount),
+    val effectiveRateBd: BigDecimal = MoneyMath.bdExact(effectiveRate)
 )
 
 data class DocumentTaxAggregate(
@@ -38,14 +48,22 @@ data class DocumentTaxAggregate(
     val taxableAmount: Double,
     val taxAmount: Double,
     val netAmount: Double,
-    val lines: List<LineTaxResult>
+    val lines: List<LineTaxResult>,
+    val totalAmountBd: BigDecimal = MoneyMath.bdExact(totalAmount),
+    val discountTotalBd: BigDecimal = MoneyMath.bdExact(discountTotal),
+    val taxableAmountBd: BigDecimal = MoneyMath.bdExact(taxableAmount),
+    val taxAmountBd: BigDecimal = MoneyMath.bdExact(taxAmount),
+    val netAmountBd: BigDecimal = MoneyMath.bdExact(netAmount)
 )
 
 data class ComparisonDelta(
     val current: Double,
     val previous: Double,
     val difference: Double,
-    val percentChange: Double?
+    val percentChange: Double?,
+    val currentBd: BigDecimal = MoneyMath.bdExact(current),
+    val previousBd: BigDecimal = MoneyMath.bdExact(previous),
+    val differenceBd: BigDecimal = MoneyMath.bdExact(difference)
 )
 
 /**
@@ -59,27 +77,30 @@ object TaxMath {
     private val HUNDRED = BigDecimal("100")
     private val MC = MathContext(12, RoundingMode.HALF_UP)
 
-    fun bd(value: Double): BigDecimal = MoneyMath.bd(value)
+    fun bd(value: Double): BigDecimal = MoneyMath.bdExact(value)
 
-    fun isZeroTaxType(taxType: String?, isExempt: Boolean, rate: Double): Boolean {
+    fun isZeroTaxType(taxType: String?, isExempt: Boolean, rate: Double): Boolean =
+        isZeroTaxType(taxType, isExempt, bd(rate))
+
+    fun isZeroTaxType(taxType: String?, isExempt: Boolean, rate: BigDecimal): Boolean {
         if (isExempt) return true
         val t = taxType.orEmpty().uppercase()
         if (t == "EXEMPT" || t == "ZERO_RATED") return true
-        return bd(rate).compareTo(ZERO) <= 0
+        return rate.compareTo(ZERO) <= 0
     }
 
     fun computeLineTax(input: LineTaxInput, decimals: Int = 2): LineTaxResult {
         val scale = decimals.coerceIn(0, 6)
-        val qtyBd = bd(input.quantity).max(ZERO)
-        val priceBd = bd(input.price).max(ZERO)
+        val qtyBd = (input.quantityBd ?: bd(input.quantity)).max(ZERO)
+        val priceBd = (input.priceBd ?: bd(input.price)).max(ZERO)
         val rawGross = qtyBd.multiply(priceBd)
         val gross = rawGross.setScale(scale, RoundingMode.HALF_UP)
-        val disc = bd(input.discount).max(ZERO).setScale(scale, RoundingMode.HALF_UP)
+        val disc = (input.discountBd ?: bd(input.discount)).max(ZERO).setScale(scale, RoundingMode.HALF_UP)
         val afterDiscount = gross.subtract(disc).max(ZERO)
 
         val exemptFlag = input.isExempt || input.taxType.equals("EXEMPT", ignoreCase = true)
         val zeroRatedFlag = input.taxType.equals("ZERO_RATED", ignoreCase = true)
-        val clampedRate = bd(input.taxRate).max(ZERO)
+        val clampedRate = (input.taxRateBd ?: bd(input.taxRate)).max(ZERO)
 
         if (exemptFlag || zeroRatedFlag || clampedRate.compareTo(ZERO) == 0) {
             return LineTaxResult(
@@ -98,7 +119,13 @@ object TaxMath {
                 },
                 taxConfigId = input.taxConfigId,
                 taxCode = input.taxCode,
-                taxName = input.taxName
+                taxName = input.taxName,
+                grossAmountBd = gross,
+                discountAmountBd = disc,
+                taxableAmountBd = afterDiscount,
+                taxAmountBd = ZERO,
+                netAmountBd = afterDiscount,
+                effectiveRateBd = ZERO
             )
         }
 
@@ -124,7 +151,13 @@ object TaxMath {
                 taxType = input.taxType.uppercase(),
                 taxConfigId = input.taxConfigId,
                 taxCode = input.taxCode,
-                taxName = input.taxName
+                taxName = input.taxName,
+                grossAmountBd = gross,
+                discountAmountBd = disc,
+                taxableAmountBd = taxable,
+                taxAmountBd = tax,
+                netAmountBd = net,
+                effectiveRateBd = clampedRate
             )
         } else {
             val taxable = afterDiscount.setScale(scale, RoundingMode.HALF_UP)
@@ -142,7 +175,13 @@ object TaxMath {
                 taxType = input.taxType.uppercase(),
                 taxConfigId = input.taxConfigId,
                 taxCode = input.taxCode,
-                taxName = input.taxName
+                taxName = input.taxName,
+                grossAmountBd = gross,
+                discountAmountBd = disc,
+                taxableAmountBd = taxable,
+                taxAmountBd = tax,
+                netAmountBd = net,
+                effectiveRateBd = clampedRate
             )
         }
     }
@@ -157,20 +196,31 @@ object TaxMath {
         var totalNet = ZERO
 
         for (line in computed) {
-            totalGross = totalGross.add(bd(line.grossAmount))
-            totalDisc = totalDisc.add(bd(line.discountAmount))
-            totalTaxable = totalTaxable.add(bd(line.taxableAmount))
-            totalTax = totalTax.add(bd(line.taxAmount))
-            totalNet = totalNet.add(bd(line.netAmount))
+            totalGross = totalGross.add(line.grossAmountBd)
+            totalDisc = totalDisc.add(line.discountAmountBd)
+            totalTaxable = totalTaxable.add(line.taxableAmountBd)
+            totalTax = totalTax.add(line.taxAmountBd)
+            totalNet = totalNet.add(line.netAmountBd)
         }
 
+        val totGrossScaled = totalGross.setScale(scale, RoundingMode.HALF_UP)
+        val totDiscScaled = totalDisc.setScale(scale, RoundingMode.HALF_UP)
+        val totTaxableScaled = totalTaxable.setScale(scale, RoundingMode.HALF_UP)
+        val totTaxScaled = totalTax.setScale(scale, RoundingMode.HALF_UP)
+        val totNetScaled = totalNet.setScale(scale, RoundingMode.HALF_UP)
+
         return DocumentTaxAggregate(
-            totalAmount = totalGross.setScale(scale, RoundingMode.HALF_UP).toDouble(),
-            discountTotal = totalDisc.setScale(scale, RoundingMode.HALF_UP).toDouble(),
-            taxableAmount = totalTaxable.setScale(scale, RoundingMode.HALF_UP).toDouble(),
-            taxAmount = totalTax.setScale(scale, RoundingMode.HALF_UP).toDouble(),
-            netAmount = totalNet.setScale(scale, RoundingMode.HALF_UP).toDouble(),
-            lines = computed
+            totalAmount = totGrossScaled.toDouble(),
+            discountTotal = totDiscScaled.toDouble(),
+            taxableAmount = totTaxableScaled.toDouble(),
+            taxAmount = totTaxScaled.toDouble(),
+            netAmount = totNetScaled.toDouble(),
+            lines = computed,
+            totalAmountBd = totGrossScaled,
+            discountTotalBd = totDiscScaled,
+            taxableAmountBd = totTaxableScaled,
+            taxAmountBd = totTaxScaled,
+            netAmountBd = totNetScaled
         )
     }
 
@@ -200,6 +250,33 @@ object TaxMath {
         return Triple(res.taxableAmount, res.taxAmount, res.netAmount)
     }
 
+    fun computeAmountTaxBd(
+        amount: BigDecimal,
+        taxRate: BigDecimal,
+        isInclusive: Boolean = false,
+        isExempt: Boolean = false,
+        taxType: String = "VAT",
+        decimals: Int = 2
+    ): Triple<BigDecimal, BigDecimal, BigDecimal> {
+        val res = computeLineTax(
+            LineTaxInput(
+                quantity = 1.0,
+                price = amount.toDouble(),
+                discount = 0.0,
+                taxRate = taxRate.toDouble(),
+                isInclusive = isInclusive,
+                isExempt = isExempt,
+                taxType = taxType,
+                quantityBd = ONE,
+                priceBd = amount,
+                discountBd = ZERO,
+                taxRateBd = taxRate
+            ),
+            decimals = decimals
+        )
+        return Triple(res.taxableAmountBd, res.taxAmountBd, res.netAmountBd)
+    }
+
     /**
      * Computes exact proportional taxableAmount & taxAmount for partial or full returns,
      * preserving original inclusive/exclusive snapshot semantics and preventing rounding overflow.
@@ -215,13 +292,37 @@ object TaxMath {
         isExempt: Boolean,
         taxType: String,
         decimals: Int = 2
+    ): LineTaxResult = computeProportionalReturnLine(
+        returnQuantity = bd(returnQuantity),
+        returnUnitPrice = bd(returnUnitPrice),
+        originalQuantity = bd(originalQuantity),
+        originalTaxableAmount = bd(originalTaxableAmount),
+        originalTaxAmount = bd(originalTaxAmount),
+        originalTaxRate = bd(originalTaxRate),
+        isInclusive = isInclusive,
+        isExempt = isExempt,
+        taxType = taxType,
+        decimals = decimals
+    )
+
+    fun computeProportionalReturnLine(
+        returnQuantity: BigDecimal,
+        returnUnitPrice: BigDecimal,
+        originalQuantity: BigDecimal,
+        originalTaxableAmount: BigDecimal,
+        originalTaxAmount: BigDecimal,
+        originalTaxRate: BigDecimal,
+        isInclusive: Boolean,
+        isExempt: Boolean,
+        taxType: String,
+        decimals: Int = 2
     ): LineTaxResult {
         val scale = decimals.coerceIn(0, 6)
-        val retQty = bd(returnQuantity).max(ZERO)
-        val origQty = bd(originalQuantity)
+        val retQty = returnQuantity.max(ZERO)
+        val origQty = originalQuantity
 
         if (isZeroTaxType(taxType, isExempt, originalTaxRate)) {
-            val gross = retQty.multiply(bd(returnUnitPrice)).setScale(scale, RoundingMode.HALF_UP)
+            val gross = retQty.multiply(returnUnitPrice).setScale(scale, RoundingMode.HALF_UP)
             return LineTaxResult(
                 grossAmount = gross.toDouble(),
                 discountAmount = 0.0,
@@ -234,50 +335,69 @@ object TaxMath {
                 taxType = if (isExempt) "EXEMPT" else taxType.uppercase(),
                 taxConfigId = null,
                 taxCode = if (isExempt) "EXEMPT" else "ZERO",
-                taxName = ""
+                taxName = "",
+                grossAmountBd = gross,
+                discountAmountBd = ZERO,
+                taxableAmountBd = gross,
+                taxAmountBd = ZERO,
+                netAmountBd = gross,
+                effectiveRateBd = ZERO
             )
         }
 
-        if (origQty.compareTo(ZERO) > 0 && originalTaxableAmount > 0.0) {
+        if (origQty.compareTo(ZERO) > 0 && originalTaxableAmount.compareTo(ZERO) > 0) {
             val ratio = retQty.divide(origQty, 10, RoundingMode.HALF_UP).min(ONE)
-            val retTaxable = bd(originalTaxableAmount).multiply(ratio).setScale(scale, RoundingMode.HALF_UP)
-            val retTax = bd(originalTaxAmount).multiply(ratio).setScale(scale, RoundingMode.HALF_UP)
+            val retTaxable = originalTaxableAmount.multiply(ratio).setScale(scale, RoundingMode.HALF_UP)
+            val retTax = originalTaxAmount.multiply(ratio).setScale(scale, RoundingMode.HALF_UP)
             val retNet = retTaxable.add(retTax).setScale(scale, RoundingMode.HALF_UP)
-            val gross = retQty.multiply(bd(returnUnitPrice)).setScale(scale, RoundingMode.HALF_UP)
+            val gross = retQty.multiply(returnUnitPrice).setScale(scale, RoundingMode.HALF_UP)
             return LineTaxResult(
                 grossAmount = gross.toDouble(),
                 discountAmount = 0.0,
                 taxableAmount = retTaxable.toDouble(),
                 taxAmount = retTax.toDouble(),
                 netAmount = retNet.toDouble(),
-                effectiveRate = bd(originalTaxRate).toDouble(),
+                effectiveRate = originalTaxRate.toDouble(),
                 isInclusive = isInclusive,
                 isExempt = false,
                 taxType = taxType.uppercase(),
                 taxConfigId = null,
                 taxCode = "",
-                taxName = ""
+                taxName = "",
+                grossAmountBd = gross,
+                discountAmountBd = ZERO,
+                taxableAmountBd = retTaxable,
+                taxAmountBd = retTax,
+                netAmountBd = retNet,
+                effectiveRateBd = originalTaxRate
             )
         }
 
         return computeLineTax(
             LineTaxInput(
-                quantity = returnQuantity,
-                price = returnUnitPrice,
+                quantity = retQty.toDouble(),
+                price = returnUnitPrice.toDouble(),
                 discount = 0.0,
-                taxRate = originalTaxRate,
+                taxRate = originalTaxRate.toDouble(),
                 isInclusive = isInclusive,
                 isExempt = isExempt,
-                taxType = taxType
+                taxType = taxType,
+                quantityBd = retQty,
+                priceBd = returnUnitPrice,
+                discountBd = ZERO,
+                taxRateBd = originalTaxRate
             ),
             decimals = scale
         )
     }
 
-    fun comparePeriodAmounts(current: Double, previous: Double, decimals: Int = 2): ComparisonDelta {
+    fun comparePeriodAmounts(current: Double, previous: Double, decimals: Int = 2): ComparisonDelta =
+        comparePeriodAmounts(bd(current), bd(previous), decimals)
+
+    fun comparePeriodAmounts(current: BigDecimal, previous: BigDecimal, decimals: Int = 2): ComparisonDelta {
         val scale = decimals.coerceIn(0, 6)
-        val cur = bd(current).setScale(scale, RoundingMode.HALF_UP)
-        val prev = bd(previous).setScale(scale, RoundingMode.HALF_UP)
+        val cur = current.setScale(scale, RoundingMode.HALF_UP)
+        val prev = previous.setScale(scale, RoundingMode.HALF_UP)
         val diff = cur.subtract(prev).setScale(scale, RoundingMode.HALF_UP)
         val pct: Double? = if (prev.compareTo(ZERO) == 0) {
             null
@@ -288,7 +408,10 @@ object TaxMath {
             current = cur.toDouble(),
             previous = prev.toDouble(),
             difference = diff.toDouble(),
-            percentChange = pct
+            percentChange = pct,
+            currentBd = cur,
+            previousBd = prev,
+            differenceBd = diff
         )
     }
 }

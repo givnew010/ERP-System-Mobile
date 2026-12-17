@@ -15,23 +15,58 @@ object MoneyMath {
     private val ZERO = BigDecimal.ZERO
     private val DEFAULT_TAX_RATE = BigDecimal("0.15")
 
+    fun canonical(value: BigDecimal): BigDecimal {
+        if (value.compareTo(ZERO) == 0) return ZERO
+        val stripped = value.stripTrailingZeros()
+        return if (stripped.scale() < 0) {
+            stripped.setScale(0, RoundingMode.UNNECESSARY)
+        } else {
+            stripped
+        }
+    }
+
     fun bd(value: Double): BigDecimal =
+        if (value.isNaN() || value.isInfinite()) ZERO else canonical(BigDecimal.valueOf(value))
+
+    fun bd(value: String?): BigDecimal =
+        bdOrNull(value)?.let(::canonical) ?: ZERO
+
+    fun bdExact(value: Double): BigDecimal =
         if (value.isNaN() || value.isInfinite()) ZERO else BigDecimal.valueOf(value)
 
-    fun bdExact(value: Double): BigDecimal = bd(value)
+    fun bdExact(value: BigDecimal): BigDecimal = value
 
     fun bdOrNull(value: String?): BigDecimal? {
         val raw = value?.trim().orEmpty()
         if (raw.isEmpty()) return null
         return try {
-            BigDecimal(raw)
+            canonical(BigDecimal(raw))
         } catch (_: NumberFormatException) {
             null
         }
     }
 
+    fun resolveDtoDecimal(doubleVal: Double, decimalStr: String?): BigDecimal {
+        val parsed = bdOrNull(decimalStr) ?: return bdExact(doubleVal)
+        return if (kotlin.math.abs(parsed.toDouble() - doubleVal) <= 1e-6) parsed else bdExact(doubleVal)
+    }
+
+    fun resolveOptionalDtoDecimal(doubleVal: Double?, decimalStr: String?): BigDecimal? {
+        val parsed = bdOrNull(decimalStr)
+        if (parsed != null && doubleVal != null) {
+            return if (kotlin.math.abs(parsed.toDouble() - doubleVal) <= 1e-6) parsed else bdExact(doubleVal)
+        }
+        return parsed ?: doubleVal?.let(::bdExact)
+    }
+
     fun round2(value: BigDecimal): BigDecimal =
         value.setScale(2, RoundingMode.HALF_UP)
+
+    fun round(value: BigDecimal, decimals: Int = 2): BigDecimal =
+        value.setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP)
+
+    fun roundFx(value: BigDecimal): BigDecimal =
+        value.setScale(6, RoundingMode.HALF_UP)
 
     fun round2Double(value: BigDecimal): Double =
         round2(value).toDouble()
@@ -42,39 +77,71 @@ object MoneyMath {
     fun isZero2(value: BigDecimal): Boolean =
         round2(value).compareTo(ZERO) == 0
 
-    fun formatDecimal(value: BigDecimal): String {
-        if (value.compareTo(ZERO) == 0) return "0.00"
+    fun isZero(value: BigDecimal, decimals: Int = 2): Boolean {
+        val scale = decimals.coerceIn(0, 6)
+        return value.setScale(scale, RoundingMode.HALF_UP)
+            .compareTo(ZERO.setScale(scale, RoundingMode.HALF_UP)) == 0
+    }
+
+    fun isPositive(value: BigDecimal, decimals: Int = 2): Boolean {
+        val scale = decimals.coerceIn(0, 6)
+        return value.setScale(scale, RoundingMode.HALF_UP)
+            .compareTo(ZERO.setScale(scale, RoundingMode.HALF_UP)) > 0
+    }
+
+    fun areBalanced(debitTotal: BigDecimal, creditTotal: BigDecimal, decimals: Int = 2): Boolean {
+        val scale = decimals.coerceIn(0, 6)
+        return debitTotal.setScale(scale, RoundingMode.HALF_UP)
+            .compareTo(creditTotal.setScale(scale, RoundingMode.HALF_UP)) == 0
+    }
+
+    fun toBase(foreignAmount: BigDecimal, exchangeRate: BigDecimal, baseDecimals: Int = 2): BigDecimal {
+        val rate = if (exchangeRate.compareTo(ZERO) <= 0) BigDecimal.ONE else exchangeRate
+        return foreignAmount.multiply(rate).setScale(baseDecimals.coerceIn(0, 6), RoundingMode.HALF_UP)
+    }
+
+    fun sumBd(values: Iterable<BigDecimal>, decimals: Int? = null): BigDecimal {
+        var acc = ZERO
+        for (v in values) acc = acc.add(v)
+        return if (decimals != null) acc.setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP) else acc
+    }
+
+    fun formatDecimal(value: BigDecimal, minScale: Int = 2): String {
+        val targetScale = minScale.coerceIn(0, 6)
+        if (value.compareTo(ZERO) == 0) {
+            return if (targetScale == 0) "0" else ZERO.setScale(targetScale, RoundingMode.UNNECESSARY).toPlainString()
+        }
         val stripped = value.stripTrailingZeros()
-        val normalized = if (stripped.scale() < 2) {
-            stripped.setScale(2, RoundingMode.UNNECESSARY)
+        val normalized = if (stripped.scale() < targetScale) {
+            stripped.setScale(targetScale, RoundingMode.UNNECESSARY)
         } else {
             stripped
         }
         return normalized.toPlainString()
     }
 
-    fun formatDecimal(value: Double): String = formatDecimal(bd(value))
+    fun formatDecimal(value: Double): String = formatDecimal(bdExact(value), 2)
 
     fun round(value: Double, decimals: Int = 2): Double {
         val scale = decimals.coerceIn(0, 6)
-        return bd(value).setScale(scale, RoundingMode.HALF_UP).toDouble()
+        return bdExact(value).setScale(scale, RoundingMode.HALF_UP).toDouble()
     }
 
     fun roundFx(value: Double): Double = round(value, 6)
 
     fun add(a: Double, b: Double, decimals: Int = 2): Double =
-        bd(a).add(bd(b)).setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
+        bdExact(a).add(bdExact(b)).setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
 
     fun subtract(a: Double, b: Double, decimals: Int = 2): Double =
-        bd(a).subtract(bd(b)).setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
+        bdExact(a).subtract(bdExact(b)).setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
 
     fun multiply(a: Double, b: Double, decimals: Int = 2): Double =
-        bd(a).multiply(bd(b)).setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
+        bdExact(a).multiply(bdExact(b)).setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
 
     fun divide(a: Double, b: Double, decimals: Int = 4): Double {
-        val denom = bd(b)
+        val denom = bdExact(b)
         if (denom.compareTo(ZERO) == 0) return 0.0
-        return bd(a).divide(denom, decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
+        return bdExact(a).divide(denom, decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
     }
 
     fun toBase(foreignAmount: Double, exchangeRate: Double, baseDecimals: Int = 2): Double {
@@ -85,26 +152,26 @@ object MoneyMath {
     fun sum(values: Iterable<Double>, decimals: Int = 2): Double {
         var acc = ZERO
         for (v in values) {
-            acc = acc.add(bd(v))
+            acc = acc.add(bdExact(v))
         }
         return acc.setScale(decimals.coerceIn(0, 6), RoundingMode.HALF_UP).toDouble()
     }
 
     fun areBalanced(debitTotal: Double, creditTotal: Double, decimals: Int = 2): Boolean {
         val scale = decimals.coerceIn(0, 6)
-        val d = bd(debitTotal).setScale(scale, RoundingMode.HALF_UP)
-        val c = bd(creditTotal).setScale(scale, RoundingMode.HALF_UP)
+        val d = bdExact(debitTotal).setScale(scale, RoundingMode.HALF_UP)
+        val c = bdExact(creditTotal).setScale(scale, RoundingMode.HALF_UP)
         return d.compareTo(c) == 0
     }
 
     fun isZero(value: Double, decimals: Int = 2): Boolean {
         val scale = decimals.coerceIn(0, 6)
-        return bd(value).setScale(scale, RoundingMode.HALF_UP).compareTo(ZERO.setScale(scale, RoundingMode.HALF_UP)) == 0
+        return bdExact(value).setScale(scale, RoundingMode.HALF_UP).compareTo(ZERO.setScale(scale, RoundingMode.HALF_UP)) == 0
     }
 
     fun isPositive(value: Double, decimals: Int = 2): Boolean {
         val scale = decimals.coerceIn(0, 6)
-        return bd(value).setScale(scale, RoundingMode.HALF_UP).compareTo(ZERO.setScale(scale, RoundingMode.HALF_UP)) > 0
+        return bdExact(value).setScale(scale, RoundingMode.HALF_UP).compareTo(ZERO.setScale(scale, RoundingMode.HALF_UP)) > 0
     }
 
     fun computeInvoiceTotals(

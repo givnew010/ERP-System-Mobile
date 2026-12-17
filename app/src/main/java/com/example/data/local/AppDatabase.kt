@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
@@ -54,16 +55,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StockCountItemEntity::class,
         TaxConfigEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
+@TypeConverters(DecimalConverters::class)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): AccountingDao
 
     companion object {
         const val DATABASE_NAME = "almizan_erp.db"
         const val DATABASE_LOGICAL_NAME = "almizan_erp"
-        const val DATABASE_VERSION = 7
+        const val DATABASE_VERSION = 8
 
         val CORE_V1_TABLE_NAMES = listOf(
             "branches",
@@ -853,6 +855,828 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            private fun rebuildTable(
+                db: SupportSQLiteDatabase,
+                tableName: String,
+                createNewSql: String,
+                selectColumnsExpr: String,
+                insertColumns: String,
+                indexStatements: List<String> = emptyList()
+            ) {
+                val tmp = "${tableName}_v8_tmp"
+                db.execSQL("DROP TABLE IF EXISTS `$tmp`")
+                db.execSQL(createNewSql.replace("`$tableName`", "`$tmp`", ignoreCase = false))
+                db.execSQL("INSERT INTO `$tmp` ($insertColumns) SELECT $selectColumnsExpr FROM `$tableName`")
+                db.execSQL("DROP TABLE `$tableName`")
+                db.execSQL("ALTER TABLE `$tmp` RENAME TO `$tableName`")
+                indexStatements.forEach { db.execSQL(it) }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                rebuildTable(
+                    db,
+                    "currencies",
+                    """
+                    CREATE TABLE `currencies` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `code` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `decimalPlaces` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, no, code, name, symbol, decimalPlaces, COALESCE(CAST(exchangeRate AS TEXT), '1'), isDefault",
+                    "id, no, code, name, symbol, decimalPlaces, exchangeRate, isDefault"
+                )
+
+                rebuildTable(
+                    db,
+                    "products",
+                    """
+                    CREATE TABLE `products` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `barcode` TEXT,
+                        `categoryId` INTEGER NOT NULL,
+                        `isStopped` INTEGER NOT NULL,
+                        `expiryDate` TEXT,
+                        `notes` TEXT,
+                        `unitPrecision` INTEGER NOT NULL,
+                        `trackBatch` INTEGER NOT NULL,
+                        `trackExpiry` INTEGER NOT NULL,
+                        `allowNegativeStock` INTEGER,
+                        `minStockLevel` TEXT NOT NULL,
+                        `taxConfigId` INTEGER,
+                        `isTaxExempt` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, no, name, barcode, categoryId, isStopped, expiryDate, notes, unitPrecision, trackBatch, trackExpiry, allowNegativeStock, COALESCE(CAST(minStockLevel AS TEXT), '5'), taxConfigId, isTaxExempt",
+                    "id, no, name, barcode, categoryId, isStopped, expiryDate, notes, unitPrecision, trackBatch, trackExpiry, allowNegativeStock, minStockLevel, taxConfigId, isTaxExempt"
+                )
+
+                rebuildTable(
+                    db,
+                    "product_stock",
+                    """
+                    CREATE TABLE `product_stock` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `warehouseId` INTEGER NOT NULL,
+                        `quantity` TEXT NOT NULL,
+                        `avgCostBase` TEXT NOT NULL,
+                        `updatedAt` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, productId, warehouseId, COALESCE(CAST(quantity AS TEXT), '0'), COALESCE(CAST(avgCostBase AS TEXT), '0'), updatedAt",
+                    "id, productId, warehouseId, quantity, avgCostBase, updatedAt",
+                    listOf("CREATE UNIQUE INDEX IF NOT EXISTS `index_product_stock_productId_warehouseId` ON `product_stock` (`productId`, `warehouseId`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "product_units",
+                    """
+                    CREATE TABLE `product_units` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `productStockId` INTEGER NOT NULL,
+                        `unitId` INTEGER NOT NULL,
+                        `isBaseUnit` INTEGER NOT NULL,
+                        `factor` TEXT NOT NULL,
+                        `salePrice` TEXT NOT NULL,
+                        `purchasePrice` TEXT NOT NULL,
+                        `costPrice` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, productStockId, unitId, isBaseUnit, COALESCE(CAST(factor AS TEXT), '1'), COALESCE(CAST(salePrice AS TEXT), '0'), COALESCE(CAST(purchasePrice AS TEXT), '0'), COALESCE(CAST(costPrice AS TEXT), '0')",
+                    "id, productStockId, unitId, isBaseUnit, factor, salePrice, purchasePrice, costPrice",
+                    listOf("CREATE UNIQUE INDEX IF NOT EXISTS `index_product_units_productStockId_unitId` ON `product_units` (`productStockId`, `unitId`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "customers",
+                    """
+                    CREATE TABLE `customers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `email` TEXT,
+                        `phone` TEXT,
+                        `address` TEXT,
+                        `taxNumber` TEXT,
+                        `commercialReg` TEXT,
+                        `customerType` TEXT,
+                        `isActive` INTEGER NOT NULL,
+                        `openingBalance` TEXT NOT NULL,
+                        `balanceType` TEXT NOT NULL,
+                        `currentBalance` TEXT NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxExemptionReason` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, no, name, email, phone, address, taxNumber, commercialReg, customerType, isActive, COALESCE(CAST(openingBalance AS TEXT), '0'), balanceType, COALESCE(CAST(currentBalance AS TEXT), '0'), isTaxExempt, taxExemptionReason",
+                    "id, no, name, email, phone, address, taxNumber, commercialReg, customerType, isActive, openingBalance, balanceType, currentBalance, isTaxExempt, taxExemptionReason"
+                )
+
+                rebuildTable(
+                    db,
+                    "suppliers",
+                    """
+                    CREATE TABLE `suppliers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `email` TEXT,
+                        `phone` TEXT,
+                        `address` TEXT,
+                        `commercialReg` TEXT,
+                        `supplierType` TEXT,
+                        `isActive` INTEGER NOT NULL,
+                        `openingBalance` TEXT NOT NULL,
+                        `balanceType` TEXT NOT NULL,
+                        `currentBalance` TEXT NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxExemptionReason` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, no, name, email, phone, address, commercialReg, supplierType, isActive, COALESCE(CAST(openingBalance AS TEXT), '0'), balanceType, COALESCE(CAST(currentBalance AS TEXT), '0'), isTaxExempt, taxExemptionReason",
+                    "id, no, name, email, phone, address, commercialReg, supplierType, isActive, openingBalance, balanceType, currentBalance, isTaxExempt, taxExemptionReason"
+                )
+
+                rebuildTable(
+                    db,
+                    "tax_configs",
+                    """
+                    CREATE TABLE `tax_configs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `code` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `rate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `calculationMode` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `effectiveFrom` TEXT,
+                        `effectiveTo` TEXT,
+                        `salesAccountId` INTEGER,
+                        `purchaseAccountId` INTEGER,
+                        `description` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, code, name, COALESCE(CAST(rate AS TEXT), '0.15'), taxType, calculationMode, isDefault, isActive, effectiveFrom, effectiveTo, salesAccountId, purchaseAccountId, description, createdAt, updatedAt",
+                    "id, code, name, rate, taxType, calculationMode, isDefault, isActive, effectiveFrom, effectiveTo, salesAccountId, purchaseAccountId, description, createdAt, updatedAt",
+                    listOf("CREATE UNIQUE INDEX IF NOT EXISTS `index_tax_configs_code` ON `tax_configs` (`code`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "invoice_sales",
+                    """
+                    CREATE TABLE `invoice_sales` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `paymentType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `customerId` INTEGER,
+                        `warehouseId` INTEGER NOT NULL,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `branchId` INTEGER,
+                        `totalAmount` TEXT NOT NULL,
+                        `discountTotal` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL,
+                        `netAmount` TEXT NOT NULL,
+                        `baseNetAmount` TEXT NOT NULL,
+                        `paidAmount` TEXT NOT NULL,
+                        `financialPeriodId` INTEGER,
+                        `note` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxName` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `taxCalculationMode` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, no, date, paymentType, status, customerId, warehouseId, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), branchId, COALESCE(CAST(totalAmount AS TEXT), '0'), COALESCE(CAST(discountTotal AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0'), COALESCE(CAST(netAmount AS TEXT), '0'), COALESCE(CAST(baseNetAmount AS TEXT), '0'), COALESCE(CAST(paidAmount AS TEXT), '0'), financialPeriodId, note, taxConfigId, taxCode, taxName, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0')",
+                    "id, no, date, paymentType, status, customerId, warehouseId, currencyId, exchangeRate, branchId, totalAmount, discountTotal, taxAmount, netAmount, baseNetAmount, paidAmount, financialPeriodId, note, taxConfigId, taxCode, taxName, taxRate, taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, taxableAmount",
+                    listOf("CREATE INDEX IF NOT EXISTS `idx_sales_status_date_branch` ON `invoice_sales` (`status`, `date`, `branchId`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "invoice_sales_items",
+                    """
+                    CREATE TABLE `invoice_sales_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `invoiceId` INTEGER NOT NULL,
+                        `productStockId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productName` TEXT NOT NULL,
+                        `unitName` TEXT NOT NULL,
+                        `factor` TEXT NOT NULL,
+                        `quantity` TEXT NOT NULL,
+                        `price` TEXT NOT NULL,
+                        `discount` TEXT NOT NULL,
+                        `batchId` INTEGER,
+                        `batchNo` TEXT,
+                        `expiryDate` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, invoiceId, productStockId, productId, productName, unitName, COALESCE(CAST(factor AS TEXT), '1'), COALESCE(CAST(quantity AS TEXT), '0'), COALESCE(CAST(price AS TEXT), '0'), COALESCE(CAST(discount AS TEXT), '0'), batchId, batchNo, expiryDate, taxConfigId, taxCode, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0')",
+                    "id, invoiceId, productStockId, productId, productName, unitName, factor, quantity, price, discount, batchId, batchNo, expiryDate, taxConfigId, taxCode, taxRate, taxType, isTaxInclusive, isTaxExempt, taxableAmount, taxAmount"
+                )
+
+                rebuildTable(
+                    db,
+                    "sales_returns",
+                    """
+                    CREATE TABLE `sales_returns` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `invoiceNo` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `saleId` INTEGER NOT NULL,
+                        `customerId` INTEGER NOT NULL,
+                        `warehouseId` INTEGER NOT NULL,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `paymentType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `totalAmount` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL,
+                        `netAmount` TEXT NOT NULL,
+                        `baseNetAmount` TEXT NOT NULL,
+                        `financialPeriodId` INTEGER,
+                        `note` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxName` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `taxCalculationMode` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL,
+                        `branchId` INTEGER
+                    )
+                    """.trimIndent(),
+                    "id, invoiceNo, date, saleId, customerId, warehouseId, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), paymentType, status, COALESCE(CAST(totalAmount AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0'), COALESCE(CAST(netAmount AS TEXT), '0'), COALESCE(CAST(baseNetAmount AS TEXT), '0'), financialPeriodId, note, taxConfigId, taxCode, taxName, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0'), branchId",
+                    "id, invoiceNo, date, saleId, customerId, warehouseId, currencyId, exchangeRate, paymentType, status, totalAmount, taxAmount, netAmount, baseNetAmount, financialPeriodId, note, taxConfigId, taxCode, taxName, taxRate, taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, taxableAmount, branchId"
+                )
+
+                rebuildTable(
+                    db,
+                    "sales_return_items",
+                    """
+                    CREATE TABLE `sales_return_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `salesReturnId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productStockId` INTEGER NOT NULL,
+                        `productName` TEXT NOT NULL,
+                        `unitName` TEXT NOT NULL,
+                        `factor` TEXT NOT NULL,
+                        `quantity` TEXT NOT NULL,
+                        `price` TEXT NOT NULL,
+                        `total` TEXT NOT NULL,
+                        `batchId` INTEGER,
+                        `batchNo` TEXT,
+                        `expiryDate` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, salesReturnId, productId, productStockId, productName, unitName, COALESCE(CAST(factor AS TEXT), '1'), COALESCE(CAST(quantity AS TEXT), '0'), COALESCE(CAST(price AS TEXT), '0'), COALESCE(CAST(total AS TEXT), '0'), batchId, batchNo, expiryDate, taxConfigId, taxCode, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0')",
+                    "id, salesReturnId, productId, productStockId, productName, unitName, factor, quantity, price, total, batchId, batchNo, expiryDate, taxConfigId, taxCode, taxRate, taxType, isTaxInclusive, isTaxExempt, taxableAmount, taxAmount"
+                )
+
+                rebuildTable(
+                    db,
+                    "invoice_purchases",
+                    """
+                    CREATE TABLE `invoice_purchases` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `invoiceNo` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `supplierId` INTEGER NOT NULL,
+                        `warehouseId` INTEGER NOT NULL,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `branchId` INTEGER,
+                        `paymentType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `totalAmount` TEXT NOT NULL,
+                        `discountTotal` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL,
+                        `netAmount` TEXT NOT NULL,
+                        `baseNetAmount` TEXT NOT NULL,
+                        `paidAmount` TEXT NOT NULL,
+                        `financialPeriodId` INTEGER,
+                        `note` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxName` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `taxCalculationMode` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, invoiceNo, date, supplierId, warehouseId, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), branchId, paymentType, status, COALESCE(CAST(totalAmount AS TEXT), '0'), COALESCE(CAST(discountTotal AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0'), COALESCE(CAST(netAmount AS TEXT), '0'), COALESCE(CAST(baseNetAmount AS TEXT), '0'), COALESCE(CAST(paidAmount AS TEXT), '0'), financialPeriodId, note, taxConfigId, taxCode, taxName, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0')",
+                    "id, invoiceNo, date, supplierId, warehouseId, currencyId, exchangeRate, branchId, paymentType, status, totalAmount, discountTotal, taxAmount, netAmount, baseNetAmount, paidAmount, financialPeriodId, note, taxConfigId, taxCode, taxName, taxRate, taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, taxableAmount",
+                    listOf("CREATE INDEX IF NOT EXISTS `idx_purch_status_date_branch` ON `invoice_purchases` (`status`, `date`, `branchId`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "invoice_purchase_items",
+                    """
+                    CREATE TABLE `invoice_purchase_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `invoiceId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productUnitId` INTEGER,
+                        `productName` TEXT NOT NULL,
+                        `unitName` TEXT NOT NULL,
+                        `factor` TEXT NOT NULL,
+                        `quantity` TEXT NOT NULL,
+                        `price` TEXT NOT NULL,
+                        `discount` TEXT NOT NULL,
+                        `total` TEXT NOT NULL,
+                        `batchNo` TEXT,
+                        `manufacturingDate` TEXT,
+                        `expiryDate` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, invoiceId, productId, productUnitId, productName, unitName, COALESCE(CAST(factor AS TEXT), '1'), COALESCE(CAST(quantity AS TEXT), '0'), COALESCE(CAST(price AS TEXT), '0'), COALESCE(CAST(discount AS TEXT), '0'), COALESCE(CAST(total AS TEXT), '0'), batchNo, manufacturingDate, expiryDate, taxConfigId, taxCode, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0')",
+                    "id, invoiceId, productId, productUnitId, productName, unitName, factor, quantity, price, discount, total, batchNo, manufacturingDate, expiryDate, taxConfigId, taxCode, taxRate, taxType, isTaxInclusive, isTaxExempt, taxableAmount, taxAmount"
+                )
+
+                rebuildTable(
+                    db,
+                    "purchase_returns",
+                    """
+                    CREATE TABLE `purchase_returns` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `invoiceNo` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `purchaseId` INTEGER NOT NULL,
+                        `supplierId` INTEGER NOT NULL,
+                        `warehouseId` INTEGER NOT NULL,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `paymentType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `totalAmount` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL,
+                        `netAmount` TEXT NOT NULL,
+                        `baseNetAmount` TEXT NOT NULL,
+                        `financialPeriodId` INTEGER,
+                        `note` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxName` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `taxCalculationMode` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL,
+                        `branchId` INTEGER
+                    )
+                    """.trimIndent(),
+                    "id, invoiceNo, date, purchaseId, supplierId, warehouseId, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), paymentType, status, COALESCE(CAST(totalAmount AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0'), COALESCE(CAST(netAmount AS TEXT), '0'), COALESCE(CAST(baseNetAmount AS TEXT), '0'), financialPeriodId, note, taxConfigId, taxCode, taxName, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0'), branchId",
+                    "id, invoiceNo, date, purchaseId, supplierId, warehouseId, currencyId, exchangeRate, paymentType, status, totalAmount, taxAmount, netAmount, baseNetAmount, financialPeriodId, note, taxConfigId, taxCode, taxName, taxRate, taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, taxableAmount, branchId"
+                )
+
+                rebuildTable(
+                    db,
+                    "purchase_return_items",
+                    """
+                    CREATE TABLE `purchase_return_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `purchaseReturnId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productUnitId` INTEGER,
+                        `productName` TEXT NOT NULL,
+                        `unitName` TEXT NOT NULL,
+                        `factor` TEXT NOT NULL,
+                        `quantity` TEXT NOT NULL,
+                        `price` TEXT NOT NULL,
+                        `total` TEXT NOT NULL,
+                        `batchId` INTEGER,
+                        `batchNo` TEXT,
+                        `expiryDate` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, purchaseReturnId, productId, productUnitId, productName, unitName, COALESCE(CAST(factor AS TEXT), '1'), COALESCE(CAST(quantity AS TEXT), '0'), COALESCE(CAST(price AS TEXT), '0'), COALESCE(CAST(total AS TEXT), '0'), batchId, batchNo, expiryDate, taxConfigId, taxCode, COALESCE(CAST(taxRate AS TEXT), '0.15'), taxType, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0')",
+                    "id, purchaseReturnId, productId, productUnitId, productName, unitName, factor, quantity, price, total, batchId, batchNo, expiryDate, taxConfigId, taxCode, taxRate, taxType, isTaxInclusive, isTaxExempt, taxableAmount, taxAmount"
+                )
+
+                rebuildTable(
+                    db,
+                    "stock_movements",
+                    """
+                    CREATE TABLE `stock_movements` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `warehouseId` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `movementType` TEXT NOT NULL,
+                        `referenceType` TEXT NOT NULL,
+                        `referenceId` INTEGER NOT NULL,
+                        `quantityBaseIn` TEXT NOT NULL,
+                        `quantityBaseOut` TEXT NOT NULL,
+                        `beforeQtyBase` TEXT NOT NULL,
+                        `afterQtyBase` TEXT NOT NULL,
+                        `unitCostBase` TEXT NOT NULL,
+                        `totalCost` TEXT NOT NULL,
+                        `unitName` TEXT,
+                        `factor` TEXT NOT NULL,
+                        `batchId` INTEGER,
+                        `batchNo` TEXT,
+                        `createdBy` TEXT,
+                        `createdAt` TEXT,
+                        `isReversal` INTEGER NOT NULL,
+                        `reversalOfId` INTEGER,
+                        `note` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, productId, warehouseId, date, movementType, referenceType, referenceId, COALESCE(CAST(quantityBaseIn AS TEXT), '0'), COALESCE(CAST(quantityBaseOut AS TEXT), '0'), COALESCE(CAST(beforeQtyBase AS TEXT), '0'), COALESCE(CAST(afterQtyBase AS TEXT), '0'), COALESCE(CAST(unitCostBase AS TEXT), '0'), COALESCE(CAST(totalCost AS TEXT), '0'), unitName, COALESCE(CAST(factor AS TEXT), '1'), batchId, batchNo, createdBy, createdAt, isReversal, reversalOfId, note",
+                    "id, productId, warehouseId, date, movementType, referenceType, referenceId, quantityBaseIn, quantityBaseOut, beforeQtyBase, afterQtyBase, unitCostBase, totalCost, unitName, factor, batchId, batchNo, createdBy, createdAt, isReversal, reversalOfId, note"
+                )
+
+                rebuildTable(
+                    db,
+                    "inventory_adjustment_items",
+                    """
+                    CREATE TABLE `inventory_adjustment_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `adjustmentId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productName` TEXT NOT NULL,
+                        `unitName` TEXT NOT NULL,
+                        `factor` TEXT NOT NULL,
+                        `systemQty` TEXT NOT NULL,
+                        `actualQty` TEXT NOT NULL,
+                        `quantityDifference` TEXT NOT NULL,
+                        `unitCost` TEXT NOT NULL,
+                        `totalCost` TEXT NOT NULL,
+                        `batchId` INTEGER,
+                        `batchNo` TEXT,
+                        `expiryDate` TEXT,
+                        `reason` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, adjustmentId, productId, productName, unitName, COALESCE(CAST(factor AS TEXT), '1'), COALESCE(CAST(systemQty AS TEXT), '0'), COALESCE(CAST(actualQty AS TEXT), '0'), COALESCE(CAST(quantityDifference AS TEXT), '0'), COALESCE(CAST(unitCost AS TEXT), '0'), COALESCE(CAST(totalCost AS TEXT), '0'), batchId, batchNo, expiryDate, reason",
+                    "id, adjustmentId, productId, productName, unitName, factor, systemQty, actualQty, quantityDifference, unitCost, totalCost, batchId, batchNo, expiryDate, reason"
+                )
+
+                rebuildTable(
+                    db,
+                    "warehouse_transfer_items",
+                    """
+                    CREATE TABLE `warehouse_transfer_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `transferId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productName` TEXT NOT NULL,
+                        `unitName` TEXT NOT NULL,
+                        `factor` TEXT NOT NULL,
+                        `quantity` TEXT NOT NULL,
+                        `baseQuantity` TEXT NOT NULL,
+                        `unitCostBase` TEXT NOT NULL,
+                        `totalCost` TEXT NOT NULL,
+                        `batchId` INTEGER,
+                        `batchNo` TEXT,
+                        `expiryDate` TEXT,
+                        `note` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, transferId, productId, productName, unitName, COALESCE(CAST(factor AS TEXT), '1'), COALESCE(CAST(quantity AS TEXT), '0'), COALESCE(CAST(baseQuantity AS TEXT), '0'), COALESCE(CAST(unitCostBase AS TEXT), '0'), COALESCE(CAST(totalCost AS TEXT), '0'), batchId, batchNo, expiryDate, note",
+                    "id, transferId, productId, productName, unitName, factor, quantity, baseQuantity, unitCostBase, totalCost, batchId, batchNo, expiryDate, note"
+                )
+
+                rebuildTable(
+                    db,
+                    "product_batches",
+                    """
+                    CREATE TABLE `product_batches` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `warehouseId` INTEGER NOT NULL,
+                        `batchNo` TEXT NOT NULL,
+                        `manufacturingDate` TEXT,
+                        `expiryDate` TEXT,
+                        `receivedQtyBase` TEXT NOT NULL,
+                        `remainingQtyBase` TEXT NOT NULL,
+                        `unitCostBase` TEXT NOT NULL,
+                        `sourceType` TEXT NOT NULL,
+                        `sourceId` INTEGER,
+                        `status` TEXT NOT NULL,
+                        `createdAt` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, productId, warehouseId, batchNo, manufacturingDate, expiryDate, COALESCE(CAST(receivedQtyBase AS TEXT), '0'), COALESCE(CAST(remainingQtyBase AS TEXT), '0'), COALESCE(CAST(unitCostBase AS TEXT), '0'), sourceType, sourceId, status, createdAt",
+                    "id, productId, warehouseId, batchNo, manufacturingDate, expiryDate, receivedQtyBase, remainingQtyBase, unitCostBase, sourceType, sourceId, status, createdAt",
+                    listOf(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS `index_product_batches_productId_warehouseId_batchNo` ON `product_batches` (`productId`, `warehouseId`, `batchNo`)",
+                        "CREATE INDEX IF NOT EXISTS `index_product_batches_expiryDate` ON `product_batches` (`expiryDate`)"
+                    )
+                )
+
+                rebuildTable(
+                    db,
+                    "stock_count_items",
+                    """
+                    CREATE TABLE `stock_count_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `sessionId` INTEGER NOT NULL,
+                        `productId` INTEGER NOT NULL,
+                        `productName` TEXT NOT NULL,
+                        `barcode` TEXT,
+                        `batchId` INTEGER,
+                        `batchNo` TEXT,
+                        `snapshotQtyBase` TEXT NOT NULL,
+                        `countedQtyBase` TEXT,
+                        `varianceQtyBase` TEXT NOT NULL,
+                        `unitCostBase` TEXT NOT NULL,
+                        `varianceValue` TEXT NOT NULL,
+                        `reason` TEXT,
+                        `hasMovementConflict` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, sessionId, productId, productName, barcode, batchId, batchNo, COALESCE(CAST(snapshotQtyBase AS TEXT), '0'), CASE WHEN countedQtyBase IS NULL THEN NULL ELSE CAST(countedQtyBase AS TEXT) END, COALESCE(CAST(varianceQtyBase AS TEXT), '0'), COALESCE(CAST(unitCostBase AS TEXT), '0'), COALESCE(CAST(varianceValue AS TEXT), '0'), reason, hasMovementConflict",
+                    "id, sessionId, productId, productName, barcode, batchId, batchNo, snapshotQtyBase, countedQtyBase, varianceQtyBase, unitCostBase, varianceValue, reason, hasMovementConflict"
+                )
+
+                rebuildTable(
+                    db,
+                    "journal_entries",
+                    """
+                    CREATE TABLE `journal_entries` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `entryNo` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `referenceNo` TEXT,
+                        `sourceType` TEXT NOT NULL,
+                        `sourceId` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `financialPeriodId` INTEGER,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `createdBy` TEXT,
+                        `branchId` INTEGER,
+                        `reversalOfId` INTEGER,
+                        `reversedById` INTEGER,
+                        `postedAt` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, entryNo, date, description, referenceNo, sourceType, sourceId, status, financialPeriodId, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), createdBy, branchId, reversalOfId, reversedById, postedAt",
+                    "id, entryNo, date, description, referenceNo, sourceType, sourceId, status, financialPeriodId, currencyId, exchangeRate, createdBy, branchId, reversalOfId, reversedById, postedAt",
+                    listOf("CREATE INDEX IF NOT EXISTS `idx_je_status_date_branch` ON `journal_entries` (`status`, `date`, `branchId`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "journal_lines",
+                    """
+                    CREATE TABLE `journal_lines` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `journalEntryId` INTEGER NOT NULL,
+                        `accountId` INTEGER NOT NULL,
+                        `accountCode` TEXT NOT NULL,
+                        `accountName` TEXT NOT NULL,
+                        `debit` TEXT NOT NULL,
+                        `credit` TEXT NOT NULL,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `foreignDebit` TEXT NOT NULL,
+                        `foreignCredit` TEXT NOT NULL,
+                        `customerId` INTEGER,
+                        `supplierId` INTEGER,
+                        `invoiceNo` INTEGER,
+                        `note` TEXT,
+                        `branchId` INTEGER
+                    )
+                    """.trimIndent(),
+                    "id, journalEntryId, accountId, accountCode, accountName, COALESCE(CAST(debit AS TEXT), '0'), COALESCE(CAST(credit AS TEXT), '0'), currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), COALESCE(CAST(foreignDebit AS TEXT), '0'), COALESCE(CAST(foreignCredit AS TEXT), '0'), customerId, supplierId, invoiceNo, note, branchId",
+                    "id, journalEntryId, accountId, accountCode, accountName, debit, credit, currencyId, exchangeRate, foreignDebit, foreignCredit, customerId, supplierId, invoiceNo, note, branchId",
+                    listOf("CREATE INDEX IF NOT EXISTS `idx_jl_entry_account` ON `journal_lines` (`journalEntryId`, `accountId`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "receipt_vouchers",
+                    """
+                    CREATE TABLE `receipt_vouchers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `customerId` INTEGER NOT NULL,
+                        `cashAccountId` INTEGER NOT NULL,
+                        `paymentMethod` TEXT NOT NULL,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `amount` TEXT NOT NULL,
+                        `baseAmount` TEXT NOT NULL,
+                        `isAdvance` INTEGER NOT NULL,
+                        `referenceNo` TEXT,
+                        `note` TEXT,
+                        `status` TEXT NOT NULL,
+                        `branchId` INTEGER,
+                        `financialPeriodId` INTEGER,
+                        `journalEntryId` INTEGER,
+                        `reversalJournalEntryId` INTEGER,
+                        `createdBy` TEXT,
+                        `postedAt` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, no, date, customerId, cashAccountId, paymentMethod, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), COALESCE(CAST(amount AS TEXT), '0'), COALESCE(CAST(baseAmount AS TEXT), '0'), isAdvance, referenceNo, note, status, branchId, financialPeriodId, journalEntryId, reversalJournalEntryId, createdBy, postedAt",
+                    "id, no, date, customerId, cashAccountId, paymentMethod, currencyId, exchangeRate, amount, baseAmount, isAdvance, referenceNo, note, status, branchId, financialPeriodId, journalEntryId, reversalJournalEntryId, createdBy, postedAt"
+                )
+
+                rebuildTable(
+                    db,
+                    "receipt_voucher_allocations",
+                    """
+                    CREATE TABLE `receipt_voucher_allocations` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `voucherId` INTEGER NOT NULL,
+                        `salesInvoiceId` INTEGER NOT NULL,
+                        `allocatedAmount` TEXT NOT NULL,
+                        `allocatedBaseAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, voucherId, salesInvoiceId, COALESCE(CAST(allocatedAmount AS TEXT), '0'), COALESCE(CAST(allocatedBaseAmount AS TEXT), '0')",
+                    "id, voucherId, salesInvoiceId, allocatedAmount, allocatedBaseAmount"
+                )
+
+                rebuildTable(
+                    db,
+                    "payment_vouchers",
+                    """
+                    CREATE TABLE `payment_vouchers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `voucherType` TEXT NOT NULL,
+                        `supplierId` INTEGER,
+                        `payeeName` TEXT,
+                        `cashAccountId` INTEGER NOT NULL,
+                        `targetAccountId` INTEGER,
+                        `expenseId` INTEGER,
+                        `paymentMethod` TEXT NOT NULL,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `amount` TEXT NOT NULL,
+                        `baseAmount` TEXT NOT NULL,
+                        `isAdvance` INTEGER NOT NULL,
+                        `referenceNo` TEXT,
+                        `note` TEXT,
+                        `status` TEXT NOT NULL,
+                        `branchId` INTEGER,
+                        `financialPeriodId` INTEGER,
+                        `journalEntryId` INTEGER,
+                        `reversalJournalEntryId` INTEGER,
+                        `createdBy` TEXT,
+                        `postedAt` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, no, date, voucherType, supplierId, payeeName, cashAccountId, targetAccountId, expenseId, paymentMethod, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), COALESCE(CAST(amount AS TEXT), '0'), COALESCE(CAST(baseAmount AS TEXT), '0'), isAdvance, referenceNo, note, status, branchId, financialPeriodId, journalEntryId, reversalJournalEntryId, createdBy, postedAt",
+                    "id, no, date, voucherType, supplierId, payeeName, cashAccountId, targetAccountId, expenseId, paymentMethod, currencyId, exchangeRate, amount, baseAmount, isAdvance, referenceNo, note, status, branchId, financialPeriodId, journalEntryId, reversalJournalEntryId, createdBy, postedAt"
+                )
+
+                rebuildTable(
+                    db,
+                    "payment_voucher_allocations",
+                    """
+                    CREATE TABLE `payment_voucher_allocations` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `voucherId` INTEGER NOT NULL,
+                        `purchaseInvoiceId` INTEGER NOT NULL,
+                        `allocatedAmount` TEXT NOT NULL,
+                        `allocatedBaseAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, voucherId, purchaseInvoiceId, COALESCE(CAST(allocatedAmount AS TEXT), '0'), COALESCE(CAST(allocatedBaseAmount AS TEXT), '0')",
+                    "id, voucherId, purchaseInvoiceId, allocatedAmount, allocatedBaseAmount"
+                )
+
+                rebuildTable(
+                    db,
+                    "expenses",
+                    """
+                    CREATE TABLE `expenses` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `no` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `expenseAccountId` INTEGER NOT NULL,
+                        `categoryName` TEXT NOT NULL,
+                        `payeeName` TEXT,
+                        `paymentMode` TEXT NOT NULL,
+                        `cashAccountId` INTEGER,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `amount` TEXT NOT NULL,
+                        `taxAmount` TEXT NOT NULL,
+                        `netAmount` TEXT NOT NULL,
+                        `baseNetAmount` TEXT NOT NULL,
+                        `referenceNo` TEXT,
+                        `note` TEXT,
+                        `status` TEXT NOT NULL,
+                        `branchId` INTEGER,
+                        `financialPeriodId` INTEGER,
+                        `journalEntryId` INTEGER,
+                        `reversalJournalEntryId` INTEGER,
+                        `createdBy` TEXT,
+                        `postedAt` TEXT,
+                        `taxConfigId` INTEGER,
+                        `taxCode` TEXT NOT NULL,
+                        `taxName` TEXT NOT NULL,
+                        `taxRate` TEXT NOT NULL,
+                        `taxType` TEXT NOT NULL,
+                        `taxCalculationMode` TEXT NOT NULL,
+                        `isTaxInclusive` INTEGER NOT NULL,
+                        `isTaxExempt` INTEGER NOT NULL,
+                        `taxableAmount` TEXT NOT NULL
+                    )
+                    """.trimIndent(),
+                    "id, no, date, expenseAccountId, categoryName, payeeName, paymentMode, cashAccountId, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), COALESCE(CAST(amount AS TEXT), '0'), COALESCE(CAST(taxAmount AS TEXT), '0'), COALESCE(CAST(netAmount AS TEXT), '0'), COALESCE(CAST(baseNetAmount AS TEXT), '0'), referenceNo, note, status, branchId, financialPeriodId, journalEntryId, reversalJournalEntryId, createdBy, postedAt, taxConfigId, taxCode, taxName, COALESCE(CAST(taxRate AS TEXT), '0'), taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, COALESCE(CAST(taxableAmount AS TEXT), '0')",
+                    "id, no, date, expenseAccountId, categoryName, payeeName, paymentMode, cashAccountId, currencyId, exchangeRate, amount, taxAmount, netAmount, baseNetAmount, referenceNo, note, status, branchId, financialPeriodId, journalEntryId, reversalJournalEntryId, createdBy, postedAt, taxConfigId, taxCode, taxName, taxRate, taxType, taxCalculationMode, isTaxInclusive, isTaxExempt, taxableAmount",
+                    listOf("CREATE INDEX IF NOT EXISTS `idx_exp_status_date_branch` ON `expenses` (`status`, `date`, `branchId`)")
+                )
+
+                rebuildTable(
+                    db,
+                    "opening_balance_lines",
+                    """
+                    CREATE TABLE `opening_balance_lines` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `batchId` INTEGER NOT NULL,
+                        `targetType` TEXT NOT NULL,
+                        `accountId` INTEGER NOT NULL,
+                        `customerId` INTEGER,
+                        `supplierId` INTEGER,
+                        `currencyId` INTEGER NOT NULL,
+                        `exchangeRate` TEXT NOT NULL,
+                        `debitForeign` TEXT NOT NULL,
+                        `creditForeign` TEXT NOT NULL,
+                        `debitBase` TEXT NOT NULL,
+                        `creditBase` TEXT NOT NULL,
+                        `note` TEXT
+                    )
+                    """.trimIndent(),
+                    "id, batchId, targetType, accountId, customerId, supplierId, currencyId, COALESCE(CAST(exchangeRate AS TEXT), '1'), COALESCE(CAST(debitForeign AS TEXT), '0'), COALESCE(CAST(creditForeign AS TEXT), '0'), COALESCE(CAST(debitBase AS TEXT), '0'), COALESCE(CAST(creditBase AS TEXT), '0'), note",
+                    "id, batchId, targetType, accountId, customerId, supplierId, currencyId, exchangeRate, debitForeign, creditForeign, debitBase, creditBase, note"
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -877,7 +1701,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                         .build()
                         .also { INSTANCE = it }

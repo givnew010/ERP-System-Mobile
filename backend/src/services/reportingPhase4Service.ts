@@ -2134,20 +2134,7 @@ function discoverTaxAccountsTs(
   }>,
   allTaxConfigs: Array<{ salesAccountId: number | null; purchaseAccountId: number | null }>,
   sysOutAccountId: number | null,
-  sysInAccountId: number | null,
-  historical?: {
-    salesInvoices?: Array<{ id: number; status?: string; taxAmount: any; exchangeRate?: any }>;
-    purchaseInvoices?: Array<{ id: number; status?: string; taxAmount: any; exchangeRate?: any }>;
-    salesReturns?: Array<{ id: number; status?: string; taxAmount: any; exchangeRate?: any }>;
-    purchaseReturns?: Array<{ id: number; status?: string; taxAmount: any; exchangeRate?: any }>;
-    expenses?: Array<{ id: number; status?: string; taxAmount: any; exchangeRate?: any; journalEntryId?: number | null }>;
-    nonDraftJes?: Array<{
-      id: number;
-      sourceType?: string | null;
-      sourceId?: number | null;
-      lines?: Array<{ accountId: number; debit: any; credit: any }>;
-    }>;
-  }
+  sysInAccountId: number | null
 ): DiscoveredTaxAccountsTs {
   const accountsById = new Map(allAccounts.map((a) => [a.id, a]));
   const getSysKey = (a: (typeof allAccounts)[number]): string | null =>
@@ -2157,13 +2144,15 @@ function discoverTaxAccountsTs(
 
   const defaultOutId =
     sysOutAccountId ??
-    allAccounts.find((a) => a.code === '6101')?.id ??
+    allAccounts.find((a) => getSysKey(a) === 'TAX_OUTPUT')?.id ??
     allAccounts.find((a) => normTag(a) === 'TAX_OUTPUT')?.id ??
+    allAccounts.find((a) => a.code === '6101')?.id ??
     null;
   const defaultInId =
     sysInAccountId ??
-    allAccounts.find((a) => a.code === '6102')?.id ??
+    allAccounts.find((a) => getSysKey(a) === 'TAX_INPUT')?.id ??
     allAccounts.find((a) => normTag(a) === 'TAX_INPUT')?.id ??
+    allAccounts.find((a) => a.code === '6102')?.id ??
     null;
 
   const outIds = new Set<number>();
@@ -2219,7 +2208,6 @@ function discoverTaxAccountsTs(
     const isTaxHierarchy =
       isTaggedTax ||
       taxTreeIds.has(acc.id) ||
-      acc.code.startsWith('61') ||
       sysKey === 'TAX_OUTPUT' ||
       sysKey === 'TAX_INPUT';
     if (isTaxHierarchy) {
@@ -2234,111 +2222,6 @@ function discoverTaxAccountsTs(
       if (!linkedIds.has(acc.id)) {
         extraIds.add(acc.id);
       }
-    }
-  }
-
-  // Structural historical posted doc & JE discovery (NEVER matches Account.name or description!)
-  const nonDraftJes = historical?.nonDraftJes ?? [];
-  if (nonDraftJes.length > 0) {
-    const nonTaxSystemKeys = new Set([
-      'CASH',
-      'BANK',
-      'AR',
-      'AP',
-      'INVENTORY',
-      'COGS',
-      'REVENUE',
-      'SALES_RETURN',
-      'PURCHASE_RETURN',
-      'PURCHASES',
-      'EXPENSE',
-      'EQUITY',
-      'RETAINED_EARNINGS',
-      'ADJUSTMENT',
-      'FX_GAIN',
-      'FX_LOSS',
-      'OPENING_OFFSET',
-    ]);
-    const jeBySource = new Map<string, Array<(typeof nonDraftJes)[number]>>();
-    const jeById = new Map<number, (typeof nonDraftJes)[number]>();
-    for (const je of nonDraftJes) {
-      jeById.set(je.id, je);
-      if (je.sourceType && je.sourceId != null) {
-        const k = `${je.sourceType}:${je.sourceId}`;
-        const list = jeBySource.get(k);
-        if (list) list.push(je);
-        else jeBySource.set(k, [je]);
-      }
-    }
-    const tol = new Prisma.Decimal('0.01');
-
-    const scanHistoricalDoc = (
-      jes: Array<(typeof nonDraftJes)[number]>,
-      baseTax: Prisma.Decimal,
-      isOutput: boolean,
-      expectCredit: boolean
-    ) => {
-      if (baseTax.lt(tol)) return;
-      const lines = jes.flatMap((j) => j.lines ?? []);
-      if (lines.length === 0) return;
-      if (lines.some((l) => outIds.has(l.accountId) || inIds.has(l.accountId))) return;
-      for (const l of lines) {
-        const acc = accountsById.get(l.accountId);
-        if (!acc || !acc.isLeaf) continue;
-        const sysKey = getSysKey(acc);
-        if (sysKey != null && nonTaxSystemKeys.has(sysKey)) continue;
-        if (acc.type !== 'LIABILITY' && acc.type !== 'ASSET') continue;
-        const signed = expectCredit
-          ? dec(l.credit).sub(dec(l.debit))
-          : dec(l.debit).sub(dec(l.credit));
-        if (signed.sub(baseTax).abs().lte(tol)) {
-          if (isOutput) outIds.add(acc.id);
-          else inIds.add(acc.id);
-          if (!linkedIds.has(acc.id)) extraIds.add(acc.id);
-        }
-      }
-    };
-
-    for (const inv of historical?.salesInvoices ?? []) {
-      if (inv.status && inv.status !== 'posted') continue;
-      if (Number(inv.taxAmount ?? 0) <= 0) continue;
-      const jes = [
-        ...(jeBySource.get(`INVOICE_SALES:${inv.id}`) ?? []),
-        ...(jeBySource.get(`SALES_INVOICE:${inv.id}`) ?? []),
-      ];
-      scanHistoricalDoc(jes, toBaseDecExact(inv.taxAmount, inv.exchangeRate ?? 1), true, true);
-    }
-    for (const ret of historical?.salesReturns ?? []) {
-      if (ret.status && ret.status !== 'posted') continue;
-      if (Number(ret.taxAmount ?? 0) <= 0) continue;
-      const jes = jeBySource.get(`SALES_RETURN:${ret.id}`) ?? [];
-      scanHistoricalDoc(jes, toBaseDecExact(ret.taxAmount, ret.exchangeRate ?? 1), true, false);
-    }
-    for (const inv of historical?.purchaseInvoices ?? []) {
-      if (inv.status && inv.status !== 'posted') continue;
-      if (Number(inv.taxAmount ?? 0) <= 0) continue;
-      const jes = [
-        ...(jeBySource.get(`INVOICE_PURCHASE:${inv.id}`) ?? []),
-        ...(jeBySource.get(`PURCHASE_INVOICE:${inv.id}`) ?? []),
-      ];
-      scanHistoricalDoc(jes, toBaseDecExact(inv.taxAmount, inv.exchangeRate ?? 1), false, false);
-    }
-    for (const ret of historical?.purchaseReturns ?? []) {
-      if (ret.status && ret.status !== 'posted') continue;
-      if (Number(ret.taxAmount ?? 0) <= 0) continue;
-      const jes = jeBySource.get(`PURCHASE_RETURN:${ret.id}`) ?? [];
-      scanHistoricalDoc(jes, toBaseDecExact(ret.taxAmount, ret.exchangeRate ?? 1), false, true);
-    }
-    for (const exp of historical?.expenses ?? []) {
-      if (exp.status && exp.status !== 'posted') continue;
-      if (Number(exp.taxAmount ?? 0) <= 0) continue;
-      const seenJe = new Map<number, (typeof nonDraftJes)[number]>();
-      if (exp.journalEntryId != null && jeById.has(exp.journalEntryId)) {
-        const j = jeById.get(exp.journalEntryId)!;
-        seenJe.set(j.id, j);
-      }
-      for (const j of jeBySource.get(`EXPENSE:${exp.id}`) ?? []) seenJe.set(j.id, j);
-      scanHistoricalDoc(Array.from(seenJe.values()), toBaseDecExact(exp.taxAmount, exp.exchangeRate ?? 1), false, false);
     }
   }
 
@@ -2417,7 +2300,6 @@ async function computeTaxReportInternal(
   const dateFilter: any = {};
   if (filter.fromDate) dateFilter.gte = toUtcDateOnly(filter.fromDate);
   if (filter.toDate) dateFilter.lte = toUtcDateOnly(filter.toDate);
-  const hasDocSubFilter = Boolean(filter.fromDate || filter.toDate || filter.customerId || filter.supplierId);
 
   const [taxConfigs, allAccounts, sysOutMap, sysInMap, sales, sRets, purchs, pRets, exps, allNonDraftJes] =
     await Promise.all([
@@ -2471,46 +2353,13 @@ async function computeTaxReportInternal(
       }),
     ]);
 
-  const [histSales, histSRets, histPurchs, histPRets, histExps] = hasDocSubFilter
-    ? await Promise.all([
-        prisma.invoiceSales.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.salesReturn.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.invoicePurchase.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.purchaseReturn.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.expense.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true, journalEntryId: true },
-        }),
-      ])
-    : [sales, sRets, purchs, pRets, exps];
-
   const tcById = new Map(taxConfigs.map((t) => [t.id, t]));
   const accountsById = new Map(allAccounts.map((a) => [a.id, a]));
   const discovered = discoverTaxAccountsTs(
     allAccounts as any[],
     taxConfigs,
     sysOutMap?.accountId ?? null,
-    sysInMap?.accountId ?? null,
-    {
-      salesInvoices: histSales,
-      salesReturns: histSRets,
-      purchaseInvoices: histPurchs,
-      purchaseReturns: histPRets,
-      expenses: histExps,
-      nonDraftJes: allNonDraftJes,
-    }
+    sysInMap?.accountId ?? null
   );
   const defaultOutId = discovered.defaultOutId;
   const defaultInId = discovered.defaultInId;
@@ -3437,46 +3286,13 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       }),
     ]);
 
-  const [histSales, histSRets, histPurchs, histPRets, histExps] = hasDateFilter
-    ? await Promise.all([
-        prisma.invoiceSales.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.salesReturn.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.invoicePurchase.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.purchaseReturn.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true },
-        }),
-        prisma.expense.findMany({
-          where: { status: 'posted' },
-          select: { id: true, status: true, taxAmount: true, exchangeRate: true, journalEntryId: true },
-        }),
-      ])
-    : [sales, sRets, purchs, pRets, exps];
-
   const accById = new Map(allAccounts.map((a) => [a.id, a]));
   const tcById = new Map(taxConfigs.map((t) => [t.id, t]));
   const discovered = discoverTaxAccountsTs(
     allAccounts as any[],
     taxConfigs,
     sysOutMap?.accountId ?? null,
-    sysInMap?.accountId ?? null,
-    {
-      salesInvoices: histSales,
-      salesReturns: histSRets,
-      purchaseInvoices: histPurchs,
-      purchaseReturns: histPRets,
-      expenses: histExps,
-      nonDraftJes: allNonDraftJes,
-    }
+    sysInMap?.accountId ?? null
   );
   const defaultOutId = discovered.defaultOutId;
   const defaultInId = discovered.defaultInId;
@@ -4494,12 +4310,19 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       !filter.warehouseId &&
       typeof (prisma as any).glBalance?.findMany === 'function'
   );
+  const glBalanceCheckStatus: 'APPLIED' | 'SKIPPED_PARTIAL_OR_BRANCH_FILTER' = glBalanceCheckApplied
+    ? 'APPLIED'
+    : 'SKIPPED_PARTIAL_OR_BRANCH_FILTER';
+  const glBalanceSkippedReason: string | null = glBalanceCheckApplied
+    ? null
+    : filter.branchId || filter.warehouseId
+    ? 'جدول الأرصدة الشهرية GlBalance غير مفعل عند التصفية بفرع أو مستودع محدد لتفادي خلط أرصدة السطور متعددة الفروع'
+    : 'جدول الأرصدة الشهرية GlBalance ينطبق فقط على فترات الأشهر الميلادية الكاملة';
   if (glBalanceCheckApplied && monthRanges) {
     const monthKeySet = new Set(monthRanges.map((m) => `${m.year}-${m.month}`));
     const glTableRows = await prisma.glBalance.findMany({
       where: {
         accountId: { in: allTaxAccIds },
-        branchId: null,
       },
     });
     for (const row of glTableRows) {
@@ -4727,6 +4550,8 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     glClosingNetPayable: round2Dec(glClosePayable),
     glBalanceCheckSupported,
     glBalanceCheckApplied,
+    glBalanceCheckStatus,
+    glBalanceSkippedReason,
     hasBranchResolutionIssues,
     unresolvableBranchCount,
     branchConflictCount,

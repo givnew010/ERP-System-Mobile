@@ -70,8 +70,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 val lineRes = resolver.resolveJournalLine(line, je)
                 if (lineRes.effectiveBranchId != branchId) continue
             }
-            debitByAcc[line.accountId] = (debitByAcc[line.accountId] ?: BigDecimal.ZERO).add(MoneyMath.bdExact(line.debit))
-            creditByAcc[line.accountId] = (creditByAcc[line.accountId] ?: BigDecimal.ZERO).add(MoneyMath.bdExact(line.credit))
+            debitByAcc[line.accountId] = (debitByAcc[line.accountId] ?: BigDecimal.ZERO).add(line.debit)
+            creditByAcc[line.accountId] = (creditByAcc[line.accountId] ?: BigDecimal.ZERO).add(line.credit)
         }
 
         val ordered = sortAccountsHierarchically(accounts)
@@ -264,8 +264,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         var openingBd = BigDecimal.ZERO
         for ((line, je) in rawLines) {
             if (from != null && je.date < from) {
-                val lDebit = MoneyMath.bdExact(line.debit)
-                val lCredit = MoneyMath.bdExact(line.credit)
+                val lDebit = line.debit
+                val lCredit = line.credit
                 val delta = if (accDto.normalBalance == "DEBIT") {
                     lDebit.subtract(lCredit)
                 } else {
@@ -282,8 +282,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         for ((line, je) in rawLines) {
             if (from != null && je.date < from) continue
             if (to != null && je.date > to) continue
-            val lDebit = MoneyMath.bdExact(line.debit)
-            val lCredit = MoneyMath.bdExact(line.credit)
+            val lDebit = line.debit
+            val lCredit = line.credit
             totalDebitBd = totalDebitBd.add(lDebit)
             totalCreditBd = totalCreditBd.add(lCredit)
             val delta = if (accDto.normalBalance == "DEBIT") {
@@ -305,13 +305,16 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     credit = MoneyMath.round2Double(lCredit),
                     runningBalance = MoneyMath.round2Double(runningBd),
                     currencyId = line.currencyId,
-                    exchangeRate = line.exchangeRate,
-                    foreignDebit = line.foreignDebit,
-                    foreignCredit = line.foreignCredit,
+                    exchangeRate = line.exchangeRate.toDouble(),
+                    foreignDebit = line.foreignDebit.toDouble(),
+                    foreignCredit = line.foreignCredit.toDouble(),
                     note = line.note,
                     debitDecimal = MoneyMath.formatDecimal(lDebit),
                     creditDecimal = MoneyMath.formatDecimal(lCredit),
-                    runningBalanceDecimal = MoneyMath.formatDecimal(runningBd)
+                    runningBalanceDecimal = MoneyMath.formatDecimal(runningBd),
+                    exchangeRateDecimal = MoneyMath.formatDecimal(line.exchangeRate, 2),
+                    foreignDebitDecimal = MoneyMath.formatDecimal(line.foreignDebit),
+                    foreignCreditDecimal = MoneyMath.formatDecimal(line.foreignCredit)
                 )
             )
         }
@@ -342,24 +345,32 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
     }
 
     private suspend fun mapJournalEntryDto(je: JournalEntryEntity): JournalEntryDto {
-        val lines = dao.getJournalLinesByEntry(je.id).map {
+        val rawLines = dao.getJournalLinesByEntry(je.id)
+        val lines = rawLines.map {
             JournalLineDto(
                 id = it.id,
                 accountId = it.accountId,
                 accountCode = it.accountCode,
                 accountName = it.accountName,
-                debit = it.debit,
-                credit = it.credit,
+                debit = it.debit.toDouble(),
+                credit = it.credit.toDouble(),
                 currencyId = it.currencyId,
-                exchangeRate = it.exchangeRate,
-                foreignDebit = it.foreignDebit,
-                foreignCredit = it.foreignCredit,
+                exchangeRate = it.exchangeRate.toDouble(),
+                foreignDebit = it.foreignDebit.toDouble(),
+                foreignCredit = it.foreignCredit.toDouble(),
                 customerId = it.customerId,
                 supplierId = it.supplierId,
                 invoiceNo = it.invoiceNo,
-                note = it.note
+                note = it.note,
+                debitDecimal = MoneyMath.formatDecimal(it.debit),
+                creditDecimal = MoneyMath.formatDecimal(it.credit),
+                exchangeRateDecimal = MoneyMath.formatDecimal(it.exchangeRate, 2),
+                foreignDebitDecimal = MoneyMath.formatDecimal(it.foreignDebit),
+                foreignCreditDecimal = MoneyMath.formatDecimal(it.foreignCredit)
             )
         }
+        val totDebBd = MoneyMath.sumBd(rawLines.map { it.debit }, 2)
+        val totCredBd = MoneyMath.sumBd(rawLines.map { it.credit }, 2)
         return JournalEntryDto(
             id = je.id,
             entryNo = if (je.entryNo > 0) je.entryNo else je.id,
@@ -371,15 +382,18 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             status = je.status,
             financialPeriodId = je.financialPeriodId,
             currencyId = je.currencyId,
-            exchangeRate = je.exchangeRate,
+            exchangeRate = je.exchangeRate.toDouble(),
             createdBy = je.createdBy,
             branchId = je.branchId,
             reversalOfId = je.reversalOfId,
             reversedById = je.reversedById,
             postedAt = je.postedAt,
-            totalDebit = MoneyMath.sum(lines.map { it.debit }),
-            totalCredit = MoneyMath.sum(lines.map { it.credit }),
-            lines = lines
+            totalDebit = totDebBd.toDouble(),
+            totalCredit = totCredBd.toDouble(),
+            lines = lines,
+            exchangeRateDecimal = MoneyMath.formatDecimal(je.exchangeRate, 2),
+            totalDebitDecimal = MoneyMath.formatDecimal(totDebBd),
+            totalCreditDecimal = MoneyMath.formatDecimal(totCredBd)
         )
     }
 
@@ -389,8 +403,10 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         if (desc.isBlank()) throw IllegalStateException("وصف القيد المحاسبي مطلوب")
         if (req.lines.isEmpty()) throw IllegalStateException("يجب إضافة أسطر للقيد المحاسبي")
 
-        val (curr, fxRate) = engine.resolveCurrencyAndRate(req.currencyId, req.exchangeRate)
+        val reqFx = MoneyMath.bdOrNull(req.exchangeRateDecimal) ?: MoneyMath.bdExact(req.exchangeRate)
+        val (curr, fxRate) = engine.resolveCurrencyAndRateBd(req.currencyId, reqFx)
         val isForeign = !curr.isDefault
+        val dec = curr.decimalPlaces.coerceIn(0, 6)
 
         val validatedLines = mutableListOf<JournalLineEntity>()
         for ((idx, line) in req.lines.withIndex()) {
@@ -402,9 +418,21 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             if (!acc.isActive) {
                 throw IllegalStateException("الحساب (${acc.code} - ${acc.name}) معطل")
             }
-            val rawD = if (isForeign && line.foreignDebit > 0.0 && line.debit == 0.0) MoneyMath.toBase(line.foreignDebit, fxRate) else MoneyMath.round(line.debit)
-            val rawC = if (isForeign && line.foreignCredit > 0.0 && line.credit == 0.0) MoneyMath.toBase(line.foreignCredit, fxRate) else MoneyMath.round(line.credit)
-            if (rawD < 0.0 || rawC < 0.0 || line.foreignDebit < 0.0 || line.foreignCredit < 0.0) {
+            val inDebit = MoneyMath.bdOrNull(line.debitDecimal) ?: MoneyMath.bdExact(line.debit)
+            val inCredit = MoneyMath.bdOrNull(line.creditDecimal) ?: MoneyMath.bdExact(line.credit)
+            val inForeignD = MoneyMath.bdOrNull(line.foreignDebitDecimal) ?: MoneyMath.bdExact(line.foreignDebit)
+            val inForeignC = MoneyMath.bdOrNull(line.foreignCreditDecimal) ?: MoneyMath.bdExact(line.foreignCredit)
+
+            val rawD = if (isForeign && inForeignD.compareTo(BigDecimal.ZERO) > 0 && inDebit.compareTo(BigDecimal.ZERO) == 0) {
+                MoneyMath.toBase(inForeignD, fxRate)
+            } else MoneyMath.round2(inDebit)
+            val rawC = if (isForeign && inForeignC.compareTo(BigDecimal.ZERO) > 0 && inCredit.compareTo(BigDecimal.ZERO) == 0) {
+                MoneyMath.toBase(inForeignC, fxRate)
+            } else MoneyMath.round2(inCredit)
+
+            if (rawD.compareTo(BigDecimal.ZERO) < 0 || rawC.compareTo(BigDecimal.ZERO) < 0 ||
+                inForeignD.compareTo(BigDecimal.ZERO) < 0 || inForeignC.compareTo(BigDecimal.ZERO) < 0
+            ) {
                 throw IllegalStateException("المبالغ السالبة غير مسموحة في سطور القيد")
             }
             if (MoneyMath.isPositive(rawD) && MoneyMath.isPositive(rawC)) {
@@ -413,6 +441,15 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             if (!MoneyMath.isPositive(rawD) && !MoneyMath.isPositive(rawC)) {
                 throw IllegalStateException("السطر ${idx + 1} يجب أن يحتوي على مبلغ مدين أو دائن أكبر من صفر")
             }
+            val fD = if (isForeign) {
+                if (inForeignD.compareTo(BigDecimal.ZERO) > 0) MoneyMath.round(inForeignD, dec)
+                else rawD.divide(fxRate, dec, java.math.RoundingMode.HALF_UP)
+            } else BigDecimal.ZERO
+            val fC = if (isForeign) {
+                if (inForeignC.compareTo(BigDecimal.ZERO) > 0) MoneyMath.round(inForeignC, dec)
+                else rawC.divide(fxRate, dec, java.math.RoundingMode.HALF_UP)
+            } else BigDecimal.ZERO
+
             validatedLines.add(
                 JournalLineEntity(
                     journalEntryId = 0,
@@ -423,8 +460,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     credit = rawC,
                     currencyId = curr.id,
                     exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) MoneyMath.round(if (line.foreignDebit > 0.0) line.foreignDebit else MoneyMath.divide(rawD, fxRate, 2)) else 0.0,
-                    foreignCredit = if (isForeign) MoneyMath.round(if (line.foreignCredit > 0.0) line.foreignCredit else MoneyMath.divide(rawC, fxRate, 2)) else 0.0,
+                    foreignDebit = fD,
+                    foreignCredit = fC,
                     customerId = line.customerId,
                     supplierId = line.supplierId,
                     invoiceNo = line.invoiceNo,
@@ -522,17 +559,19 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 if (!acc.isLeaf || !acc.isActive) {
                     throw IllegalStateException("الحساب (${acc.code} - ${acc.name}) غير نشط أو غير قابل للترحيل")
                 }
-                if (line.debit < 0.0 || line.credit < 0.0 || (MoneyMath.isPositive(line.debit) && MoneyMath.isPositive(line.credit))) {
+                if (line.debit.compareTo(BigDecimal.ZERO) < 0 || line.credit.compareTo(BigDecimal.ZERO) < 0 ||
+                    (MoneyMath.isPositive(line.debit) && MoneyMath.isPositive(line.credit))
+                ) {
                     throw IllegalStateException("قيم السطر ${idx + 1} غير صالحة")
                 }
                 if (!MoneyMath.isPositive(line.debit) && !MoneyMath.isPositive(line.credit)) {
                     throw IllegalStateException("السطر ${idx + 1} صفري القيمة")
                 }
             }
-            val totalD = MoneyMath.sum(lines.map { it.debit })
-            val totalC = MoneyMath.sum(lines.map { it.credit })
+            val totalD = MoneyMath.sumBd(lines.map { it.debit }, 2)
+            val totalC = MoneyMath.sumBd(lines.map { it.credit }, 2)
             if (!MoneyMath.areBalanced(totalD, totalC) || !MoneyMath.isPositive(totalD)) {
-                throw IllegalStateException("القيد غير متوازن (المدين: $totalD، الدائن: $totalC)")
+                throw IllegalStateException("القيد غير متوازن (المدين: ${MoneyMath.formatDecimal(totalD)}، الدائن: ${MoneyMath.formatDecimal(totalC)})")
             }
             val eNo = if (je.entryNo > 0) je.entryNo else engine.nextSeq("journal_entry")
             dao.updateJournalEntry(
@@ -543,7 +582,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     postedAt = engine.nowTimestamp()
                 )
             )
-            engine.audit("JournalEntry", "POST", "ترحيل قيد يومية #$eNo بقيمة $totalD", actor)
+            engine.audit("JournalEntry", "POST", "ترحيل قيد يومية #$eNo بقيمة ${MoneyMath.formatDecimal(totalD)}", actor)
         }
         return getJournalEntryDto(id)
     }
@@ -559,7 +598,6 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             }
             val revDate = req?.date?.trim()?.takeIf { it.isNotBlank() } ?: engine.today()
             val period = engine.requireOpenPeriod(revDate)
-            // Ensure original period isn't locked? Wait: reversal creates an entry in an open current period, preserving historical entry untouched except status="reversed".
             val lines = dao.getJournalLinesByEntry(je.id)
             if (lines.isEmpty()) throw IllegalStateException("القيد الأصلي لا يحتوي على أسطر")
 
@@ -622,7 +660,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         val customers = dao.getCustomers().associateBy { it.id }
         val suppliers = dao.getSuppliers().associateBy { it.id }
         val currencies = dao.getCurrencies().associateBy { it.id }
-        val lines = dao.getOpeningBalanceLines(batch.id).map { l ->
+        val rawLines = dao.getOpeningBalanceLines(batch.id)
+        val lines = rawLines.map { l ->
             val acc = accounts[l.accountId]
             OpeningBalanceLineDto(
                 id = l.id,
@@ -636,14 +675,21 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 supplierName = l.supplierId?.let { suppliers[it]?.name },
                 currencyId = l.currencyId,
                 currencyCode = currencies[l.currencyId]?.code ?: "SAR",
-                exchangeRate = l.exchangeRate,
-                debitForeign = l.debitForeign,
-                creditForeign = l.creditForeign,
-                debitBase = l.debitBase,
-                creditBase = l.creditBase,
-                note = l.note
+                exchangeRate = l.exchangeRate.toDouble(),
+                debitForeign = l.debitForeign.toDouble(),
+                creditForeign = l.creditForeign.toDouble(),
+                debitBase = l.debitBase.toDouble(),
+                creditBase = l.creditBase.toDouble(),
+                note = l.note,
+                exchangeRateDecimal = MoneyMath.formatDecimal(l.exchangeRate, 2),
+                debitForeignDecimal = MoneyMath.formatDecimal(l.debitForeign),
+                creditForeignDecimal = MoneyMath.formatDecimal(l.creditForeign),
+                debitBaseDecimal = MoneyMath.formatDecimal(l.debitBase),
+                creditBaseDecimal = MoneyMath.formatDecimal(l.creditBase)
             )
         }
+        val totDebBd = MoneyMath.sumBd(rawLines.map { it.debitBase }, 2)
+        val totCredBd = MoneyMath.sumBd(rawLines.map { it.creditBase }, 2)
         return OpeningBalanceBatchDto(
             id = batch.id,
             no = batch.no,
@@ -657,9 +703,11 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             reversalJournalEntryId = batch.reversalJournalEntryId,
             createdBy = batch.createdBy,
             postedAt = batch.postedAt,
-            totalDebitBase = MoneyMath.sum(lines.map { it.debitBase }),
-            totalCreditBase = MoneyMath.sum(lines.map { it.creditBase }),
-            lines = lines
+            totalDebitBase = totDebBd.toDouble(),
+            totalCreditBase = totCredBd.toDouble(),
+            lines = lines,
+            totalDebitBaseDecimal = MoneyMath.formatDecimal(totDebBd),
+            totalCreditBaseDecimal = MoneyMath.formatDecimal(totCredBd)
         )
     }
 
@@ -696,10 +744,17 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     acc
                 }
             }
-            val (curr, fxRate) = engine.resolveCurrencyAndRate(line.currencyId, line.exchangeRate)
-            val dF = if (line.debitForeign > 0.0) MoneyMath.round(line.debitForeign) else MoneyMath.round(line.debitBase)
-            val cF = if (line.creditForeign > 0.0) MoneyMath.round(line.creditForeign) else MoneyMath.round(line.creditBase)
-            if (dF < 0.0 || cF < 0.0 || (MoneyMath.isPositive(dF) && MoneyMath.isPositive(cF))) {
+            val reqFx = MoneyMath.bdOrNull(line.exchangeRateDecimal) ?: MoneyMath.bdExact(line.exchangeRate)
+            val (curr, fxRate) = engine.resolveCurrencyAndRateBd(line.currencyId, reqFx)
+            val dec = curr.decimalPlaces.coerceIn(0, 6)
+            val inDF = MoneyMath.bdOrNull(line.debitForeignDecimal) ?: MoneyMath.bdExact(line.debitForeign)
+            val inDB = MoneyMath.bdOrNull(line.debitBaseDecimal) ?: MoneyMath.bdExact(line.debitBase)
+            val inCF = MoneyMath.bdOrNull(line.creditForeignDecimal) ?: MoneyMath.bdExact(line.creditForeign)
+            val inCB = MoneyMath.bdOrNull(line.creditBaseDecimal) ?: MoneyMath.bdExact(line.creditBase)
+
+            val dF = if (inDF.compareTo(BigDecimal.ZERO) > 0) MoneyMath.round(inDF, dec) else MoneyMath.round2(inDB)
+            val cF = if (inCF.compareTo(BigDecimal.ZERO) > 0) MoneyMath.round(inCF, dec) else MoneyMath.round2(inCB)
+            if (dF.compareTo(BigDecimal.ZERO) < 0 || cF.compareTo(BigDecimal.ZERO) < 0 || (MoneyMath.isPositive(dF) && MoneyMath.isPositive(cF))) {
                 throw IllegalStateException("مبالغ السطر ${idx + 1} غير صالحة")
             }
             if (!MoneyMath.isPositive(dF) && !MoneyMath.isPositive(cF)) {
@@ -787,7 +842,6 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             val lines = dao.getOpeningBalanceLines(batch.id)
             if (lines.isEmpty()) throw IllegalStateException("لا توجد بنود للترحيل")
 
-            // Prevent duplicate opening balances in the same fiscal year for the same target
             val targetFyId = batch.fiscalYearId ?: period.fiscalYearId
             val postedBatches = dao.getOpeningBalanceBatches()
                 .filter { it.id != batch.id && it.status == "posted" && (it.fiscalYearId ?: targetFyId) == targetFyId }
@@ -808,14 +862,14 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 }
             }
 
-            val totalD = MoneyMath.sum(lines.map { it.debitBase })
-            val totalC = MoneyMath.sum(lines.map { it.creditBase })
+            val totalD = MoneyMath.sumBd(lines.map { it.debitBase }, 2)
+            val totalC = MoneyMath.sumBd(lines.map { it.creditBase }, 2)
             val jeLines = mutableListOf<JournalLineEntity>()
             val accounts = dao.getAccounts().associateBy { it.id }
 
             for (l in lines) {
                 val acc = accounts[l.accountId] ?: throw IllegalStateException("الحساب غير موجود")
-                val isForeign = l.currencyId != 1 && l.exchangeRate != 1.0
+                val isForeign = l.currencyId != 1 && l.exchangeRate.compareTo(BigDecimal.ONE) != 0
                 jeLines.add(
                     JournalLineEntity(
                         journalEntryId = 0,
@@ -826,8 +880,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         credit = l.creditBase,
                         currencyId = l.currencyId,
                         exchangeRate = l.exchangeRate,
-                        foreignDebit = if (isForeign) l.debitForeign else 0.0,
-                        foreignCredit = if (isForeign) l.creditForeign else 0.0,
+                        foreignDebit = if (isForeign) l.debitForeign else BigDecimal.ZERO,
+                        foreignCredit = if (isForeign) l.creditForeign else BigDecimal.ZERO,
                         customerId = l.customerId,
                         supplierId = l.supplierId,
                         note = l.note ?: "رصيد افتتاحي #${batch.no}"
@@ -835,10 +889,10 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 )
             }
 
-            val diff = MoneyMath.subtract(totalD, totalC)
-            if (!MoneyMath.isZero(diff)) {
+            val diff = MoneyMath.round2(totalD.subtract(totalC))
+            if (!MoneyMath.isZero2(diff)) {
                 if (!batch.autoOffsetEquity) {
-                    throw IllegalStateException("الأرصدة الافتتاحية غير متوازنة (المدين: $totalD، الدائن: $totalC)")
+                    throw IllegalStateException("الأرصدة الافتتاحية غير متوازنة (المدين: ${MoneyMath.formatDecimal(totalD)}، الدائن: ${MoneyMath.formatDecimal(totalC)})")
                 }
                 val offsetAcc = dao.getAccountBySystemKey("OPENING_EQUITY")
                     ?: dao.getAccountByCode("5103")
@@ -849,8 +903,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         accountId = offsetAcc.id,
                         accountCode = offsetAcc.code,
                         accountName = offsetAcc.name,
-                        debit = if (diff < 0) abs(diff) else 0.0,
-                        credit = if (diff > 0) diff else 0.0,
+                        debit = if (diff.compareTo(BigDecimal.ZERO) < 0) diff.abs() else BigDecimal.ZERO,
+                        credit = if (diff.compareTo(BigDecimal.ZERO) > 0) diff else BigDecimal.ZERO,
                         note = "مقابل تسوية الأرصدة الافتتاحية #${batch.no}"
                     )
                 )
@@ -875,22 +929,22 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 if (l.targetType == "CUSTOMER" && l.customerId != null) {
                     val cust = dao.getCustomerById(l.customerId)
                     if (cust != null) {
-                        val delta = MoneyMath.subtract(l.debitBase, l.creditBase)
+                        val delta = MoneyMath.round2(l.debitBase.subtract(l.creditBase))
                         dao.updateCustomer(
                             cust.copy(
-                                currentBalance = MoneyMath.add(cust.currentBalance, delta),
-                                openingBalance = MoneyMath.add(cust.openingBalance, delta)
+                                currentBalance = MoneyMath.round2(cust.currentBalance.add(delta)),
+                                openingBalance = MoneyMath.round2(cust.openingBalance.add(delta))
                             )
                         )
                     }
                 } else if (l.targetType == "SUPPLIER" && l.supplierId != null) {
                     val sup = dao.getSupplierById(l.supplierId)
                     if (sup != null) {
-                        val delta = MoneyMath.subtract(l.creditBase, l.debitBase)
+                        val delta = MoneyMath.round2(l.creditBase.subtract(l.debitBase))
                         dao.updateSupplier(
                             sup.copy(
-                                currentBalance = MoneyMath.add(sup.currentBalance, delta),
-                                openingBalance = MoneyMath.add(sup.openingBalance, delta)
+                                currentBalance = MoneyMath.round2(sup.currentBalance.add(delta)),
+                                openingBalance = MoneyMath.round2(sup.openingBalance.add(delta))
                             )
                         )
                     }
@@ -962,21 +1016,21 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             for (l in lines) {
                 if (l.targetType == "CUSTOMER" && l.customerId != null) {
                     dao.getCustomerById(l.customerId)?.let { c ->
-                        val delta = MoneyMath.subtract(l.debitBase, l.creditBase)
+                        val delta = MoneyMath.round2(l.debitBase.subtract(l.creditBase))
                         dao.updateCustomer(
                             c.copy(
-                                currentBalance = MoneyMath.subtract(c.currentBalance, delta),
-                                openingBalance = MoneyMath.subtract(c.openingBalance, delta)
+                                currentBalance = MoneyMath.round2(c.currentBalance.subtract(delta)),
+                                openingBalance = MoneyMath.round2(c.openingBalance.subtract(delta))
                             )
                         )
                     }
                 } else if (l.targetType == "SUPPLIER" && l.supplierId != null) {
                     dao.getSupplierById(l.supplierId)?.let { s ->
-                        val delta = MoneyMath.subtract(l.creditBase, l.debitBase)
+                        val delta = MoneyMath.round2(l.creditBase.subtract(l.debitBase))
                         dao.updateSupplier(
                             s.copy(
-                                currentBalance = MoneyMath.subtract(s.currentBalance, delta),
-                                openingBalance = MoneyMath.subtract(s.openingBalance, delta)
+                                currentBalance = MoneyMath.round2(s.currentBalance.subtract(delta)),
+                                openingBalance = MoneyMath.round2(s.openingBalance.subtract(delta))
                             )
                         )
                     }
@@ -1148,8 +1202,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         val unbalancedIds = mutableListOf<Int>()
         for (je in periodPostedJEs) {
             val lines = dao.getJournalLinesByEntry(je.id)
-            val d = MoneyMath.sum(lines.map { it.debit })
-            val c = MoneyMath.sum(lines.map { it.credit })
+            val d = MoneyMath.sumBd(lines.map { it.debit }, 2)
+            val c = MoneyMath.sumBd(lines.map { it.credit }, 2)
             if (!MoneyMath.areBalanced(d, c)) {
                 unbalancedIds.add(je.id)
             }
@@ -1157,10 +1211,10 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
 
         val allPostedIds = postedJEs.map { it.id }.toSet()
         val allPostedLines = dao.getAllJournalLines().filter { it.journalEntryId in allPostedIds }
-        val tbDebit = MoneyMath.sum(allPostedLines.map { it.debit })
-        val tbCredit = MoneyMath.sum(allPostedLines.map { it.credit })
-        val tbDiff = MoneyMath.subtract(tbDebit, tbCredit)
-        val tbBalanced = MoneyMath.isZero(tbDiff)
+        val tbDebit = MoneyMath.sumBd(allPostedLines.map { it.debit }, 2)
+        val tbCredit = MoneyMath.sumBd(allPostedLines.map { it.credit }, 2)
+        val tbDiff = MoneyMath.round2(tbDebit.subtract(tbCredit))
+        val tbBalanced = MoneyMath.isZero2(tbDiff)
 
         fun inRange(date: String) = date >= period.startDate && date <= period.endDate
         val draftSales = dao.getSalesInvoices().count { it.status == "draft" && inRange(it.date) }
@@ -1174,7 +1228,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         val blocking = mutableListOf<String>()
         if (period.status != "open") blocking.add("الفترة المالية مقفلة بالفعل")
         if (unbalancedIds.isNotEmpty()) blocking.add("يوجد ${unbalancedIds.size} قيود غير متوازنة داخل الفترة")
-        if (!tbBalanced) blocking.add("ميزان المراجعة العام غير متوازن بفارق $tbDiff ر.س")
+        if (!tbBalanced) blocking.add("ميزان المراجعة العام غير متوازن بفارق ${MoneyMath.formatDecimal(tbDiff)} ر.س")
 
         val warnings = mutableListOf<String>()
         val totalDrafts = draftSales + draftPurchases + draftJournals + draftReceipts + draftPayments + draftExpenses + draftOpenings
@@ -1187,7 +1241,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             periodName = period.name,
             canClose = blocking.isEmpty(),
             isTrialBalanceBalanced = tbBalanced,
-            trialBalanceDifference = tbDiff,
+            trialBalanceDifference = tbDiff.toDouble(),
             unbalancedJournalEntryIds = unbalancedIds,
             pendingDraftSalesCount = draftSales,
             pendingDraftPurchasesCount = draftPurchases,
@@ -1197,7 +1251,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             pendingDraftExpensesCount = draftExpenses,
             pendingDraftOpeningCount = draftOpenings,
             blockingReasons = blocking,
-            warnings = warnings
+            warnings = warnings,
+            trialBalanceDifferenceDecimal = MoneyMath.formatDecimal(tbDiff)
         )
     }
 
@@ -1253,8 +1308,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             val allJEs = dao.getJournalEntries().filter { it.status == "posted" || it.status == "reversed" }
             val fyJEIds = allJEs.filter { it.date >= fy.startDate && it.date <= fy.endDate }.map { it.id }.toSet()
             val allLines = dao.getAllJournalLines()
-            val tbD = MoneyMath.sum(allLines.filter { it.journalEntryId in allJEs.map { j -> j.id }.toSet() }.map { it.debit })
-            val tbC = MoneyMath.sum(allLines.filter { it.journalEntryId in allJEs.map { j -> j.id }.toSet() }.map { it.credit })
+            val tbD = MoneyMath.sumBd(allLines.filter { it.journalEntryId in allJEs.map { j -> j.id }.toSet() }.map { it.debit }, 2)
+            val tbC = MoneyMath.sumBd(allLines.filter { it.journalEntryId in allJEs.map { j -> j.id }.toSet() }.map { it.credit }, 2)
             if (!MoneyMath.areBalanced(tbD, tbC)) {
                 throw IllegalStateException("لا يمكن إقفال السنة المالية وميزان المراجعة غير متوازن")
             }
@@ -1273,45 +1328,43 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 var dBd = BigDecimal.ZERO
                 var cBd = BigDecimal.ZERO
                 for (al in accLines) {
-                    dBd = dBd.add(MoneyMath.bdExact(al.debit))
-                    cBd = cBd.add(MoneyMath.bdExact(al.credit))
+                    dBd = dBd.add(al.debit)
+                    cBd = cBd.add(al.credit)
                 }
                 val creditNetBd = MoneyMath.round2(cBd.subtract(dBd))
                 if (MoneyMath.isExactZero(creditNetBd)) continue
                 netProfitBd = netProfitBd.add(creditNetBd)
-                val creditNet = creditNetBd.toDouble()
                 if (creditNetBd > BigDecimal.ZERO) {
-                    // Credit balance (normal Revenue) -> debit to zero it out
                     closingLines.add(
                         JournalLineEntity(
                             journalEntryId = 0, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
-                            debit = creditNet, credit = 0.0, note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
+                            debit = creditNetBd, credit = BigDecimal.ZERO, note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
                         )
                     )
                 } else {
-                    // Debit balance (normal Expense or contra-revenue) -> credit to zero it out
                     closingLines.add(
                         JournalLineEntity(
                             journalEntryId = 0, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
-                            debit = 0.0, credit = creditNetBd.abs().toDouble(), note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
+                            debit = BigDecimal.ZERO, credit = creditNetBd.abs(), note = "إقفال حساب ${acc.name} بنهاية ${fy.code}"
                         )
                     )
                 }
             }
 
-            val netProfit = MoneyMath.round2Double(netProfitBd)
+            val netProfitRounded = MoneyMath.round2(netProfitBd)
+            val netProfit = netProfitRounded.toDouble()
             var closingJeId: Int? = null
             if (closingLines.isNotEmpty()) {
-                if (!MoneyMath.isZero(netProfit)) {
+                if (!MoneyMath.isZero2(netProfitRounded)) {
                     closingLines.add(
                         JournalLineEntity(
                             journalEntryId = 0,
                             accountId = retainedAcc.id,
                             accountCode = retainedAcc.code,
                             accountName = retainedAcc.name,
-                            debit = if (netProfit < 0) abs(netProfit) else 0.0,
-                            credit = if (netProfit > 0) netProfit else 0.0,
-                            note = if (netProfit >= 0) "ترحيل صافي ربح ${fy.code}" else "ترحيل صافي خسارة ${fy.code}"
+                            debit = if (netProfitRounded < BigDecimal.ZERO) netProfitRounded.abs() else BigDecimal.ZERO,
+                            credit = if (netProfitRounded > BigDecimal.ZERO) netProfitRounded else BigDecimal.ZERO,
+                            note = if (netProfitRounded >= BigDecimal.ZERO) "ترحيل صافي ربح ${fy.code}" else "ترحيل صافي خسارة ${fy.code}"
                         )
                     )
                 }
@@ -1372,9 +1425,9 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         (branchId == null || resolver!!.resolveDocumentBranch(it.branchId, it.warehouseId) == branchId)
                 }
             for (inv in invoices) {
-                val remForeign = MoneyMath.bdExact(inv.netAmount).subtract(MoneyMath.bdExact(inv.paidAmount)).max(BigDecimal.ZERO)
+                val remForeign = inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
                 if (MoneyMath.isExactZero(remForeign)) continue
-                val fx = if (inv.exchangeRate <= 0.0 || inv.exchangeRate.isNaN() || inv.exchangeRate.isInfinite()) BigDecimal.ONE else MoneyMath.bdExact(inv.exchangeRate)
+                val fx = if (inv.exchangeRate.compareTo(BigDecimal.ZERO) <= 0) BigDecimal.ONE else inv.exchangeRate
                 val remBase = remForeign.multiply(fx)
                 val cid = inv.customerId!!
                 val acc = rowsMap.getOrPut(cid) {
@@ -1393,9 +1446,9 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         (branchId == null || resolver!!.resolveDocumentBranch(it.branchId, it.warehouseId) == branchId)
                 }
             for (inv in invoices) {
-                val remForeign = MoneyMath.bdExact(inv.netAmount).subtract(MoneyMath.bdExact(inv.paidAmount)).max(BigDecimal.ZERO)
+                val remForeign = inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
                 if (MoneyMath.isExactZero(remForeign)) continue
-                val fx = if (inv.exchangeRate <= 0.0 || inv.exchangeRate.isNaN() || inv.exchangeRate.isInfinite()) BigDecimal.ONE else MoneyMath.bdExact(inv.exchangeRate)
+                val fx = if (inv.exchangeRate.compareTo(BigDecimal.ZERO) <= 0) BigDecimal.ONE else inv.exchangeRate
                 val remBase = remForeign.multiply(fx)
                 val sid = inv.supplierId
                 val acc = rowsMap.getOrPut(sid) {
@@ -1501,8 +1554,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 if (from != null && je.date < from) continue
                 if (to != null && je.date > to) continue
                 if (branchId != null && resolver!!.resolveJournalLine(l, je).effectiveBranchId != branchId) continue
-                inflow = inflow.add(MoneyMath.bdExact(l.debit))
-                outflow = outflow.add(MoneyMath.bdExact(l.credit))
+                inflow = inflow.add(l.debit)
+                outflow = outflow.add(l.credit)
             }
             val net = inflow.subtract(outflow)
             totIn = totIn.add(inflow)

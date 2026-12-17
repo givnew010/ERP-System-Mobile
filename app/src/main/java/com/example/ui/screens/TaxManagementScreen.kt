@@ -28,7 +28,16 @@ import com.example.ui.PermissionAction
 import com.example.ui.components.*
 import com.example.ui.hasPermission
 import com.example.ui.theme.*
+import com.example.util.MoneyMath
+import java.math.BigDecimal
 import java.util.Locale
+
+private fun formatTaxPct(rateDecimal: String?, fallbackRate: Double): String {
+    val bd = (MoneyMath.bdOrNull(rateDecimal) ?: MoneyMath.bd(fallbackRate))
+        .multiply(BigDecimal(100))
+        .stripTrailingZeros()
+    return if (bd.compareTo(BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
+}
 
 @Composable
 fun TaxManagementScreen(state: AccountingUiState, vm: AccountingViewModel) {
@@ -158,7 +167,8 @@ fun TaxManagementScreen(state: AccountingUiState, vm: AccountingViewModel) {
                                 effectiveTo = tc.effectiveTo,
                                 salesAccountId = tc.salesAccountId,
                                 purchaseAccountId = tc.purchaseAccountId,
-                                description = tc.description
+                                description = tc.description,
+                                rateDecimal = tc.rateDecimal
                             )
                         },
                         onDelete = { vm.deleteTaxConfig(tc.id) }
@@ -178,7 +188,7 @@ private fun TaxConfigCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val pctStr = String.format(Locale.US, "%.2f", tc.rate * 100.0).trimEnd('0').trimEnd('.')
+    val pctStr = formatTaxPct(tc.rateDecimal, tc.rate)
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -289,9 +299,7 @@ private fun TaxConfigEditorDialog(
     var code by remember { mutableStateOf(initial.code) }
     var name by remember { mutableStateOf(initial.name) }
     var ratePctStr by remember {
-        mutableStateOf(
-            String.format(Locale.US, "%.2f", initial.rate * 100.0).trimEnd('0').trimEnd('.')
-        )
+        mutableStateOf(formatTaxPct(initial.rateDecimal, initial.rate))
     }
     var taxType by remember { mutableStateOf(initial.taxType) }
     var calcMode by remember { mutableStateOf(initial.calculationMode) }
@@ -402,32 +410,36 @@ private fun TaxConfigEditorDialog(
             Button(
                 onClick = {
                     val cleanCode = code.trim().uppercase(Locale.US)
-                    val pct = if (isZeroType) 0.0 else ratePctStr.toDoubleOrNull()
+                    val pctBd = if (isZeroType) BigDecimal.ZERO else MoneyMath.bdOrNull(ratePctStr.trim())
                     when {
                         !cleanCode.matches(Regex("^[A-Z0-9_-]{2,24}$")) ->
                             localError = "الرمز يجب أن يتكون من 2-24 حرفاً إنجليزياً أو رقماً"
                         name.isBlank() ->
                             localError = "اسم الضريبة مطلوب"
-                        pct == null || pct < 0.0 || pct > 100.0 ->
+                        pctBd == null || pctBd < BigDecimal.ZERO || pctBd > BigDecimal(100) ->
                             localError = "النسبة يجب أن تكون بين 0 و 100"
                         effectiveFrom.isNotBlank() && effectiveTo.isNotBlank() && effectiveFrom > effectiveTo ->
                             localError = "تاريخ البداية يجب أن يسبق تاريخ النهاية"
-                        else -> onSave(
-                            initial.copy(
-                                code = cleanCode,
-                                name = name.trim(),
-                                rate = pct / 100.0,
-                                taxType = taxType,
-                                calculationMode = calcMode,
-                                isDefault = isDefault,
-                                isActive = isActive,
-                                effectiveFrom = effectiveFrom.ifBlank { null },
-                                effectiveTo = effectiveTo.ifBlank { null },
-                                salesAccountId = salesAccountId,
-                                purchaseAccountId = purchaseAccountId,
-                                description = description.trim().ifBlank { null }
+                        else -> {
+                            val rateBd = pctBd.divide(BigDecimal(100), 6, java.math.RoundingMode.HALF_UP).stripTrailingZeros()
+                            onSave(
+                                initial.copy(
+                                    code = cleanCode,
+                                    name = name.trim(),
+                                    rate = rateBd.toDouble(),
+                                    taxType = taxType,
+                                    calculationMode = calcMode,
+                                    isDefault = isDefault,
+                                    isActive = isActive,
+                                    effectiveFrom = effectiveFrom.ifBlank { null },
+                                    effectiveTo = effectiveTo.ifBlank { null },
+                                    salesAccountId = salesAccountId,
+                                    purchaseAccountId = purchaseAccountId,
+                                    description = description.trim().ifBlank { null },
+                                    rateDecimal = if (rateBd.compareTo(BigDecimal.ZERO) == 0) "0" else rateBd.toPlainString()
+                                )
                             )
-                        )
+                        }
                     }
                 },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("tax_save_button")

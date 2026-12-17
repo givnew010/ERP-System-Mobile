@@ -134,7 +134,8 @@ fun TaxReportsTab(
                     if (taxReport.byRate.isNotEmpty()) {
                         item { SectionHeader("التوزيع حسب الفئة الضريبية") }
                         items(taxReport.byRate) { r ->
-                            val pct = String.format(Locale.US, "%.2f", r.taxRate * 100.0).trimEnd('0').trimEnd('.')
+                            val pctBd = bdOrZero(r.taxRateDecimal, r.taxRate).multiply(BigDecimal(100)).stripTrailingZeros()
+                            val pct = if (pctBd.compareTo(BigDecimal.ZERO) == 0) "0" else pctBd.toPlainString()
                             val netRateBd = bdOrZero(r.netTaxAmountDecimal, r.netTaxAmount)
                             ReportRowCard(
                                 title = "${r.taxCode} - ${r.taxName} ($pct%)",
@@ -179,7 +180,8 @@ fun TaxReportsTab(
                         item { EmptySelectionHint("لا توجد مستندات ضريبية في النطاق المحدد.") }
                     } else {
                         items(taxReport.documents) { d ->
-                            val pct = String.format(Locale.US, "%.2f", d.taxRate * 100.0).trimEnd('0').trimEnd('.')
+                            val pctBd = bdOrZero(d.taxRateDecimal, d.taxRate).multiply(BigDecimal(100)).stripTrailingZeros()
+                            val pct = if (pctBd.compareTo(BigDecimal.ZERO) == 0) "0" else pctBd.toPlainString()
                             ReportRowCard(
                                 title = "${docTypeAr(d.sourceType)} #${d.documentNo} - ${d.partnerOrPayee}",
                                 subtitle = "${d.date} • ${d.taxCode} ($pct%) • خاضع: ${fmtDecimal(d.taxableAmountDecimal, d.taxableAmount)}",
@@ -235,15 +237,16 @@ fun TaxReportsTab(
                                     fontFamily = JetBrainsMonoFontFamily
                                 )
                             }
-                            val glScopeLabel = when {
-                                reconReport.glBalanceCheckApplied -> "فحص رصيد الأستاذ المحفوظ: مفعّل ومنطبق على الشهر الكامل"
-                                reconReport.glBalanceCheckSupported -> "فحص رصيد الأستاذ المحفوظ: غير منطبق لنطاق التصفية الجزئي/الفرعي"
-                                else -> "فحص رصيد الأستاذ المحفوظ: غير متاح في الوضع المحلي"
+                            val glScopeLabel = when (reconReport.glBalanceCheckStatus) {
+                                "APPLIED" -> "فحص رصيد الأستاذ المحفوظ: مفعّل ومنطبق"
+                                "SKIPPED_PARTIAL_OR_BRANCH_FILTER" -> "فحص رصيد الأستاذ المحفوظ: متخطى (${reconReport.glBalanceSkippedReason ?: "نطاق التصفية الجزئي أو الفرعي"})"
+                                else -> "فحص رصيد الأستاذ المحفوظ: غير متاح في الوضع المحلي (${reconReport.glBalanceSkippedReason ?: "UNSUPPORTED_LOCAL_MODE"})"
                             }
                             Text(
                                 glScopeLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("tax_recon_gl_balance_status")
                             )
                         }
                     }

@@ -4,7 +4,10 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createApp } from '../src/app';
-import { prisma, dec } from '../src/services/accountingService';
+import { prisma, dec, toBaseDec } from '../src/services/accountingService';
+import { computeLineTax } from '../src/services/taxPhase4Service';
+import { getTaxReconciliationReport } from '../src/services/reportingPhase4Service';
+import { BackendBranchResolver } from '../src/services/branchResolution';
 import { hashPassword } from '../src/utils/password';
 import { clearRateLimitStores } from '../src/middleware/rateLimit';
 
@@ -26,6 +29,7 @@ function loadSharedParityFixtures(): any {
  */
 test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity_fixtures.json contract', async () => {
   const fixtures = loadSharedParityFixtures();
+  assert.equal(fixtures.scenarios.length, 15, 'Shared parity fixture must define all 15 scenarios');
   const gp = fixtures.goldenPeriod;
   const np = gp.nonPrefixAccounts;
 
@@ -168,7 +172,7 @@ test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity
   p.warehouse = { findMany: async () => [{ id: 1, branchId: 1 }] };
   p.customer = { findMany: async () => [], findUnique: async () => null };
   p.supplier = { findMany: async () => [], findUnique: async () => null };
-  p.currency = { findMany: async () => [{ id: 1, code: 'SAR', name: 'ريال', isDefault: true, exchangeRate: dec(1) }] };
+  p.currency = { findMany: async () => [{ id: 1, code: 'SAR', name: 'ريال', isDefault: true, decimal: 2, exchangeRate: dec(1) }] };
   p.account = {
     findMany: async (args?: any) => {
       const where = args?.where;
@@ -249,7 +253,7 @@ test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity
 
     const qs = `fromDate=${gp.fromDate}&toDate=${gp.toDate}&branchId=${gp.branchId}`;
 
-    // 1. Tax Report (with non-61* systemTag & return fallback)
+    // 1. Tax Report (Scenario 01 & 06)
     const taxDto: any = await (await fetch(`${baseUrl}/reports/tax?${qs}`, { headers })).json();
     assert.equal(taxDto.netOutputTaxDecimal, gp.expected.taxReport.netOutputTaxDecimal);
     assert.equal(taxDto.netRecoverableInputTaxDecimal, gp.expected.taxReport.netRecoverableInputTaxDecimal);
@@ -258,7 +262,7 @@ test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity
       assert.equal(taxDto.byAccount.some((b: any) => b.accountCode === excluded), false);
     }
 
-    // 2. Tax Reconciliation Report
+    // 2. Tax Reconciliation Report (Scenario 01 & 14)
     const reconDto: any = await (await fetch(`${baseUrl}/reports/tax-reconciliation?${qs}`, { headers })).json();
     assert.equal(reconDto.isFullyReconciled, gp.expected.taxReconciliation.isFullyReconciled);
     assert.equal(reconDto.outputTaxGlBalanceDecimal, gp.expected.taxReconciliation.outputTaxGlBalanceDecimal);
@@ -269,6 +273,8 @@ test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity
     assert.equal(reconDto.hasBranchResolutionIssues, gp.expected.taxReconciliation.hasBranchResolutionIssues);
     assert.equal(reconDto.glBalanceCheckSupported, true);
     assert.equal(reconDto.glBalanceCheckApplied, false);
+    assert.equal(reconDto.glBalanceCheckStatus, 'SKIPPED_PARTIAL_OR_BRANCH_FILTER');
+    assert.ok(typeof reconDto.glBalanceSkippedReason === 'string' && reconDto.glBalanceSkippedReason.length > 0);
 
     // 3. Trial Balance & General Ledger & Account Ledger & Accounts Tree
     const tbDto: any = await (await fetch(`${baseUrl}/reports/trial-balance?${qs}`, { headers })).json();
@@ -314,7 +320,7 @@ test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity
     assert.ok(csvBody.includes(gp.expected.taxReconciliation.inputTaxGlBalanceDecimal));
     assert.ok(csvBody.includes(gp.expected.vat5InputLedger.closingBalanceDecimal));
 
-    // 6. Strict REST branchId HTTP 400 validation & empty-to-null parity across all endpoints
+    // 6. Strict REST branchId HTTP 400 validation & empty-to-null parity across all endpoints (Scenario 15)
     const strictEndpoints = [
       '/accounts',
       '/accounts/13/ledger',
@@ -342,3 +348,103 @@ test('Parity Contract: External HTTP routes match shared /fixtures/phase1_parity
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Parity Contract: Shared 15-scenario fixtures (KWD 3dp precision, empty period, reversal chains, glBalance status)', async () => {
+  const fixtures = loadSharedParityFixtures();
+  assert.equal(fixtures.scenarios.length, 15);
+
+  // Scenario 03: KWD 3-decimal + 0.05555 fractional tax rate + 6-decimal FX rate exact parity
+  const kwd = fixtures.kwdPrecision;
+  const line = computeLineTax(
+    {
+      quantity: kwd.quantityDecimal,
+      price: kwd.priceDecimal,
+      discount: kwd.discountDecimal,
+      taxRate: kwd.taxRateDecimal,
+      isInclusive: false,
+      isExempt: false,
+    },
+    kwd.decimalPlaces
+  );
+  assert.equal(line.effectiveRateDecimal, kwd.expectedEffectiveRateDecimal);
+  assert.equal(line.taxableAmountDecimal, kwd.expectedTaxableAmountDecimal);
+  assert.equal(line.taxAmountDecimal, kwd.expectedTaxAmountDecimal);
+  assert.equal(line.netAmountDecimal, kwd.expectedNetAmountDecimal);
+  const baseNet = toBaseDec(dec(line.netAmountDecimal), dec(kwd.exchangeRateDecimal), 2).toFixed(2);
+  assert.equal(baseNet, kwd.expectedBaseNetAmountDecimal);
+
+  // Scenario 04 & 14: Empty full-month period with empty glBalances -> APPLIED + exact "0.00" strings
+  const p = prisma as any;
+  p.account = {
+    findMany: async () => [
+      { id: 10, code: '6101', name: 'ضريبة المخرجات', type: 'LIABILITY', normalBalance: 'CREDIT', isLeaf: true, isActive: true, parentId: 2, systemTag: 'TAX_OUTPUT', systemAccountMap: { key: 'TAX_OUTPUT' } },
+      { id: 11, code: '6102', name: 'ضريبة المدخلات', type: 'ASSET', normalBalance: 'DEBIT', isLeaf: true, isActive: true, parentId: 2, systemTag: 'TAX_INPUT', systemAccountMap: { key: 'TAX_INPUT' } },
+    ],
+  };
+  p.taxConfig = { findMany: async () => [] };
+  p.branch = { findMany: async () => [{ id: 1, no: 1, name: 'الفرع الرئيسي' }] };
+  p.warehouse = { findMany: async () => [{ id: 1, branchId: 1 }] };
+  p.invoiceSales = { findMany: async () => [] };
+  p.salesReturn = { findMany: async () => [] };
+  p.invoicePurchase = { findMany: async () => [] };
+  p.purchaseReturn = { findMany: async () => [] };
+  p.expense = { findMany: async () => [] };
+  p.journalEntry = { findMany: async () => [] };
+  p.journalLine = { findMany: async () => [] };
+  p.glBalance = { findMany: async () => [] };
+  const emptyFull = await getTaxReconciliationReport({ fromDate: '2024-12-01', toDate: '2024-12-31' });
+  assert.equal(emptyFull.isFullyReconciled, true);
+  assert.equal(emptyFull.netGlPayableDecimal, '0.00');
+  assert.equal(emptyFull.glBalanceCheckStatus, 'APPLIED');
+  assert.equal(emptyFull.glBalanceSkippedReason, null);
+
+  // Scenario 08: All 10 reversal chain cases match shared reversalChainCases expectations
+  const jeFixtures = [
+    { id: 1000, sourceType: 'INVOICE_SALES', sourceId: 500, branchId: 2, reversalOfId: null, status: 'posted' },
+    { id: 1001, sourceType: 'REVERSAL', sourceId: 1000, branchId: null, reversalOfId: 1000, status: 'posted' },
+    { id: 1002, sourceType: 'REVERSAL', sourceId: 1001, branchId: null, reversalOfId: 1001, status: 'posted' },
+    { id: 1003, sourceType: 'REVERSAL', sourceId: 1002, branchId: null, reversalOfId: 1002, status: 'posted' },
+    { id: 1004, sourceType: 'REVERSAL', sourceId: 1003, branchId: null, reversalOfId: 1003, status: 'posted' },
+    { id: 1005, sourceType: 'REVERSAL', sourceId: 1004, branchId: null, reversalOfId: 1004, status: 'posted' },
+    { id: 1006, sourceType: 'REVERSAL', sourceId: 1005, branchId: null, reversalOfId: 1005, status: 'posted' },
+    { id: 1007, sourceType: 'REVERSAL', sourceId: 1007, branchId: null, reversalOfId: 1007, status: 'posted' },
+    { id: 1008, sourceType: 'REVERSAL', sourceId: 1009, branchId: null, reversalOfId: 1009, status: 'posted' },
+    { id: 1009, sourceType: 'REVERSAL', sourceId: 1008, branchId: null, reversalOfId: 1008, status: 'posted' },
+    { id: 1010, sourceType: 'REVERSAL', sourceId: 999999, branchId: null, reversalOfId: 999999, status: 'posted' },
+    { id: 1011, sourceType: 'REVERSAL', sourceId: 1000, branchId: 1, reversalOfId: 1000, status: 'posted' },
+    { id: 1012, sourceType: 'MANUAL', sourceId: 0, branchId: 2, reversalOfId: null, status: 'draft' },
+    { id: 1013, sourceType: 'REVERSAL', sourceId: 1012, branchId: null, reversalOfId: 1012, status: 'posted' },
+  ];
+  const resolver = new BackendBranchResolver({
+    warehouses: new Map([[1, { id: 1, branchId: 1 }], [2, { id: 2, branchId: 2 }]]),
+    salesBranches: new Map([[500, 2]]),
+    purchaseBranches: new Map(),
+    salesReturnBranches: new Map(),
+    purchaseReturnBranches: new Map(),
+    receiptBranches: new Map(),
+    paymentBranches: new Map(),
+    expenseBranches: new Map(),
+    adjustmentBranches: new Map(),
+    transferBranches: new Map(),
+    journalEntries: jeFixtures,
+  });
+  const byName: Record<string, number> = {
+    NONE: 1000,
+    LEVEL_1: 1001,
+    LEVEL_2: 1002,
+    DEPTH_5: 1005,
+    DEPTH_EXCEEDED: 1006,
+    DIRECT_CYCLE: 1007,
+    INDIRECT_CYCLE: 1008,
+    DANGLING_TARGET: 1010,
+    BRANCH_CONFLICT: 1011,
+    DRAFT_IN_CHAIN: 1013,
+  };
+  for (const c of fixtures.reversalChainCases) {
+    const je = jeFixtures.find((x) => x.id === byName[c.name])!;
+    const res = resolver.resolveJournalEntry(je);
+    assert.equal(res.effectiveBranchId, c.expectedBranchId, `Chain ${c.name} effectiveBranchId mismatch`);
+    assert.equal(res.issueCode, c.expectedIssueCode, `Chain ${c.name} issueCode mismatch`);
+  }
+});
+

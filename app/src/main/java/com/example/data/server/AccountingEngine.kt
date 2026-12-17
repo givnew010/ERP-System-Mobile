@@ -15,11 +15,11 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 class AccountingEngine(internal val db: AppDatabase) {
     internal val dao = db.dao()
@@ -28,9 +28,11 @@ class AccountingEngine(internal val db: AppDatabase) {
     val taxEngine = TaxEngine(db)
     val phase2: AccountingPhase2Engine by lazy { AccountingPhase2Engine(this) }
     val reporting: ReportingEngine by lazy { ReportingEngine(this) }
-    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi: Moshi = Moshi.Builder().add(BigDecimalJsonAdapter()).addLast(KotlinJsonAdapterFactory()).build()
     private val permListType = Types.newParameterizedType(List::class.java, SectionPermissionDto::class.java)
     private val permAdapter = moshi.adapter<List<SectionPermissionDto>>(permListType)
+
+    private fun fmtDec(v: BigDecimal, minScale: Int = 2): String = MoneyMath.formatDecimal(v, minScale)
 
     fun encodePermissions(list: List<SectionPermissionDto>): String {
         val normalized = if (list.isEmpty()) defaultAllPermissions() else list
@@ -145,21 +147,26 @@ class AccountingEngine(internal val db: AppDatabase) {
         return period
     }
 
-    suspend fun resolveCurrencyAndRate(currencyId: Int, requestedRate: Double?): Pair<CurrencyEntity, Double> {
+    suspend fun resolveCurrencyAndRateBd(currencyId: Int, requestedRate: BigDecimal?): Pair<CurrencyEntity, BigDecimal> {
         val currencies = dao.getCurrencies()
         val curr = currencies.firstOrNull { it.id == currencyId }
             ?: currencies.firstOrNull { it.isDefault }
-            ?: CurrencyEntity(id = 1, no = 1, code = "SAR", name = "ريال سعودي", symbol = "ر.س", decimalPlaces = 2, exchangeRate = 1.0, isDefault = true)
+            ?: CurrencyEntity(id = 1, no = 1, code = "SAR", name = "ريال سعودي", symbol = "ر.س", decimalPlaces = 2, exchangeRate = BigDecimal.ONE, isDefault = true)
         val rate = when {
-            requestedRate != null && requestedRate > 0.0 -> MoneyMath.roundFx(requestedRate)
-            requestedRate != null && requestedRate <= 0.0 -> throw IllegalStateException("سعر الصرف يجب أن يكون أكبر من صفر")
-            curr.isDefault -> 1.0
-            else -> MoneyMath.roundFx(if (curr.exchangeRate > 0.0) curr.exchangeRate else 1.0)
+            requestedRate != null && requestedRate > BigDecimal.ZERO -> MoneyMath.roundFx(requestedRate)
+            requestedRate != null && requestedRate <= BigDecimal.ZERO -> throw IllegalStateException("سعر الصرف يجب أن يكون أكبر من صفر")
+            curr.isDefault -> BigDecimal.ONE
+            else -> MoneyMath.roundFx(if (curr.exchangeRate > BigDecimal.ZERO) curr.exchangeRate else BigDecimal.ONE)
         }
-        if (curr.isDefault && abs(rate - 1.0) > 0.0001) {
+        if (curr.isDefault && rate.subtract(BigDecimal.ONE).abs() > BigDecimal("0.0001")) {
             throw IllegalStateException("سعر صرف العملة الأساسية يجب أن يساوي 1.0")
         }
         return curr to rate
+    }
+
+    suspend fun resolveCurrencyAndRate(currencyId: Int, requestedRate: Double?): Pair<CurrencyEntity, Double> {
+        val (curr, rateBd) = resolveCurrencyAndRateBd(currencyId, requestedRate?.let { MoneyMath.bdExact(it) })
+        return curr to rateBd.toDouble()
     }
 
     suspend fun ensurePhase2Defaults() {
@@ -310,9 +317,9 @@ class AccountingEngine(internal val db: AppDatabase) {
         )
 
         // Currencies
-        dao.insertCurrency(CurrencyEntity(no = 1, code = "SAR", name = "ريال سعودي", symbol = "ر.س", decimalPlaces = 2, exchangeRate = 1.0, isDefault = true))
-        dao.insertCurrency(CurrencyEntity(no = 2, code = "USD", name = "دولار أمريكي", symbol = "$", decimalPlaces = 2, exchangeRate = 3.75, isDefault = false))
-        dao.insertCurrency(CurrencyEntity(no = 3, code = "EUR", name = "يورو", symbol = "€", decimalPlaces = 2, exchangeRate = 4.05, isDefault = false))
+        dao.insertCurrency(CurrencyEntity(no = 1, code = "SAR", name = "ريال سعودي", symbol = "ر.س", decimalPlaces = 2, exchangeRate = BigDecimal.ONE, isDefault = true))
+        dao.insertCurrency(CurrencyEntity(no = 2, code = "USD", name = "دولار أمريكي", symbol = "$", decimalPlaces = 2, exchangeRate = BigDecimal("3.75"), isDefault = false))
+        dao.insertCurrency(CurrencyEntity(no = 3, code = "EUR", name = "يورو", symbol = "€", decimalPlaces = 2, exchangeRate = BigDecimal("4.05"), isDefault = false))
 
         // Users (hashed via PBKDF2-SHA256 with unique random salts)
         dao.insertUser(
@@ -392,9 +399,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                 address = "الرياض - حي الملز",
                 taxNumber = "300112233445503",
                 customerType = "شركات",
-                openingBalance = 5000.0,
+                openingBalance = BigDecimal("5000.00"),
                 balanceType = "debit",
-                currentBalance = 5000.0
+                currentBalance = BigDecimal("5000.00")
             )
         ).toInt()
         dao.insertCustomer(
@@ -405,9 +412,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                 email = "sales@alnokhba.sa",
                 address = "جدة - طريق المدينة",
                 customerType = "مؤسسات",
-                openingBalance = 0.0,
+                openingBalance = BigDecimal.ZERO,
                 balanceType = "debit",
-                currentBalance = 0.0
+                currentBalance = BigDecimal.ZERO
             )
         )
 
@@ -419,9 +426,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                 email = "supply@moderntech.sa",
                 address = "الرياض - العليا",
                 supplierType = "مورد جملة",
-                openingBalance = 2500.0,
+                openingBalance = BigDecimal("2500.00"),
                 balanceType = "credit",
-                currentBalance = 2500.0
+                currentBalance = BigDecimal("2500.00")
             )
         ).toInt()
         dao.insertSupplier(
@@ -432,9 +439,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                 email = "orders@arabiasupply.sa",
                 address = "الدمام - المنطقة الصناعية",
                 supplierType = "مصنع",
-                openingBalance = 0.0,
+                openingBalance = BigDecimal.ZERO,
                 balanceType = "credit",
-                currentBalance = 0.0
+                currentBalance = BigDecimal.ZERO
             )
         )
 
@@ -454,14 +461,18 @@ class AccountingEngine(internal val db: AppDatabase) {
             val pid = dao.insertProduct(
                 ProductEntity(no = no, name = name, barcode = barcode, categoryId = catId, isStopped = false, notes = "منتج معتمد")
             ).toInt()
+            val purchBd = MoneyMath.bd(purchP)
+            val saleBd = MoneyMath.bd(saleP)
+            val boxSaleBd = MoneyMath.bd(boxSaleP)
+            val boxPurchBd = MoneyMath.bd(boxPurchP)
             val sid = dao.insertProductStock(
-                ProductStockEntity(productId = pid, warehouseId = whMainId, quantity = qty, avgCostBase = purchP, updatedAt = nowTimestamp())
+                ProductStockEntity(productId = pid, warehouseId = whMainId, quantity = MoneyMath.bd(qty), avgCostBase = purchBd, updatedAt = nowTimestamp())
             ).toInt()
             dao.insertProductUnit(
-                ProductUnitEntity(productStockId = sid, unitId = uPiece, isBaseUnit = true, factor = 1.0, salePrice = saleP, purchasePrice = purchP, costPrice = purchP)
+                ProductUnitEntity(productStockId = sid, unitId = uPiece, isBaseUnit = true, factor = BigDecimal.ONE, salePrice = saleBd, purchasePrice = purchBd, costPrice = purchBd)
             )
             dao.insertProductUnit(
-                ProductUnitEntity(productStockId = sid, unitId = uBox, isBaseUnit = false, factor = boxFactor, salePrice = boxSaleP, purchasePrice = boxPurchP, costPrice = boxPurchP)
+                ProductUnitEntity(productStockId = sid, unitId = uBox, isBaseUnit = false, factor = MoneyMath.bd(boxFactor), salePrice = boxSaleBd, purchasePrice = boxPurchBd, costPrice = boxPurchBd)
             )
             return pid to sid
         }
@@ -492,9 +503,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                 postedAt = nowTimestamp()
             )
         ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeInit, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 50000.0, credit = 0.0, branchId = 1, note = "رصيد افتتاحي للصندوق"))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeInit, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 24480.0, credit = 0.0, branchId = 1, note = "قيمة المخزون الافتتاحي"))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeInit, accountId = capAcc.id, accountCode = capAcc.code, accountName = capAcc.name, debit = 0.0, credit = 74480.0, branchId = 1, note = "رأس مال التأسيس"))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeInit, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("50000.00"), credit = BigDecimal.ZERO, branchId = 1, note = "رصيد افتتاحي للصندوق"))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeInit, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = BigDecimal("24480.00"), credit = BigDecimal.ZERO, branchId = 1, note = "قيمة المخزون الافتتاحي"))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeInit, accountId = capAcc.id, accountCode = capAcc.code, accountName = capAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("74480.00"), branchId = 1, note = "رأس مال التأسيس"))
 
         // Initial posted Sales Invoice & Purchase Invoice so reports are rich immediately
         val pInvId = savePurchaseInvoice(
@@ -578,34 +589,50 @@ class AccountingEngine(internal val db: AppDatabase) {
                         unitId = pu.unitId,
                         unitName = units[pu.unitId]?.name ?: "",
                         isBaseUnit = pu.isBaseUnit,
-                        factor = pu.factor,
-                        salePrice = pu.salePrice,
-                        purchasePrice = pu.purchasePrice,
-                        costPrice = pu.costPrice
+                        factor = pu.factor.toDouble(),
+                        salePrice = pu.salePrice.toDouble(),
+                        purchasePrice = pu.purchasePrice.toDouble(),
+                        costPrice = pu.costPrice.toDouble(),
+                        factorDecimal = fmtDec(pu.factor, 0),
+                        salePriceDecimal = fmtDec(pu.salePrice, 2),
+                        purchasePriceDecimal = fmtDec(pu.purchasePrice, 2),
+                        costPriceDecimal = fmtDec(pu.costPrice, 2)
                     )
                 }
             } else emptyList()
 
             val whStockDtos = prodStocks.mapNotNull { st ->
                 val w = warehouses[st.warehouseId] ?: return@mapNotNull null
-                val avg = inventory.effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
-                val activeBatchCnt = batches.count { it.productId == p.id && it.warehouseId == st.warehouseId && it.remainingQtyBase > 0.0001 && it.status != "BLOCKED" }
+                val avgBd = inventory.effectiveAvgCostBd(st, pUnits.filter { it.productStockId == st.id })
+                val activeBatchCnt = batches.count { it.productId == p.id && it.warehouseId == st.warehouseId && it.remainingQtyBase > BigDecimal("0.0001") && it.status != "BLOCKED" }
+                val qtyScaled = MoneyMath.round(st.quantity, 4)
+                val avgScaled = MoneyMath.round(avgBd, 6)
+                val valScaled = InventoryMath.computeLineValue(st.quantity, avgBd)
                 ProductWarehouseStockDto(
                     productStockId = st.id,
                     warehouseId = st.warehouseId,
                     warehouseCode = w.code.ifBlank { "WH-${w.no.toString().padStart(3, '0')}" },
                     warehouseName = w.name,
                     isWarehouseActive = w.isActive,
-                    quantity = MoneyMath.round(st.quantity, 4),
-                    avgCostBase = MoneyMath.round(avg, 6),
-                    valuation = InventoryMath.computeLineValue(st.quantity, avg),
-                    activeBatchesCount = activeBatchCnt
+                    quantity = qtyScaled.toDouble(),
+                    avgCostBase = avgScaled.toDouble(),
+                    valuation = valScaled.toDouble(),
+                    activeBatchesCount = activeBatchCnt,
+                    quantityDecimal = fmtDec(qtyScaled, 2),
+                    avgCostBaseDecimal = fmtDec(avgScaled, 2),
+                    valuationDecimal = fmtDec(valScaled, 2)
                 )
             }
-            val totalQtyAll = MoneyMath.sum(whStockDtos.map { it.quantity }, 4)
-            val primaryAvg = primaryStock?.let { inventory.effectiveAvgCost(it, pUnits.filter { u -> u.productStockId == it.id }) }
-                ?: whStockDtos.firstOrNull()?.avgCostBase ?: 0.0
-            val activeBatches = batches.filter { it.productId == p.id && it.remainingQtyBase > 0.0001 && it.status != "BLOCKED" }
+            val totalQtyAllBd = MoneyMath.sumBd(
+                prodStocks.filter { warehouses[it.warehouseId] != null }.map { MoneyMath.round(it.quantity, 4) },
+                4
+            )
+            val primaryQtyBd = MoneyMath.round(primaryStock?.quantity ?: BigDecimal.ZERO, 4)
+            val primaryAvgBd = primaryStock?.let { inventory.effectiveAvgCostBd(it, pUnits.filter { u -> u.productStockId == it.id }) }
+                ?: whStockDtos.firstOrNull()?.let { MoneyMath.bdOrNull(it.avgCostBaseDecimal) ?: MoneyMath.bdExact(it.avgCostBase) }
+                ?: BigDecimal.ZERO
+            val primaryAvgScaled = MoneyMath.round(primaryAvgBd, 6)
+            val activeBatches = batches.filter { it.productId == p.id && it.remainingQtyBase > BigDecimal("0.0001") && it.status != "BLOCKED" }
             val earliestExp = activeBatches.mapNotNull { it.expiryDate?.takeIf { d -> d.isNotBlank() } }.minOrNull() ?: p.expiryDate
 
             ProductDto(
@@ -618,14 +645,14 @@ class AccountingEngine(internal val db: AppDatabase) {
                 warehouseId = primaryStock?.warehouseId ?: 1,
                 warehouseName = wh?.name ?: "المستودع الرئيسي",
                 productStockId = primaryStock?.id ?: 0,
-                currentQuantity = MoneyMath.round(primaryStock?.quantity ?: 0.0, 4),
-                totalQuantityAllWarehouses = totalQtyAll,
-                avgCostBase = MoneyMath.round(primaryAvg, 6),
+                currentQuantity = primaryQtyBd.toDouble(),
+                totalQuantityAllWarehouses = totalQtyAllBd.toDouble(),
+                avgCostBase = primaryAvgScaled.toDouble(),
                 unitPrecision = p.unitPrecision,
                 trackBatch = p.trackBatch,
                 trackExpiry = p.trackExpiry,
                 allowNegativeStock = p.allowNegativeStock,
-                minStockLevel = p.minStockLevel,
+                minStockLevel = p.minStockLevel.toDouble(),
                 isStopped = p.isStopped,
                 expiryDate = p.expiryDate,
                 notes = p.notes,
@@ -634,7 +661,11 @@ class AccountingEngine(internal val db: AppDatabase) {
                 units = unitDtos,
                 warehouseStocks = whStockDtos,
                 activeBatchesCount = activeBatches.size,
-                earliestExpiryDate = earliestExp
+                earliestExpiryDate = earliestExp,
+                currentQuantityDecimal = fmtDec(primaryQtyBd, 2),
+                totalQuantityAllWarehousesDecimal = fmtDec(totalQtyAllBd, 2),
+                avgCostBaseDecimal = fmtDec(primaryAvgScaled, 2),
+                minStockLevelDecimal = fmtDec(p.minStockLevel, 2)
             )
         }
     }
@@ -644,6 +675,9 @@ class AccountingEngine(internal val db: AppDatabase) {
         if (cleanName.isBlank()) throw IllegalStateException("اسم الصنف مطلوب")
         val cleanBarcode = inventory.validateUniqueBarcode(dto.barcode, dto.id)
         val safePrecision = dto.unitPrecision.coerceIn(0, 6)
+        val minStockBd = (MoneyMath.bdOrNull(dto.minStockLevelDecimal) ?: MoneyMath.bdExact(dto.minStockLevel)).max(BigDecimal.ZERO)
+        val currentQtyBd = MoneyMath.bdOrNull(dto.currentQuantityDecimal) ?: MoneyMath.bdExact(dto.currentQuantity)
+        val avgCostBd = MoneyMath.bdOrNull(dto.avgCostBaseDecimal) ?: MoneyMath.bdExact(dto.avgCostBase)
         val no = if (dto.id > 0) {
             dao.getProductById(dto.id)?.no ?: if (dto.no > 0) dto.no else nextSeq("product", 1001)
         } else {
@@ -664,7 +698,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     trackBatch = dto.trackBatch,
                     trackExpiry = dto.trackExpiry,
                     allowNegativeStock = dto.allowNegativeStock,
-                    minStockLevel = dto.minStockLevel.coerceAtLeast(0.0),
+                    minStockLevel = minStockBd,
                     taxConfigId = dto.taxConfigId,
                     isTaxExempt = dto.isTaxExempt
                 )
@@ -684,7 +718,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     trackBatch = dto.trackBatch,
                     trackExpiry = dto.trackExpiry,
                     allowNegativeStock = dto.allowNegativeStock,
-                    minStockLevel = dto.minStockLevel.coerceAtLeast(0.0),
+                    minStockLevel = minStockBd,
                     taxConfigId = dto.taxConfigId,
                     isTaxExempt = dto.isTaxExempt
                 )
@@ -696,30 +730,35 @@ class AccountingEngine(internal val db: AppDatabase) {
             ProductUnitDto(unitId = 1, isBaseUnit = true, factor = 1.0, salePrice = 100.0, purchasePrice = 70.0, costPrice = 70.0)
         )
         val baseUnitDto = unitsToSave.firstOrNull { it.isBaseUnit } ?: unitsToSave.first()
-        val initialBaseCost = when {
-            baseUnitDto.costPrice > 0.0 -> MoneyMath.divide(baseUnitDto.costPrice, if (baseUnitDto.factor > 0) baseUnitDto.factor else 1.0, 6)
-            baseUnitDto.purchasePrice > 0.0 -> MoneyMath.divide(baseUnitDto.purchasePrice, if (baseUnitDto.factor > 0) baseUnitDto.factor else 1.0, 6)
-            dto.avgCostBase > 0.0 -> dto.avgCostBase
-            else -> 0.0
+        val baseCostPriceBd = MoneyMath.bdOrNull(baseUnitDto.costPriceDecimal) ?: MoneyMath.bdExact(baseUnitDto.costPrice)
+        val basePurchPriceBd = MoneyMath.bdOrNull(baseUnitDto.purchasePriceDecimal) ?: MoneyMath.bdExact(baseUnitDto.purchasePrice)
+        val rawBaseFactorBd = MoneyMath.bdOrNull(baseUnitDto.factorDecimal) ?: MoneyMath.bdExact(baseUnitDto.factor)
+        val baseFactorBd = if (rawBaseFactorBd > BigDecimal.ZERO) rawBaseFactorBd else BigDecimal.ONE
+        val initialBaseCostBd = when {
+            baseCostPriceBd > BigDecimal.ZERO -> baseCostPriceBd.divide(baseFactorBd, 6, RoundingMode.HALF_UP)
+            basePurchPriceBd > BigDecimal.ZERO -> basePurchPriceBd.divide(baseFactorBd, 6, RoundingMode.HALF_UP)
+            avgCostBd > BigDecimal.ZERO -> avgCostBd
+            else -> BigDecimal.ZERO
         }
 
         val stock = dao.getStock(pid, whId)
+        val eps = BigDecimal("0.000001")
         val stockId = if (stock == null) {
             dao.insertProductStock(
                 ProductStockEntity(
                     productId = pid,
                     warehouseId = whId,
-                    quantity = dto.currentQuantity,
-                    avgCostBase = initialBaseCost,
+                    quantity = currentQtyBd,
+                    avgCostBase = initialBaseCostBd,
                     updatedAt = nowTimestamp()
                 )
             ).toInt()
         } else {
-            if (dto.id == 0 || stock.avgCostBase <= 0.000001) {
+            if (dto.id == 0 || stock.avgCostBase <= eps) {
                 dao.updateProductStock(
                     stock.copy(
-                        quantity = if (dto.id == 0) dto.currentQuantity else stock.quantity,
-                        avgCostBase = if (stock.avgCostBase <= 0.000001) initialBaseCost else stock.avgCostBase,
+                        quantity = if (dto.id == 0) currentQtyBd else stock.quantity,
+                        avgCostBase = if (stock.avgCostBase <= eps) initialBaseCostBd else stock.avgCostBase,
                         updatedAt = nowTimestamp()
                     )
                 )
@@ -729,15 +768,21 @@ class AccountingEngine(internal val db: AppDatabase) {
 
         dao.deleteProductUnitsByStock(stockId)
         for (u in unitsToSave) {
+            val fRaw = MoneyMath.bdOrNull(u.factorDecimal) ?: MoneyMath.bdExact(u.factor)
+            val fBd = if (fRaw > BigDecimal.ZERO) fRaw else BigDecimal.ONE
+            val saleBd = MoneyMath.bdOrNull(u.salePriceDecimal) ?: MoneyMath.bdExact(u.salePrice)
+            val purchBd = MoneyMath.bdOrNull(u.purchasePriceDecimal) ?: MoneyMath.bdExact(u.purchasePrice)
+            val costRaw = MoneyMath.bdOrNull(u.costPriceDecimal) ?: MoneyMath.bdExact(u.costPrice)
+            val costBd = if (costRaw > BigDecimal.ZERO) costRaw else purchBd
             dao.insertProductUnit(
                 ProductUnitEntity(
                     productStockId = stockId,
                     unitId = u.unitId,
                     isBaseUnit = u.isBaseUnit,
-                    factor = if (u.factor > 0) u.factor else 1.0,
-                    salePrice = u.salePrice,
-                    purchasePrice = u.purchasePrice,
-                    costPrice = if (u.costPrice > 0) u.costPrice else u.purchasePrice
+                    factor = fBd,
+                    salePrice = saleBd,
+                    purchasePrice = purchBd,
+                    costPrice = costBd
                 )
             )
         }
@@ -754,8 +799,9 @@ class AccountingEngine(internal val db: AppDatabase) {
         }
         val wh = inventory.requireActiveWarehouse(dto.warehouseId)
         val dateStr = dto.date.ifBlank { today() }
-        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
-        val dec = curr.decimalPlaces.coerceIn(0, 4)
+        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
+        val dec = curr.decimalPlaces.coerceIn(0, 6)
         val no = if (dto.id > 0) {
             dao.getSalesInvoiceById(dto.id)?.no ?: if (dto.no > 0) dto.no else nextSeq("sales_invoice", 101)
         } else {
@@ -763,40 +809,25 @@ class AccountingEngine(internal val db: AppDatabase) {
         }
         val customer = dto.customerId?.let { dao.getCustomerById(it) }
         val partnerExempt = customer?.isTaxExempt == true
+        val reqRateBd = MoneyMath.resolveOptionalDtoDecimal(dto.taxRate, dto.taxRateDecimal)
         val headerProfile = taxEngine.resolveHeaderProfile(
             documentDate = dateStr,
             requestedTaxConfigId = dto.taxConfigId,
             requestedTaxCode = dto.taxCode,
-            requestedRate = dto.taxRate,
+            requestedRate = reqRateBd?.toDouble(),
+            requestedRateBd = reqRateBd,
             requestedInclusive = dto.isTaxInclusive,
             requestedExempt = dto.isTaxExempt,
             partnerIsTaxExempt = partnerExempt
         )
-        val (taxAggRaw, lineProfiles) = taxEngine.computeInvoiceLinesTax(
+        val (taxAgg, lineProfiles) = taxEngine.computeInvoiceLinesTax(
             documentDate = dateStr,
             headerProfile = headerProfile,
             partnerIsTaxExempt = partnerExempt,
-            items = dto.items
-        )
-        val taxAgg = if (dec == 2) taxAggRaw else TaxMath.aggregateDocumentLines(
-            dto.items.mapIndexed { idx, item ->
-                val lp = lineProfiles[idx]
-                LineTaxInput(
-                    quantity = item.quantity,
-                    price = item.price,
-                    discount = item.discount,
-                    taxRate = lp.rate,
-                    isInclusive = lp.isInclusive,
-                    isExempt = lp.isExempt,
-                    taxType = lp.taxType,
-                    taxConfigId = lp.taxConfigId,
-                    taxCode = lp.code,
-                    taxName = lp.name
-                )
-            },
+            items = dto.items,
             decimals = dec
         )
-        val baseNet = MoneyMath.toBase(taxAgg.netAmount, fxRate)
+        val baseNetBd = MoneyMath.toBase(taxAgg.netAmountBd, fxRateBd)
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
         val whBranchId = wh.branchId ?: dto.branchId ?: 1
 
@@ -810,23 +841,23 @@ class AccountingEngine(internal val db: AppDatabase) {
                 customerId = dto.customerId,
                 warehouseId = dto.warehouseId,
                 currencyId = curr.id,
-                exchangeRate = fxRate,
+                exchangeRate = fxRateBd,
                 branchId = whBranchId,
-                totalAmount = taxAgg.totalAmount,
-                discountTotal = taxAgg.discountTotal,
+                totalAmount = taxAgg.totalAmountBd,
+                discountTotal = taxAgg.discountTotalBd,
                 taxConfigId = headerProfile.taxConfigId,
                 taxCode = headerProfile.code,
                 taxName = headerProfile.name,
-                taxRate = headerProfile.rate,
+                taxRate = headerProfile.rateBd,
                 taxType = headerProfile.taxType,
                 taxCalculationMode = headerProfile.calculationMode,
                 isTaxInclusive = headerProfile.isInclusive,
                 isTaxExempt = headerProfile.isExempt,
-                taxableAmount = taxAgg.taxableAmount,
-                taxAmount = taxAgg.taxAmount,
-                netAmount = taxAgg.netAmount,
-                baseNetAmount = baseNet,
-                paidAmount = 0.0,
+                taxableAmount = taxAgg.taxableAmountBd,
+                taxAmount = taxAgg.taxAmountBd,
+                netAmount = taxAgg.netAmountBd,
+                baseNetAmount = baseNetBd,
+                paidAmount = BigDecimal.ZERO,
                 financialPeriodId = periodId,
                 note = dto.note
             )
@@ -840,7 +871,12 @@ class AccountingEngine(internal val db: AppDatabase) {
 
             dto.items.forEachIndexed { idx, item ->
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
-                val validatedQty = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية البيع (${prod.name})")
+                val rawQtyBd = MoneyMath.resolveDtoDecimal(item.quantity, item.quantityDecimal)
+                val validatedQtyBd = InventoryMath.requirePositivePrecision(rawQtyBd, prod.unitPrecision, "كمية البيع (${prod.name})")
+                val rawFactorBd = MoneyMath.resolveDtoDecimal(item.factor, item.factorDecimal)
+                val factorBd = if (rawFactorBd > BigDecimal.ZERO) rawFactorBd else BigDecimal.ONE
+                val priceBd = MoneyMath.resolveDtoDecimal(item.price, item.priceDecimal)
+                val discBd = MoneyMath.resolveDtoDecimal(item.discount, item.discountDecimal)
                 val stock = inventory.ensureStockWithUnits(item.productId, dto.warehouseId)
                 val lineRes = taxAgg.lines[idx]
                 val lp = lineProfiles[idx]
@@ -851,18 +887,18 @@ class AccountingEngine(internal val db: AppDatabase) {
                         productId = item.productId,
                         productName = item.productName.ifBlank { prod.name },
                         unitName = item.unitName.ifBlank { "حبة" },
-                        factor = if (item.factor > 0) item.factor else 1.0,
-                        quantity = validatedQty,
-                        price = item.price,
-                        discount = item.discount,
+                        factor = factorBd,
+                        quantity = validatedQtyBd,
+                        price = priceBd,
+                        discount = discBd,
                         taxConfigId = lp.taxConfigId,
                         taxCode = lp.code,
-                        taxRate = lineRes.effectiveRate,
+                        taxRate = lineRes.effectiveRateBd,
                         taxType = lineRes.taxType,
                         isTaxInclusive = lineRes.isInclusive,
                         isTaxExempt = lineRes.isExempt,
-                        taxableAmount = lineRes.taxableAmount,
-                        taxAmount = lineRes.taxAmount,
+                        taxableAmount = lineRes.taxableAmountBd,
+                        taxAmount = lineRes.taxAmountBd,
                         batchId = item.batchId,
                         batchNo = item.batchNo,
                         expiryDate = item.expiryDate
@@ -879,6 +915,7 @@ class AccountingEngine(internal val db: AppDatabase) {
         val inv = dao.getSalesInvoiceById(id) ?: throw IllegalStateException("الفاتورة غير موجودة")
         val cust = inv.customerId?.let { dao.getCustomerById(it) }
         val curr = dao.getCurrencies().firstOrNull { it.id == inv.currencyId }
+        val dec = (curr?.decimalPlaces ?: 2).coerceIn(0, 6)
         val items = dao.getSalesInvoiceItems(inv.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -886,28 +923,35 @@ class AccountingEngine(internal val db: AppDatabase) {
                 productId = it.productId,
                 productName = it.productName,
                 unitName = it.unitName,
-                factor = it.factor,
-                quantity = it.quantity,
-                price = it.price,
-                discount = it.discount,
+                factor = it.factor.toDouble(),
+                quantity = it.quantity.toDouble(),
+                price = it.price.toDouble(),
+                discount = it.discount.toDouble(),
                 taxConfigId = it.taxConfigId,
                 taxCode = it.taxCode,
-                taxRate = it.taxRate,
+                taxRate = it.taxRate.toDouble(),
                 taxType = it.taxType,
                 isTaxInclusive = it.isTaxInclusive,
                 isTaxExempt = it.isTaxExempt,
-                taxableAmount = it.taxableAmount,
-                taxAmount = it.taxAmount,
+                taxableAmount = it.taxableAmount.toDouble(),
+                taxAmount = it.taxAmount.toDouble(),
                 batchId = it.batchId,
                 batchNo = it.batchNo,
-                expiryDate = it.expiryDate
+                expiryDate = it.expiryDate,
+                factorDecimal = fmtDec(it.factor, 0),
+                quantityDecimal = fmtDec(it.quantity, 0),
+                priceDecimal = fmtDec(it.price, dec),
+                discountDecimal = fmtDec(it.discount, dec),
+                taxRateDecimal = fmtDec(it.taxRate, 0),
+                taxableAmountDecimal = fmtDec(it.taxableAmount, dec),
+                taxAmountDecimal = fmtDec(it.taxAmount, dec)
             )
         }
-        val baseNet = if (inv.baseNetAmount > 0.0) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
-        val remaining = if (inv.paymentType == "credit" && inv.status == "posted") {
-            MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
-        } else 0.0
-        val effectiveTaxable = if (inv.taxableAmount > 0.0) inv.taxableAmount else MoneyMath.subtract(inv.netAmount, inv.taxAmount).coerceAtLeast(0.0)
+        val baseNetBd = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
+        val remainingBd = if (inv.paymentType == "credit" && inv.status == "posted") {
+            inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
+        } else BigDecimal.ZERO
+        val effectiveTaxableBd = if (inv.taxableAmount > BigDecimal.ZERO) inv.taxableAmount else inv.netAmount.subtract(inv.taxAmount).max(BigDecimal.ZERO)
         return SalesInvoiceDto(
             id = inv.id,
             no = inv.no,
@@ -919,27 +963,37 @@ class AccountingEngine(internal val db: AppDatabase) {
             warehouseId = inv.warehouseId,
             currencyId = inv.currencyId,
             currencyCode = curr?.code ?: "SAR",
-            exchangeRate = inv.exchangeRate,
-            totalAmount = inv.totalAmount,
-            discountTotal = inv.discountTotal,
+            exchangeRate = inv.exchangeRate.toDouble(),
+            totalAmount = inv.totalAmount.toDouble(),
+            discountTotal = inv.discountTotal.toDouble(),
             taxConfigId = inv.taxConfigId,
             taxCode = inv.taxCode,
             taxName = inv.taxName,
-            taxRate = inv.taxRate,
+            taxRate = inv.taxRate.toDouble(),
             taxType = inv.taxType,
             taxCalculationMode = inv.taxCalculationMode,
             isTaxInclusive = inv.isTaxInclusive,
             isTaxExempt = inv.isTaxExempt,
-            taxableAmount = effectiveTaxable,
-            taxAmount = inv.taxAmount,
-            netAmount = inv.netAmount,
-            baseNetAmount = baseNet,
-            paidAmount = inv.paidAmount,
-            remainingAmount = remaining,
+            taxableAmount = effectiveTaxableBd.toDouble(),
+            taxAmount = inv.taxAmount.toDouble(),
+            netAmount = inv.netAmount.toDouble(),
+            baseNetAmount = baseNetBd.toDouble(),
+            paidAmount = inv.paidAmount.toDouble(),
+            remainingAmount = remainingBd.toDouble(),
             financialPeriodId = inv.financialPeriodId,
             note = inv.note,
             items = items,
-            branchId = inv.branchId
+            branchId = inv.branchId,
+            exchangeRateDecimal = fmtDec(inv.exchangeRate, 0),
+            totalAmountDecimal = fmtDec(inv.totalAmount, dec),
+            discountTotalDecimal = fmtDec(inv.discountTotal, dec),
+            taxAmountDecimal = fmtDec(inv.taxAmount, dec),
+            netAmountDecimal = fmtDec(inv.netAmount, dec),
+            baseNetAmountDecimal = fmtDec(baseNetBd, 2),
+            paidAmountDecimal = fmtDec(inv.paidAmount, dec),
+            remainingAmountDecimal = fmtDec(remainingBd, dec),
+            taxRateDecimal = fmtDec(inv.taxRate, 0),
+            taxableAmountDecimal = fmtDec(effectiveTaxableBd, dec)
         )
     }
 
@@ -952,14 +1006,14 @@ class AccountingEngine(internal val db: AppDatabase) {
             val items = dao.getSalesInvoiceItems(inv.id)
             if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
             val period = requireOpenPeriod(inv.date)
-            val (curr, fxRate) = resolveCurrencyAndRate(inv.currencyId, inv.exchangeRate)
+            val (curr, fxRateBd) = resolveCurrencyAndRateBd(inv.currencyId, inv.exchangeRate)
             val isForeign = !curr.isDefault
 
             var totalCostBd = BigDecimal.ZERO
             for (item in items) {
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف (${item.productName}) غير موجود")
-                val validatedQty = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية البيع (${prod.name})")
-                val baseQty = MoneyMath.multiply(validatedQty, item.factor, 6)
+                val validatedQtyBd = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية البيع (${prod.name})")
+                val baseQty = MoneyMath.round(validatedQtyBd.multiply(item.factor), 6)
                 val stock = inventory.ensureStockWithUnits(prod.id, inv.warehouseId)
                 val units = dao.getProductUnitsByStock(stock.id)
 
@@ -975,17 +1029,17 @@ class AccountingEngine(internal val db: AppDatabase) {
                 )
 
                 val beforeQty = stock.quantity
-                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 6)
-                val stockUnitCost = inventory.effectiveAvgCost(stock, units)
+                val afterQty = MoneyMath.round(beforeQty.subtract(baseQty), 6)
+                val stockUnitCost = inventory.effectiveAvgCostBd(stock, units)
                 dao.updateProductStock(stock.copy(quantity = afterQty, avgCostBase = stockUnitCost, updatedAt = nowTimestamp()))
 
                 if (allocations.isNotEmpty()) {
                     var runningQty = beforeQty
                     for (alloc in allocations) {
-                        val unitCost = if (alloc.unitCostBase > 0.000001) alloc.unitCostBase else stockUnitCost
-                        val allocCost = InventoryMath.computeLineValue(alloc.allocatedQtyBase, unitCost)
-                        totalCostBd = totalCostBd.add(MoneyMath.bdExact(allocCost))
-                        val stepAfter = MoneyMath.subtract(runningQty, alloc.allocatedQtyBase, 6)
+                        val unitCost = if (alloc.unitCostBaseBd > BigDecimal("0.000001")) alloc.unitCostBaseBd else stockUnitCost
+                        val allocCost = InventoryMath.computeLineValue(alloc.allocatedQtyBaseBd, unitCost)
+                        totalCostBd = totalCostBd.add(allocCost)
+                        val stepAfter = MoneyMath.round(runningQty.subtract(alloc.allocatedQtyBaseBd), 6)
                         dao.insertStockMovement(
                             StockMovementEntity(
                                 productId = stock.productId,
@@ -994,7 +1048,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                                 movementType = "SALE_OUT",
                                 referenceType = "INVOICE_SALES",
                                 referenceId = inv.id,
-                                quantityBaseOut = alloc.allocatedQtyBase,
+                                quantityBaseOut = alloc.allocatedQtyBaseBd,
                                 beforeQtyBase = runningQty,
                                 afterQtyBase = stepAfter,
                                 unitCostBase = unitCost,
@@ -1012,7 +1066,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     }
                 } else {
                     val lineCost = InventoryMath.computeLineValue(baseQty, stockUnitCost)
-                    totalCostBd = totalCostBd.add(MoneyMath.bdExact(lineCost))
+                    totalCostBd = totalCostBd.add(lineCost)
                     dao.insertStockMovement(
                         StockMovementEntity(
                             productId = stock.productId,
@@ -1035,25 +1089,25 @@ class AccountingEngine(internal val db: AppDatabase) {
                     )
                 }
             }
-            val totalCost = MoneyMath.round2Double(totalCostBd)
+            val totalCost = MoneyMath.round2(totalCostBd)
 
-            val subtotalForeign = if (inv.taxableAmount > 0.0 || inv.isTaxInclusive) {
-                inv.taxableAmount.coerceAtLeast(0.0)
+            val subtotalForeign = if (inv.taxableAmount > BigDecimal.ZERO || inv.isTaxInclusive) {
+                inv.taxableAmount.max(BigDecimal.ZERO)
             } else {
-                MoneyMath.subtract(inv.totalAmount, inv.discountTotal).coerceAtLeast(0.0)
+                inv.totalAmount.subtract(inv.discountTotal).max(BigDecimal.ZERO)
             }
-            val baseNet = MoneyMath.toBase(inv.netAmount, fxRate)
-            val baseTax = MoneyMath.toBase(inv.taxAmount, fxRate)
-            var baseRev = MoneyMath.toBase(subtotalForeign, fxRate)
-            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseRev, baseTax))
-            if (!MoneyMath.isZero(diff)) {
-                baseRev = MoneyMath.add(baseRev, diff)
+            val baseNet = MoneyMath.toBase(inv.netAmount, fxRateBd)
+            val baseTax = MoneyMath.toBase(inv.taxAmount, fxRateBd)
+            var baseRev = MoneyMath.toBase(subtotalForeign, fxRateBd)
+            val diff = baseNet.subtract(baseRev.add(baseTax))
+            if (!MoneyMath.isZero2(diff)) {
+                baseRev = MoneyMath.round2(baseRev.add(diff))
             }
 
             if (inv.paymentType == "credit" && inv.customerId != null) {
                 val cust = dao.getCustomerById(inv.customerId)
                 if (cust != null) {
-                    dao.updateCustomer(cust.copy(currentBalance = MoneyMath.add(cust.currentBalance, baseNet)))
+                    dao.updateCustomer(cust.copy(currentBalance = MoneyMath.round2(cust.currentBalance.add(baseNet))))
                 }
             }
 
@@ -1079,7 +1133,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     status = "posted",
                     financialPeriodId = period.id,
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     branchId = inv.branchId,
                     createdBy = "النظام",
                     postedAt = nowTimestamp()
@@ -1090,35 +1144,33 @@ class AccountingEngine(internal val db: AppDatabase) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = debitAcc.id, accountCode = debitAcc.code, accountName = debitAcc.name,
-                    debit = baseNet, credit = 0.0,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) inv.netAmount else 0.0, foreignCredit = 0.0,
+                    debit = baseNet, credit = BigDecimal.ZERO,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = if (isForeign) inv.netAmount else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                     customerId = inv.customerId, invoiceNo = inv.no, branchId = effBranchId, note = "فاتورة مبيعات #${inv.no}"
                 )
             )
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = revAcc.id, accountCode = revAcc.code, accountName = revAcc.name,
-                    debit = 0.0, credit = baseRev,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = 0.0, foreignCredit = if (isForeign) subtotalForeign else 0.0,
+                    debit = BigDecimal.ZERO, credit = baseRev,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) subtotalForeign else BigDecimal.ZERO,
                     invoiceNo = inv.no, branchId = effBranchId, note = "إيراد مبيعات #${inv.no}"
                 )
             )
             if (MoneyMath.isPositive(baseTax)) {
                 val itemTaxByAccBd = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
-                val hasLineTax = items.any { it.taxAmount > 0.0 }
+                val hasLineTax = items.any { it.taxAmount > BigDecimal.ZERO }
                 if (hasLineTax) {
-                    val fxBd = MoneyMath.bdExact(fxRate)
                     for (it in items) {
-                        if (!MoneyMath.isPositive(it.taxAmount)) continue
+                        if (!MoneyMath.isPositive(it.taxAmount, 6)) continue
                         val accId = taxEngine.resolveTaxAccountId(it.taxConfigId ?: inv.taxConfigId, true) ?: fallbackTaxOutAcc.id
                         val cur = itemTaxByAccBd[accId] ?: (BigDecimal.ZERO to BigDecimal.ZERO)
-                        val tForeignBd = MoneyMath.bdExact(it.taxAmount)
-                        itemTaxByAccBd[accId] = cur.first.add(tForeignBd.multiply(fxBd)) to cur.second.add(tForeignBd)
+                        itemTaxByAccBd[accId] = cur.first.add(it.taxAmount.multiply(fxRateBd)) to cur.second.add(it.taxAmount)
                     }
                 }
-                val itemTaxByAcc = linkedMapOf<Int, Pair<Double, Double>>()
+                val itemTaxByAcc = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
                 if (itemTaxByAccBd.isEmpty()) {
                     val accId = taxEngine.resolveTaxAccountId(inv.taxConfigId, true) ?: fallbackTaxOutAcc.id
                     itemTaxByAcc[accId] = baseTax to inv.taxAmount
@@ -1127,13 +1179,13 @@ class AccountingEngine(internal val db: AppDatabase) {
                     for ((accId, raw) in itemTaxByAccBd) {
                         val b = MoneyMath.round2(raw.first)
                         groupedSumBd = groupedSumBd.add(b)
-                        itemTaxByAcc[accId] = b.toDouble() to MoneyMath.round2Double(raw.second)
+                        itemTaxByAcc[accId] = b to MoneyMath.round(raw.second, curr.decimalPlaces.coerceIn(0, 6))
                     }
-                    val taxDiff = MoneyMath.subtract(baseTax, MoneyMath.round2Double(groupedSumBd))
-                    if (!MoneyMath.isZero(taxDiff)) {
+                    val taxDiff = baseTax.subtract(groupedSumBd)
+                    if (!MoneyMath.isZero2(taxDiff)) {
                         val firstKey = itemTaxByAcc.keys.first()
                         val firstVal = itemTaxByAcc[firstKey]!!
-                        itemTaxByAcc[firstKey] = MoneyMath.add(firstVal.first, taxDiff) to firstVal.second
+                        itemTaxByAcc[firstKey] = MoneyMath.round2(firstVal.first.add(taxDiff)) to firstVal.second
                     }
                 }
                 for ((accId, amounts) in itemTaxByAcc) {
@@ -1142,9 +1194,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
-                            debit = 0.0, credit = amounts.first,
-                            currencyId = curr.id, exchangeRate = fxRate,
-                            foreignDebit = 0.0, foreignCredit = if (isForeign) amounts.second else 0.0,
+                            debit = BigDecimal.ZERO, credit = amounts.first,
+                            currencyId = curr.id, exchangeRate = fxRateBd,
+                            foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) amounts.second else BigDecimal.ZERO,
                             invoiceNo = inv.no, branchId = effBranchId, note = "${inv.taxName.ifBlank { "ضريبة مخرجات" }} #${inv.no}"
                         )
                     )
@@ -1154,23 +1206,23 @@ class AccountingEngine(internal val db: AppDatabase) {
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = cogsAcc.id, accountCode = cogsAcc.code, accountName = cogsAcc.name,
-                        debit = totalCost, credit = 0.0, invoiceNo = inv.no, branchId = effBranchId, note = "تكلفة المبيعات"
+                        debit = totalCost, credit = BigDecimal.ZERO, invoiceNo = inv.no, branchId = effBranchId, note = "تكلفة المبيعات"
                     )
                 )
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
-                        debit = 0.0, credit = totalCost, invoiceNo = inv.no, branchId = effBranchId, note = "صرف مخزون"
+                        debit = BigDecimal.ZERO, credit = totalCost, invoiceNo = inv.no, branchId = effBranchId, note = "صرف مخزون"
                     )
                 )
             }
 
-            val paidAmt = if (inv.paymentType == "credit") 0.0 else inv.netAmount
+            val paidAmt = if (inv.paymentType == "credit") BigDecimal.ZERO else inv.netAmount
             dao.updateSalesInvoice(
                 inv.copy(
                     status = "posted",
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     baseNetAmount = baseNet,
                     paidAmount = paidAmt,
                     financialPeriodId = period.id
@@ -1189,26 +1241,29 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
         }
         val dateStr = dto.date.ifBlank { today() }
-        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
+        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
         val no = if (dto.id > 0) {
             dao.getSalesReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
         } else {
             if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("sales_return", 101)
         }
-        val decimals = curr.decimalPlaces.coerceIn(0, 4)
+        val dec = curr.decimalPlaces.coerceIn(0, 6)
         val cust = dao.getCustomerById(dto.customerId)
         val partnerIsExempt = cust?.isTaxExempt == true
         val refSale = if (dto.saleId > 0) dao.getSalesInvoiceById(dto.saleId) else null
         val origItems = if (refSale != null) dao.getSalesInvoiceItems(refSale.id) else emptyList()
 
+        val reqRateBd = MoneyMath.resolveOptionalDtoDecimal(dto.taxRate, dto.taxRateDecimal)
         val hasExplicitHeaderTax = dto.taxConfigId != null || !dto.taxCode.isNullOrBlank() ||
-            dto.taxRate != null || dto.isTaxInclusive != null || dto.isTaxExempt != null
+            reqRateBd != null || dto.isTaxInclusive != null || dto.isTaxExempt != null
         val headerProfile = if (hasExplicitHeaderTax || refSale == null || partnerIsExempt) {
             taxEngine.resolveHeaderProfile(
                 documentDate = dateStr,
                 requestedTaxConfigId = dto.taxConfigId ?: refSale?.taxConfigId,
                 requestedTaxCode = dto.taxCode ?: refSale?.taxCode,
-                requestedRate = dto.taxRate ?: refSale?.taxRate,
+                requestedRate = (reqRateBd ?: refSale?.taxRate)?.toDouble(),
+                requestedRateBd = reqRateBd ?: refSale?.taxRate,
                 requestedInclusive = dto.isTaxInclusive ?: refSale?.isTaxInclusive,
                 requestedExempt = dto.isTaxExempt ?: refSale?.isTaxExempt,
                 partnerIsTaxExempt = partnerIsExempt
@@ -1218,13 +1273,14 @@ class AccountingEngine(internal val db: AppDatabase) {
                 taxConfigId = refSale.taxConfigId,
                 code = refSale.taxCode,
                 name = refSale.taxName,
-                rate = refSale.taxRate,
+                rate = refSale.taxRate.toDouble(),
                 taxType = refSale.taxType,
                 calculationMode = refSale.taxCalculationMode,
                 isInclusive = refSale.isTaxInclusive,
                 isExempt = refSale.isTaxExempt,
                 salesAccountId = taxEngine.resolveTaxAccountId(refSale.taxConfigId, true),
-                purchaseAccountId = taxEngine.resolveTaxAccountId(refSale.taxConfigId, false)
+                purchaseAccountId = taxEngine.resolveTaxAccountId(refSale.taxConfigId, false),
+                rateBd = refSale.taxRate
             )
         }
 
@@ -1235,32 +1291,35 @@ class AccountingEngine(internal val db: AppDatabase) {
 
         for (it in dto.items) {
             val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
-            val validatedQty = InventoryMath.requirePositivePrecision(it.quantity, prod.unitPrecision, "كمية المرتجع (${prod.name})")
+            val rawQtyBd = MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal)
+            val validatedQtyBd = InventoryMath.requirePositivePrecision(rawQtyBd, prod.unitPrecision, "كمية المرتجع (${prod.name})")
+            val priceBd = MoneyMath.resolveDtoDecimal(it.price, it.priceDecimal)
             val origItem = origItems.firstOrNull { o ->
                 o.productId == it.productId && (it.productStockId == 0 || o.productStockId == it.productStockId)
             } ?: origItems.firstOrNull { o -> o.productId == it.productId }
 
+            val itemRateBd = MoneyMath.resolveOptionalDtoDecimal(it.taxRate, it.taxRateDecimal)
             val useProportionalFromOrig = !partnerIsExempt && !headerProfile.isExempt && !prod.isTaxExempt &&
-                it.isTaxExempt != true && it.taxConfigId == null && it.taxRate == null && it.isTaxInclusive == null &&
+                it.isTaxExempt != true && it.taxConfigId == null && itemRateBd == null && it.isTaxInclusive == null &&
                 origItem != null
 
             val (lineRes, lp) = if (useProportionalFromOrig && origItem != null) {
-                val origTaxable = if (origItem.taxableAmount > 0.0 || origItem.isTaxInclusive) {
+                val origTaxableBd = if (origItem.taxableAmount > BigDecimal.ZERO || origItem.isTaxInclusive) {
                     origItem.taxableAmount
                 } else {
-                    MoneyMath.subtract(MoneyMath.multiply(origItem.quantity, origItem.price), origItem.discount)
+                    origItem.quantity.multiply(origItem.price).subtract(origItem.discount)
                 }
-                val res = com.example.util.TaxMath.computeProportionalReturnLine(
-                    returnQuantity = validatedQty,
-                    returnUnitPrice = it.price,
+                val res = TaxMath.computeProportionalReturnLine(
+                    returnQuantity = validatedQtyBd,
+                    returnUnitPrice = priceBd,
                     originalQuantity = origItem.quantity,
-                    originalTaxableAmount = origTaxable,
+                    originalTaxableAmount = origTaxableBd,
                     originalTaxAmount = origItem.taxAmount,
                     originalTaxRate = origItem.taxRate,
                     isInclusive = origItem.isTaxInclusive,
                     isExempt = origItem.isTaxExempt,
                     taxType = origItem.taxType,
-                    decimals = decimals
+                    decimals = dec
                 ).copy(
                     taxConfigId = origItem.taxConfigId,
                     taxCode = origItem.taxCode,
@@ -1276,7 +1335,8 @@ class AccountingEngine(internal val db: AppDatabase) {
                     isInclusive = origItem.isTaxInclusive,
                     isExempt = origItem.isTaxExempt,
                     salesAccountId = taxEngine.resolveTaxAccountId(origItem.taxConfigId, true),
-                    purchaseAccountId = taxEngine.resolveTaxAccountId(origItem.taxConfigId, false)
+                    purchaseAccountId = taxEngine.resolveTaxAccountId(origItem.taxConfigId, false),
+                    rateBd = res.effectiveRateBd
                 )
                 res to prof
             } else {
@@ -1284,21 +1344,22 @@ class AccountingEngine(internal val db: AppDatabase) {
                     documentDate = dateStr,
                     headerProfile = headerProfile,
                     partnerIsTaxExempt = partnerIsExempt,
-                    items = listOf(it.copy(quantity = validatedQty, discount = 0.0))
+                    items = listOf(it.copy(quantity = validatedQtyBd.toDouble(), quantityDecimal = fmtDec(validatedQtyBd, 0), discount = 0.0, discountDecimal = "0")),
+                    decimals = dec
                 )
                 agg.lines.first() to profs.first()
             }
 
-            sumTaxableBd = sumTaxableBd.add(MoneyMath.bdExact(lineRes.taxableAmount))
-            sumTaxBd = sumTaxBd.add(MoneyMath.bdExact(lineRes.taxAmount))
-            sumNetBd = sumNetBd.add(MoneyMath.bdExact(lineRes.netAmount))
-            computedLines.add(Triple(it.copy(quantity = validatedQty), lineRes, lp))
+            sumTaxableBd = sumTaxableBd.add(lineRes.taxableAmountBd)
+            sumTaxBd = sumTaxBd.add(lineRes.taxAmountBd)
+            sumNetBd = sumNetBd.add(lineRes.netAmountBd)
+            computedLines.add(Triple(it.copy(quantity = validatedQtyBd.toDouble(), quantityDecimal = fmtDec(validatedQtyBd, 0)), lineRes, lp))
         }
 
-        val sumTaxable = MoneyMath.round(sumTaxableBd.toDouble(), decimals)
-        val sumTax = MoneyMath.round(sumTaxBd.toDouble(), decimals)
-        val sumNet = MoneyMath.round(sumNetBd.toDouble(), decimals)
-        val baseNet = MoneyMath.toBase(sumNet, fxRate)
+        val sumTaxable = MoneyMath.round(sumTaxableBd, dec)
+        val sumTax = MoneyMath.round(sumTaxBd, dec)
+        val sumNet = MoneyMath.round(sumNetBd, dec)
+        val baseNet = MoneyMath.toBase(sumNet, fxRateBd)
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
         val whBranchId = dto.branchId
             ?: dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId
@@ -1313,14 +1374,14 @@ class AccountingEngine(internal val db: AppDatabase) {
                 warehouseId = dto.warehouseId,
                 branchId = whBranchId,
                 currencyId = curr.id,
-                exchangeRate = fxRate,
+                exchangeRate = fxRateBd,
                 paymentType = dto.paymentType,
                 status = "draft",
                 totalAmount = sumTaxable,
                 taxConfigId = headerProfile.taxConfigId,
                 taxCode = headerProfile.code,
                 taxName = headerProfile.name,
-                taxRate = headerProfile.rate,
+                taxRate = headerProfile.rateBd,
                 taxType = headerProfile.taxType,
                 taxCalculationMode = headerProfile.calculationMode,
                 isTaxInclusive = headerProfile.isInclusive,
@@ -1341,6 +1402,10 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
             for ((it, lineRes, lp) in computedLines) {
                 val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val qtyBd = MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal)
+                val factorRaw = MoneyMath.resolveDtoDecimal(it.factor, it.factorDecimal)
+                val factorBd = if (factorRaw > BigDecimal.ZERO) factorRaw else BigDecimal.ONE
+                val priceBd = MoneyMath.resolveDtoDecimal(it.price, it.priceDecimal)
                 dao.insertSalesReturnItem(
                     SalesReturnItemEntity(
                         salesReturnId = savedId,
@@ -1348,18 +1413,18 @@ class AccountingEngine(internal val db: AppDatabase) {
                         productStockId = it.productStockId,
                         productName = it.productName.ifBlank { prod.name },
                         unitName = it.unitName.ifBlank { "حبة" },
-                        factor = if (it.factor > 0) it.factor else 1.0,
-                        quantity = it.quantity,
-                        price = it.price,
-                        total = lineRes.taxableAmount,
+                        factor = factorBd,
+                        quantity = qtyBd,
+                        price = priceBd,
+                        total = lineRes.taxableAmountBd,
                         taxConfigId = lp.taxConfigId,
                         taxCode = lp.code,
-                        taxRate = lineRes.effectiveRate,
+                        taxRate = lineRes.effectiveRateBd,
                         taxType = lineRes.taxType,
                         isTaxInclusive = lineRes.isInclusive,
                         isTaxExempt = lineRes.isExempt,
-                        taxableAmount = lineRes.taxableAmount,
-                        taxAmount = lineRes.taxAmount,
+                        taxableAmount = lineRes.taxableAmountBd,
+                        taxAmount = lineRes.taxAmountBd,
                         batchId = it.batchId,
                         batchNo = it.batchNo,
                         expiryDate = it.expiryDate
@@ -1377,6 +1442,7 @@ class AccountingEngine(internal val db: AppDatabase) {
         val cust = dao.getCustomerById(sr.customerId)
         val refInv = dao.getSalesInvoiceById(sr.saleId)
         val curr = dao.getCurrencies().firstOrNull { it.id == sr.currencyId }
+        val dec = (curr?.decimalPlaces ?: 2).coerceIn(0, 6)
         val items = dao.getSalesReturnItems(sr.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -1384,24 +1450,30 @@ class AccountingEngine(internal val db: AppDatabase) {
                 productId = it.productId,
                 productName = it.productName,
                 unitName = it.unitName,
-                factor = it.factor,
-                quantity = it.quantity,
-                price = it.price,
+                factor = it.factor.toDouble(),
+                quantity = it.quantity.toDouble(),
+                price = it.price.toDouble(),
                 taxConfigId = it.taxConfigId,
                 taxCode = it.taxCode,
-                taxRate = it.taxRate,
+                taxRate = it.taxRate.toDouble(),
                 taxType = it.taxType,
                 isTaxInclusive = it.isTaxInclusive,
                 isTaxExempt = it.isTaxExempt,
-                taxableAmount = it.taxableAmount,
-                taxAmount = it.taxAmount,
+                taxableAmount = it.taxableAmount.toDouble(),
+                taxAmount = it.taxAmount.toDouble(),
                 batchId = it.batchId,
                 batchNo = it.batchNo,
-                expiryDate = it.expiryDate
+                expiryDate = it.expiryDate,
+                factorDecimal = fmtDec(it.factor, 0),
+                quantityDecimal = fmtDec(it.quantity, 0),
+                priceDecimal = fmtDec(it.price, dec),
+                taxRateDecimal = fmtDec(it.taxRate, 0),
+                taxableAmountDecimal = fmtDec(it.taxableAmount, dec),
+                taxAmountDecimal = fmtDec(it.taxAmount, dec)
             )
         }
-        val baseNet = if (sr.baseNetAmount > 0.0) sr.baseNetAmount else MoneyMath.toBase(sr.netAmount, sr.exchangeRate)
-        val effectiveTaxable = if (sr.taxableAmount > 0.0) sr.taxableAmount else sr.totalAmount
+        val baseNet = if (sr.baseNetAmount > BigDecimal.ZERO) sr.baseNetAmount else MoneyMath.toBase(sr.netAmount, sr.exchangeRate)
+        val effectiveTaxable = if (sr.taxableAmount > BigDecimal.ZERO) sr.taxableAmount else sr.totalAmount
         return SalesReturnDto(
             id = sr.id,
             invoiceNo = sr.invoiceNo,
@@ -1413,26 +1485,33 @@ class AccountingEngine(internal val db: AppDatabase) {
             warehouseId = sr.warehouseId,
             currencyId = sr.currencyId,
             currencyCode = curr?.code ?: "SAR",
-            exchangeRate = sr.exchangeRate,
+            exchangeRate = sr.exchangeRate.toDouble(),
             paymentType = sr.paymentType,
             status = sr.status,
-            totalAmount = sr.totalAmount,
+            totalAmount = sr.totalAmount.toDouble(),
             taxConfigId = sr.taxConfigId,
             taxCode = sr.taxCode,
             taxName = sr.taxName,
-            taxRate = sr.taxRate,
+            taxRate = sr.taxRate.toDouble(),
             taxType = sr.taxType,
             taxCalculationMode = sr.taxCalculationMode,
             isTaxInclusive = sr.isTaxInclusive,
             isTaxExempt = sr.isTaxExempt,
-            taxableAmount = effectiveTaxable,
-            taxAmount = sr.taxAmount,
-            netAmount = sr.netAmount,
-            baseNetAmount = baseNet,
+            taxableAmount = effectiveTaxable.toDouble(),
+            taxAmount = sr.taxAmount.toDouble(),
+            netAmount = sr.netAmount.toDouble(),
+            baseNetAmount = baseNet.toDouble(),
             financialPeriodId = sr.financialPeriodId,
             note = sr.note,
             items = items,
-            branchId = sr.branchId
+            branchId = sr.branchId,
+            exchangeRateDecimal = fmtDec(sr.exchangeRate, 0),
+            totalAmountDecimal = fmtDec(sr.totalAmount, dec),
+            taxAmountDecimal = fmtDec(sr.taxAmount, dec),
+            netAmountDecimal = fmtDec(sr.netAmount, dec),
+            baseNetAmountDecimal = fmtDec(baseNet, 2),
+            taxRateDecimal = fmtDec(sr.taxRate, 0),
+            taxableAmountDecimal = fmtDec(effectiveTaxable, dec)
         )
     }
 
@@ -1443,7 +1522,7 @@ class AccountingEngine(internal val db: AppDatabase) {
             val wh = inventory.requireActiveWarehouse(sr.warehouseId)
             val effBranchId = sr.branchId ?: wh.branchId
             val period = requireOpenPeriod(sr.date)
-            val (curr, fxRate) = resolveCurrencyAndRate(sr.currencyId, sr.exchangeRate)
+            val (curr, fxRateBd) = resolveCurrencyAndRateBd(sr.currencyId, sr.exchangeRate)
             val isForeign = !curr.isDefault
 
             val origSaleMovements = dao.getStockMovementsByReference("INVOICE_SALES", sr.saleId)
@@ -1453,16 +1532,16 @@ class AccountingEngine(internal val db: AppDatabase) {
             var totalReturnedCostBd = BigDecimal.ZERO
             for (item in items) {
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
-                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 6)
+                val baseQty = MoneyMath.round(item.quantity.multiply(item.factor), 6)
                 val stock = inventory.ensureStockWithUnits(item.productId, sr.warehouseId)
                 val units = dao.getProductUnitsByStock(stock.id)
 
                 val origMove = origSaleMovements.firstOrNull { it.productId == item.productId && (item.batchId == null || it.batchId == item.batchId) }
                     ?: origSaleMovements.firstOrNull { it.productId == item.productId }
-                val currentWac = inventory.effectiveAvgCost(stock, units)
-                val returnUnitCost = origMove?.unitCostBase?.takeIf { it > 0.000001 } ?: currentWac
+                val currentWac = inventory.effectiveAvgCostBd(stock, units)
+                val returnUnitCost = origMove?.unitCostBase?.takeIf { it > BigDecimal("0.000001") } ?: currentWac
                 val lineCost = InventoryMath.computeLineValue(baseQty, returnUnitCost)
-                totalReturnedCostBd = totalReturnedCostBd.add(MoneyMath.bdExact(lineCost))
+                totalReturnedCostBd = totalReturnedCostBd.add(lineCost)
 
                 var batchId = item.batchId ?: origMove?.batchId
                 var batchNo = item.batchNo ?: origMove?.batchNo
@@ -1485,7 +1564,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                 }
 
                 val beforeQty = stock.quantity
-                val afterQty = MoneyMath.add(beforeQty, baseQty, 6)
+                val afterQty = MoneyMath.round(beforeQty.add(baseQty), 6)
                 val newWac = InventoryMath.computeWac(beforeQty, currentWac, baseQty, returnUnitCost)
                 dao.updateProductStock(stock.copy(quantity = afterQty, avgCostBase = newWac, updatedAt = nowTimestamp()))
                 inventory.syncBaseCostToUnits(stock.id, newWac)
@@ -1513,22 +1592,22 @@ class AccountingEngine(internal val db: AppDatabase) {
                     )
                 )
             }
-            val taxableForeign = if (sr.taxableAmount > 0.0 || sr.isTaxInclusive) {
-                sr.taxableAmount.coerceAtLeast(0.0)
+            val taxableForeign = if (sr.taxableAmount > BigDecimal.ZERO || sr.isTaxInclusive) {
+                sr.taxableAmount.max(BigDecimal.ZERO)
             } else {
-                sr.totalAmount.coerceAtLeast(0.0)
+                sr.totalAmount.max(BigDecimal.ZERO)
             }
-            val baseNet = MoneyMath.toBase(sr.netAmount, fxRate)
-            val baseTax = MoneyMath.toBase(sr.taxAmount, fxRate)
-            var baseTotal = MoneyMath.toBase(taxableForeign, fxRate)
-            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseTotal, baseTax))
-            if (!MoneyMath.isZero(diff)) {
-                baseTotal = MoneyMath.add(baseTotal, diff)
+            val baseNet = MoneyMath.toBase(sr.netAmount, fxRateBd)
+            val baseTax = MoneyMath.toBase(sr.taxAmount, fxRateBd)
+            var baseTotal = MoneyMath.toBase(taxableForeign, fxRateBd)
+            val diff = baseNet.subtract(baseTotal.add(baseTax))
+            if (!MoneyMath.isZero2(diff)) {
+                baseTotal = MoneyMath.round2(baseTotal.add(diff))
             }
 
             if (sr.paymentType == "credit") {
                 dao.getCustomerById(sr.customerId)?.let { c ->
-                    dao.updateCustomer(c.copy(currentBalance = MoneyMath.subtract(c.currentBalance, baseNet)))
+                    dao.updateCustomer(c.copy(currentBalance = MoneyMath.round2(c.currentBalance.subtract(baseNet))))
                 }
             }
             val creditKey = when (sr.paymentType) {
@@ -1543,7 +1622,7 @@ class AccountingEngine(internal val db: AppDatabase) {
             val cogsAcc = dao.getAccountBySystemKey("COGS")!!
             val accountsById = dao.getAccounts().associateBy { it.id }
 
-            val totalReturnedCost = MoneyMath.round2Double(totalReturnedCostBd)
+            val totalReturnedCost = MoneyMath.round2(totalReturnedCostBd)
             val jeId = dao.insertJournalEntry(
                 JournalEntryEntity(
                     entryNo = nextSeq("journal_entry"),
@@ -1554,7 +1633,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     status = "posted",
                     financialPeriodId = period.id,
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     branchId = effBranchId,
                     createdBy = "النظام",
                     postedAt = nowTimestamp()
@@ -1563,25 +1642,23 @@ class AccountingEngine(internal val db: AppDatabase) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = srAcc.id, accountCode = srAcc.code, accountName = srAcc.name,
-                    debit = baseTotal, credit = 0.0,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) taxableForeign else 0.0, foreignCredit = 0.0,
+                    debit = baseTotal, credit = BigDecimal.ZERO,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = if (isForeign) taxableForeign else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                     invoiceNo = sr.invoiceNo, branchId = effBranchId, note = "مردود مبيعات"
                 )
             )
             if (MoneyMath.isPositive(baseTax)) {
                 val itemTaxByAccBd = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
-                if (items.any { it.taxAmount > 0.0 }) {
-                    val fxBd = MoneyMath.bdExact(fxRate)
+                if (items.any { it.taxAmount > BigDecimal.ZERO }) {
                     for (it in items) {
-                        if (!MoneyMath.isPositive(it.taxAmount)) continue
+                        if (!MoneyMath.isPositive(it.taxAmount, 6)) continue
                         val accId = taxEngine.resolveTaxAccountId(it.taxConfigId ?: sr.taxConfigId, true) ?: fallbackTaxOutAcc.id
                         val cur = itemTaxByAccBd[accId] ?: (BigDecimal.ZERO to BigDecimal.ZERO)
-                        val tForeignBd = MoneyMath.bdExact(it.taxAmount)
-                        itemTaxByAccBd[accId] = cur.first.add(tForeignBd.multiply(fxBd)) to cur.second.add(tForeignBd)
+                        itemTaxByAccBd[accId] = cur.first.add(it.taxAmount.multiply(fxRateBd)) to cur.second.add(it.taxAmount)
                     }
                 }
-                val itemTaxByAcc = linkedMapOf<Int, Pair<Double, Double>>()
+                val itemTaxByAcc = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
                 if (itemTaxByAccBd.isEmpty()) {
                     val accId = taxEngine.resolveTaxAccountId(sr.taxConfigId, true) ?: fallbackTaxOutAcc.id
                     itemTaxByAcc[accId] = baseTax to sr.taxAmount
@@ -1590,13 +1667,13 @@ class AccountingEngine(internal val db: AppDatabase) {
                     for ((accId, raw) in itemTaxByAccBd) {
                         val b = MoneyMath.round2(raw.first)
                         groupedSumBd = groupedSumBd.add(b)
-                        itemTaxByAcc[accId] = b.toDouble() to MoneyMath.round2Double(raw.second)
+                        itemTaxByAcc[accId] = b to MoneyMath.round(raw.second, curr.decimalPlaces.coerceIn(0, 6))
                     }
-                    val taxDiff = MoneyMath.subtract(baseTax, MoneyMath.round2Double(groupedSumBd))
-                    if (!MoneyMath.isZero(taxDiff)) {
+                    val taxDiff = baseTax.subtract(groupedSumBd)
+                    if (!MoneyMath.isZero2(taxDiff)) {
                         val firstKey = itemTaxByAcc.keys.first()
                         val firstVal = itemTaxByAcc[firstKey]!!
-                        itemTaxByAcc[firstKey] = MoneyMath.add(firstVal.first, taxDiff) to firstVal.second
+                        itemTaxByAcc[firstKey] = MoneyMath.round2(firstVal.first.add(taxDiff)) to firstVal.second
                     }
                 }
                 for ((accId, amounts) in itemTaxByAcc) {
@@ -1605,9 +1682,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
-                            debit = amounts.first, credit = 0.0,
-                            currencyId = curr.id, exchangeRate = fxRate,
-                            foreignDebit = if (isForeign) amounts.second else 0.0, foreignCredit = 0.0,
+                            debit = amounts.first, credit = BigDecimal.ZERO,
+                            currencyId = curr.id, exchangeRate = fxRateBd,
+                            foreignDebit = if (isForeign) amounts.second else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                             invoiceNo = sr.invoiceNo, branchId = effBranchId, note = "عكس ضريبة المخرجات (${sr.taxName.ifBlank { acc.name }})"
                         )
                     )
@@ -1616,9 +1693,9 @@ class AccountingEngine(internal val db: AppDatabase) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = creditAcc.id, accountCode = creditAcc.code, accountName = creditAcc.name,
-                    debit = 0.0, credit = baseNet,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = 0.0, foreignCredit = if (isForeign) sr.netAmount else 0.0,
+                    debit = BigDecimal.ZERO, credit = baseNet,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) sr.netAmount else BigDecimal.ZERO,
                     customerId = sr.customerId, invoiceNo = sr.invoiceNo, branchId = effBranchId, note = "تسوية مردود مبيعات"
                 )
             )
@@ -1626,18 +1703,18 @@ class AccountingEngine(internal val db: AppDatabase) {
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
-                        debit = totalReturnedCost, credit = 0.0, invoiceNo = sr.invoiceNo, branchId = effBranchId, note = "إرجاع بضاعة للمخزون (مردود مبيعات #${sr.invoiceNo})"
+                        debit = totalReturnedCost, credit = BigDecimal.ZERO, invoiceNo = sr.invoiceNo, branchId = effBranchId, note = "إرجاع بضاعة للمخزون (مردود مبيعات #${sr.invoiceNo})"
                     )
                 )
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = cogsAcc.id, accountCode = cogsAcc.code, accountName = cogsAcc.name,
-                        debit = 0.0, credit = totalReturnedCost, invoiceNo = sr.invoiceNo, branchId = effBranchId, note = "عكس تكلفة البضاعة المباعة"
+                        debit = BigDecimal.ZERO, credit = totalReturnedCost, invoiceNo = sr.invoiceNo, branchId = effBranchId, note = "عكس تكلفة البضاعة المباعة"
                     )
                 )
             }
 
-            dao.updateSalesReturn(sr.copy(status = "posted", branchId = effBranchId, currencyId = curr.id, exchangeRate = fxRate, baseNetAmount = baseNet, financialPeriodId = period.id))
+            dao.updateSalesReturn(sr.copy(status = "posted", branchId = effBranchId, currencyId = curr.id, exchangeRate = fxRateBd, baseNetAmount = baseNet, financialPeriodId = period.id))
             audit("SalesReturn", "POST", "ترحيل مردود مبيعات #${sr.invoiceNo}")
         }
         return getSalesReturnDto(id)
@@ -1651,7 +1728,8 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
         }
         val dateStr = dto.date.ifBlank { today() }
-        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
+        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
         val no = if (dto.id > 0) {
             dao.getPurchaseInvoiceById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_invoice", 101)
         } else {
@@ -1659,46 +1737,32 @@ class AccountingEngine(internal val db: AppDatabase) {
         }
         val sup = dao.getSupplierById(dto.supplierId)
         val partnerIsExempt = sup?.isTaxExempt == true
+        val reqRateBd = MoneyMath.resolveOptionalDtoDecimal(dto.taxRate, dto.taxRateDecimal)
         val headerProfile = taxEngine.resolveHeaderProfile(
             documentDate = dateStr,
             requestedTaxConfigId = dto.taxConfigId,
             requestedTaxCode = dto.taxCode,
-            requestedRate = dto.taxRate,
+            requestedRate = reqRateBd?.toDouble(),
+            requestedRateBd = reqRateBd,
             requestedInclusive = dto.isTaxInclusive,
             requestedExempt = dto.isTaxExempt,
             partnerIsTaxExempt = partnerIsExempt
         )
-        val decimals = curr.decimalPlaces.coerceIn(0, 4)
+        val decimals = curr.decimalPlaces.coerceIn(0, 6)
         val validatedItems = dto.items.map { item ->
             val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
-            val validatedQty = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية الشراء (${prod.name})")
-            item.copy(quantity = validatedQty)
+            val rawQtyBd = MoneyMath.resolveDtoDecimal(item.quantity, item.quantityDecimal)
+            val validatedQtyBd = InventoryMath.requirePositivePrecision(rawQtyBd, prod.unitPrecision, "كمية الشراء (${prod.name})")
+            item.copy(quantity = validatedQtyBd.toDouble(), quantityDecimal = fmtDec(validatedQtyBd, 0))
         }
-        val (rawTaxAgg, lineProfiles) = taxEngine.computeInvoiceLinesTax(
+        val (taxAgg, lineProfiles) = taxEngine.computeInvoiceLinesTax(
             documentDate = dateStr,
             headerProfile = headerProfile,
             partnerIsTaxExempt = partnerIsExempt,
-            items = validatedItems
-        )
-        val taxAgg = com.example.util.TaxMath.aggregateDocumentLines(
-            validatedItems.mapIndexed { idx, it ->
-                val lp = lineProfiles[idx]
-                com.example.util.LineTaxInput(
-                    quantity = it.quantity,
-                    price = it.price,
-                    discount = it.discount,
-                    taxRate = lp.rate,
-                    isInclusive = lp.isInclusive,
-                    isExempt = lp.isExempt,
-                    taxType = lp.taxType,
-                    taxConfigId = lp.taxConfigId,
-                    taxCode = lp.code,
-                    taxName = lp.name
-                )
-            },
+            items = validatedItems,
             decimals = decimals
         )
-        val baseNet = MoneyMath.toBase(taxAgg.netAmount, fxRate)
+        val baseNet = MoneyMath.toBase(taxAgg.netAmountBd, fxRateBd)
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
         val whBranchId = dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId ?: dto.branchId ?: 1
 
@@ -1710,25 +1774,25 @@ class AccountingEngine(internal val db: AppDatabase) {
                 supplierId = dto.supplierId,
                 warehouseId = dto.warehouseId,
                 currencyId = curr.id,
-                exchangeRate = fxRate,
+                exchangeRate = fxRateBd,
                 branchId = whBranchId,
                 paymentType = dto.paymentType,
                 status = "draft",
-                totalAmount = taxAgg.totalAmount,
-                discountTotal = taxAgg.discountTotal,
+                totalAmount = taxAgg.totalAmountBd,
+                discountTotal = taxAgg.discountTotalBd,
                 taxConfigId = headerProfile.taxConfigId,
                 taxCode = headerProfile.code,
                 taxName = headerProfile.name,
-                taxRate = headerProfile.rate,
+                taxRate = headerProfile.rateBd,
                 taxType = headerProfile.taxType,
                 taxCalculationMode = headerProfile.calculationMode,
                 isTaxInclusive = headerProfile.isInclusive,
                 isTaxExempt = headerProfile.isExempt,
-                taxableAmount = taxAgg.taxableAmount,
-                taxAmount = taxAgg.taxAmount,
-                netAmount = taxAgg.netAmount,
+                taxableAmount = taxAgg.taxableAmountBd,
+                taxAmount = taxAgg.taxAmountBd,
+                netAmount = taxAgg.netAmountBd,
                 baseNetAmount = baseNet,
-                paidAmount = 0.0,
+                paidAmount = BigDecimal.ZERO,
                 financialPeriodId = periodId,
                 note = dto.note
             )
@@ -1741,6 +1805,11 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
             validatedItems.forEachIndexed { idx, it ->
                 val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val qtyBd = MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal)
+                val rawFactorBd = MoneyMath.resolveDtoDecimal(it.factor, it.factorDecimal)
+                val factorBd = if (rawFactorBd > BigDecimal.ZERO) rawFactorBd else BigDecimal.ONE
+                val priceBd = MoneyMath.resolveDtoDecimal(it.price, it.priceDecimal)
+                val discBd = MoneyMath.resolveDtoDecimal(it.discount, it.discountDecimal)
                 val lineRes = taxAgg.lines[idx]
                 val lp = lineProfiles[idx]
                 dao.insertPurchaseInvoiceItem(
@@ -1750,19 +1819,19 @@ class AccountingEngine(internal val db: AppDatabase) {
                         productUnitId = it.productUnitId,
                         productName = it.productName.ifBlank { prod.name },
                         unitName = it.unitName.ifBlank { "حبة" },
-                        factor = if (it.factor > 0) it.factor else 1.0,
-                        quantity = it.quantity,
-                        price = it.price,
-                        discount = it.discount,
-                        total = lineRes.taxableAmount,
+                        factor = factorBd,
+                        quantity = qtyBd,
+                        price = priceBd,
+                        discount = discBd,
+                        total = lineRes.taxableAmountBd,
                         taxConfigId = lp.taxConfigId,
                         taxCode = lp.code,
-                        taxRate = lineRes.effectiveRate,
+                        taxRate = lineRes.effectiveRateBd,
                         taxType = lineRes.taxType,
                         isTaxInclusive = lineRes.isInclusive,
                         isTaxExempt = lineRes.isExempt,
-                        taxableAmount = lineRes.taxableAmount,
-                        taxAmount = lineRes.taxAmount,
+                        taxableAmount = lineRes.taxableAmountBd,
+                        taxAmount = lineRes.taxAmountBd,
                         batchNo = it.batchNo,
                         manufacturingDate = it.manufacturingDate,
                         expiryDate = it.expiryDate
@@ -1779,6 +1848,7 @@ class AccountingEngine(internal val db: AppDatabase) {
         val inv = dao.getPurchaseInvoiceById(id) ?: throw IllegalStateException("فاتورة المشتريات غير موجودة")
         val sup = dao.getSupplierById(inv.supplierId)
         val curr = dao.getCurrencies().firstOrNull { it.id == inv.currencyId }
+        val dec = (curr?.decimalPlaces ?: 2).coerceIn(0, 6)
         val items = dao.getPurchaseInvoiceItems(inv.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -1786,28 +1856,35 @@ class AccountingEngine(internal val db: AppDatabase) {
                 productUnitId = it.productUnitId,
                 productName = it.productName,
                 unitName = it.unitName,
-                factor = it.factor,
-                quantity = it.quantity,
-                price = it.price,
-                discount = it.discount,
+                factor = it.factor.toDouble(),
+                quantity = it.quantity.toDouble(),
+                price = it.price.toDouble(),
+                discount = it.discount.toDouble(),
                 taxConfigId = it.taxConfigId,
                 taxCode = it.taxCode,
-                taxRate = it.taxRate,
+                taxRate = it.taxRate.toDouble(),
                 taxType = it.taxType,
                 isTaxInclusive = it.isTaxInclusive,
                 isTaxExempt = it.isTaxExempt,
-                taxableAmount = it.taxableAmount,
-                taxAmount = it.taxAmount,
+                taxableAmount = it.taxableAmount.toDouble(),
+                taxAmount = it.taxAmount.toDouble(),
                 batchNo = it.batchNo,
                 manufacturingDate = it.manufacturingDate,
-                expiryDate = it.expiryDate
+                expiryDate = it.expiryDate,
+                factorDecimal = fmtDec(it.factor, 0),
+                quantityDecimal = fmtDec(it.quantity, 0),
+                priceDecimal = fmtDec(it.price, dec),
+                discountDecimal = fmtDec(it.discount, dec),
+                taxRateDecimal = fmtDec(it.taxRate, 0),
+                taxableAmountDecimal = fmtDec(it.taxableAmount, dec),
+                taxAmountDecimal = fmtDec(it.taxAmount, dec)
             )
         }
-        val baseNet = if (inv.baseNetAmount > 0.0) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
+        val baseNet = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
         val remaining = if (inv.paymentType == "credit" && inv.status == "posted") {
-            MoneyMath.subtract(inv.netAmount, inv.paidAmount).coerceAtLeast(0.0)
-        } else 0.0
-        val effectiveTaxable = if (inv.taxableAmount > 0.0) inv.taxableAmount else MoneyMath.subtract(inv.netAmount, inv.taxAmount).coerceAtLeast(0.0)
+            inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
+        } else BigDecimal.ZERO
+        val effectiveTaxable = if (inv.taxableAmount > BigDecimal.ZERO) inv.taxableAmount else inv.netAmount.subtract(inv.taxAmount).max(BigDecimal.ZERO)
         return PurchaseInvoiceDto(
             id = inv.id,
             invoiceNo = inv.invoiceNo,
@@ -1817,29 +1894,39 @@ class AccountingEngine(internal val db: AppDatabase) {
             warehouseId = inv.warehouseId,
             currencyId = inv.currencyId,
             currencyCode = curr?.code ?: "SAR",
-            exchangeRate = inv.exchangeRate,
+            exchangeRate = inv.exchangeRate.toDouble(),
             paymentType = inv.paymentType,
             status = inv.status,
-            totalAmount = inv.totalAmount,
-            discountTotal = inv.discountTotal,
+            totalAmount = inv.totalAmount.toDouble(),
+            discountTotal = inv.discountTotal.toDouble(),
             taxConfigId = inv.taxConfigId,
             taxCode = inv.taxCode,
             taxName = inv.taxName,
-            taxRate = inv.taxRate,
+            taxRate = inv.taxRate.toDouble(),
             taxType = inv.taxType,
             taxCalculationMode = inv.taxCalculationMode,
             isTaxInclusive = inv.isTaxInclusive,
             isTaxExempt = inv.isTaxExempt,
-            taxableAmount = effectiveTaxable,
-            taxAmount = inv.taxAmount,
-            netAmount = inv.netAmount,
-            baseNetAmount = baseNet,
-            paidAmount = inv.paidAmount,
-            remainingAmount = remaining,
+            taxableAmount = effectiveTaxable.toDouble(),
+            taxAmount = inv.taxAmount.toDouble(),
+            netAmount = inv.netAmount.toDouble(),
+            baseNetAmount = baseNet.toDouble(),
+            paidAmount = inv.paidAmount.toDouble(),
+            remainingAmount = remaining.toDouble(),
             financialPeriodId = inv.financialPeriodId,
             note = inv.note,
             items = items,
-            branchId = inv.branchId
+            branchId = inv.branchId,
+            exchangeRateDecimal = fmtDec(inv.exchangeRate, 0),
+            totalAmountDecimal = fmtDec(inv.totalAmount, dec),
+            discountTotalDecimal = fmtDec(inv.discountTotal, dec),
+            taxAmountDecimal = fmtDec(inv.taxAmount, dec),
+            netAmountDecimal = fmtDec(inv.netAmount, dec),
+            baseNetAmountDecimal = fmtDec(baseNet, 2),
+            paidAmountDecimal = fmtDec(inv.paidAmount, dec),
+            remainingAmountDecimal = fmtDec(remaining, dec),
+            taxRateDecimal = fmtDec(inv.taxRate, 0),
+            taxableAmountDecimal = fmtDec(effectiveTaxable, dec)
         )
     }
 
@@ -1851,23 +1938,23 @@ class AccountingEngine(internal val db: AppDatabase) {
             val items = dao.getPurchaseInvoiceItems(inv.id)
             if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل فاتورة بدون أصناف")
             val period = requireOpenPeriod(inv.date)
-            val (curr, fxRate) = resolveCurrencyAndRate(inv.currencyId, inv.exchangeRate)
+            val (curr, fxRateBd) = resolveCurrencyAndRateBd(inv.currencyId, inv.exchangeRate)
             val isForeign = !curr.isDefault
 
             for (item in items) {
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
-                val validatedQty = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية الشراء (${prod.name})")
-                val baseQty = MoneyMath.multiply(validatedQty, item.factor, 6)
+                val validatedQtyBd = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية الشراء (${prod.name})")
+                val baseQty = MoneyMath.round(validatedQtyBd.multiply(item.factor), 6)
                 val stock = inventory.ensureStockWithUnits(item.productId, inv.warehouseId)
                 val units = dao.getProductUnitsByStock(stock.id)
 
                 val beforeQty = stock.quantity
-                val currentWac = inventory.effectiveAvgCost(stock, units)
-                val lineCostForeign = if (item.taxableAmount > 0.0 || item.isTaxInclusive) item.taxableAmount else item.total
-                val lineNetBase = MoneyMath.toBase(lineCostForeign, fxRate)
-                val incomingUnitCostBase = MoneyMath.divide(lineNetBase, baseQty, 6)
+                val currentWac = inventory.effectiveAvgCostBd(stock, units)
+                val lineCostForeign = if (item.taxableAmount > BigDecimal.ZERO || item.isTaxInclusive) item.taxableAmount else item.total
+                val lineNetBase = MoneyMath.toBase(lineCostForeign, fxRateBd)
+                val incomingUnitCostBase = if (baseQty > BigDecimal.ZERO) lineNetBase.divide(baseQty, 6, RoundingMode.HALF_UP) else BigDecimal.ZERO
                 val newWac = InventoryMath.computeWac(beforeQty, currentWac, baseQty, incomingUnitCostBase)
-                val afterQty = MoneyMath.add(beforeQty, baseQty, 6)
+                val afterQty = MoneyMath.round(beforeQty.add(baseQty), 6)
 
                 dao.updateProductStock(
                     stock.copy(
@@ -1914,22 +2001,22 @@ class AccountingEngine(internal val db: AppDatabase) {
                 )
             }
 
-            val subtotalForeign = if (inv.taxableAmount > 0.0 || inv.isTaxInclusive) {
-                inv.taxableAmount.coerceAtLeast(0.0)
+            val subtotalForeign = if (inv.taxableAmount > BigDecimal.ZERO || inv.isTaxInclusive) {
+                inv.taxableAmount.max(BigDecimal.ZERO)
             } else {
-                MoneyMath.subtract(inv.totalAmount, inv.discountTotal).coerceAtLeast(0.0)
+                inv.totalAmount.subtract(inv.discountTotal).max(BigDecimal.ZERO)
             }
-            val baseNet = MoneyMath.toBase(inv.netAmount, fxRate)
-            val baseTax = MoneyMath.toBase(inv.taxAmount, fxRate)
-            var baseInv = MoneyMath.toBase(subtotalForeign, fxRate)
-            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseInv, baseTax))
-            if (!MoneyMath.isZero(diff)) {
-                baseInv = MoneyMath.add(baseInv, diff)
+            val baseNet = MoneyMath.toBase(inv.netAmount, fxRateBd)
+            val baseTax = MoneyMath.toBase(inv.taxAmount, fxRateBd)
+            var baseInv = MoneyMath.toBase(subtotalForeign, fxRateBd)
+            val diff = baseNet.subtract(baseInv.add(baseTax))
+            if (!MoneyMath.isZero2(diff)) {
+                baseInv = MoneyMath.round2(baseInv.add(diff))
             }
 
             if (inv.paymentType == "credit") {
                 dao.getSupplierById(inv.supplierId)?.let { s ->
-                    dao.updateSupplier(s.copy(currentBalance = MoneyMath.add(s.currentBalance, baseNet)))
+                    dao.updateSupplier(s.copy(currentBalance = MoneyMath.round2(s.currentBalance.add(baseNet))))
                 }
             }
 
@@ -1953,7 +2040,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     status = "posted",
                     financialPeriodId = period.id,
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     branchId = inv.branchId,
                     createdBy = "النظام",
                     postedAt = nowTimestamp()
@@ -1963,25 +2050,23 @@ class AccountingEngine(internal val db: AppDatabase) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
-                    debit = baseInv, credit = 0.0,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) subtotalForeign else 0.0, foreignCredit = 0.0,
+                    debit = baseInv, credit = BigDecimal.ZERO,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = if (isForeign) subtotalForeign else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                     invoiceNo = inv.invoiceNo, branchId = effBranchId, note = "توريد مخزون #${inv.invoiceNo}"
                 )
             )
             if (MoneyMath.isPositive(baseTax)) {
                 val itemTaxByAccBd = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
-                if (items.any { it.taxAmount > 0.0 }) {
-                    val fxBd = MoneyMath.bdExact(fxRate)
+                if (items.any { it.taxAmount > BigDecimal.ZERO }) {
                     for (it in items) {
-                        if (!MoneyMath.isPositive(it.taxAmount)) continue
+                        if (!MoneyMath.isPositive(it.taxAmount, 6)) continue
                         val accId = taxEngine.resolveTaxAccountId(it.taxConfigId ?: inv.taxConfigId, false) ?: fallbackTaxInAcc.id
                         val cur = itemTaxByAccBd[accId] ?: (BigDecimal.ZERO to BigDecimal.ZERO)
-                        val tForeignBd = MoneyMath.bdExact(it.taxAmount)
-                        itemTaxByAccBd[accId] = cur.first.add(tForeignBd.multiply(fxBd)) to cur.second.add(tForeignBd)
+                        itemTaxByAccBd[accId] = cur.first.add(it.taxAmount.multiply(fxRateBd)) to cur.second.add(it.taxAmount)
                     }
                 }
-                val itemTaxByAcc = linkedMapOf<Int, Pair<Double, Double>>()
+                val itemTaxByAcc = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
                 if (itemTaxByAccBd.isEmpty()) {
                     val accId = taxEngine.resolveTaxAccountId(inv.taxConfigId, false) ?: fallbackTaxInAcc.id
                     itemTaxByAcc[accId] = baseTax to inv.taxAmount
@@ -1990,13 +2075,13 @@ class AccountingEngine(internal val db: AppDatabase) {
                     for ((accId, raw) in itemTaxByAccBd) {
                         val b = MoneyMath.round2(raw.first)
                         groupedSumBd = groupedSumBd.add(b)
-                        itemTaxByAcc[accId] = b.toDouble() to MoneyMath.round2Double(raw.second)
+                        itemTaxByAcc[accId] = b to MoneyMath.round(raw.second, curr.decimalPlaces.coerceIn(0, 6))
                     }
-                    val taxDiff = MoneyMath.subtract(baseTax, MoneyMath.round2Double(groupedSumBd))
-                    if (!MoneyMath.isZero(taxDiff)) {
+                    val taxDiff = baseTax.subtract(groupedSumBd)
+                    if (!MoneyMath.isZero2(taxDiff)) {
                         val firstKey = itemTaxByAcc.keys.first()
                         val firstVal = itemTaxByAcc[firstKey]!!
-                        itemTaxByAcc[firstKey] = MoneyMath.add(firstVal.first, taxDiff) to firstVal.second
+                        itemTaxByAcc[firstKey] = MoneyMath.round2(firstVal.first.add(taxDiff)) to firstVal.second
                     }
                 }
                 for ((accId, amounts) in itemTaxByAcc) {
@@ -2005,9 +2090,9 @@ class AccountingEngine(internal val db: AppDatabase) {
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
-                            debit = amounts.first, credit = 0.0,
-                            currencyId = curr.id, exchangeRate = fxRate,
-                            foreignDebit = if (isForeign) amounts.second else 0.0, foreignCredit = 0.0,
+                            debit = amounts.first, credit = BigDecimal.ZERO,
+                            currencyId = curr.id, exchangeRate = fxRateBd,
+                            foreignDebit = if (isForeign) amounts.second else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                             invoiceNo = inv.invoiceNo, branchId = effBranchId, note = "${inv.taxName.ifBlank { "ضريبة مدخلات" }} #${inv.invoiceNo}"
                         )
                     )
@@ -2016,19 +2101,19 @@ class AccountingEngine(internal val db: AppDatabase) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = creditAcc.id, accountCode = creditAcc.code, accountName = creditAcc.name,
-                    debit = 0.0, credit = baseNet,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = 0.0, foreignCredit = if (isForeign) inv.netAmount else 0.0,
+                    debit = BigDecimal.ZERO, credit = baseNet,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) inv.netAmount else BigDecimal.ZERO,
                     supplierId = inv.supplierId, invoiceNo = inv.invoiceNo, branchId = effBranchId, note = "مستحق فاتورة مشتريات #${inv.invoiceNo}"
                 )
             )
 
-            val paidAmt = if (inv.paymentType == "credit") 0.0 else inv.netAmount
+            val paidAmt = if (inv.paymentType == "credit") BigDecimal.ZERO else inv.netAmount
             dao.updatePurchaseInvoice(
                 inv.copy(
                     status = "posted",
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     baseNetAmount = baseNet,
                     paidAmount = paidAmt,
                     financialPeriodId = period.id
@@ -2047,26 +2132,29 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
         }
         val dateStr = dto.date.ifBlank { today() }
-        val (curr, fxRate) = resolveCurrencyAndRate(dto.currencyId, dto.exchangeRate)
+        val reqFxBd = MoneyMath.resolveDtoDecimal(dto.exchangeRate, dto.exchangeRateDecimal)
+        val (curr, fxRateBd) = resolveCurrencyAndRateBd(dto.currencyId, reqFxBd)
         val no = if (dto.id > 0) {
             dao.getPurchaseReturnById(dto.id)?.invoiceNo ?: if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)
         } else {
             if (dto.invoiceNo > 0) dto.invoiceNo else nextSeq("purchase_return", 101)
         }
-        val decimals = curr.decimalPlaces.coerceIn(0, 4)
+        val decimals = curr.decimalPlaces.coerceIn(0, 6)
         val sup = dao.getSupplierById(dto.supplierId)
         val partnerIsExempt = sup?.isTaxExempt == true
         val refPurchase = if (dto.purchaseId > 0) dao.getPurchaseInvoiceById(dto.purchaseId) else null
         val origItems = if (refPurchase != null) dao.getPurchaseInvoiceItems(refPurchase.id) else emptyList()
 
+        val reqRateBd = MoneyMath.resolveOptionalDtoDecimal(dto.taxRate, dto.taxRateDecimal)
         val hasExplicitHeaderTax = dto.taxConfigId != null || !dto.taxCode.isNullOrBlank() ||
-            dto.taxRate != null || dto.isTaxInclusive != null || dto.isTaxExempt != null
+            reqRateBd != null || dto.isTaxInclusive != null || dto.isTaxExempt != null
         val headerProfile = if (hasExplicitHeaderTax || refPurchase == null || partnerIsExempt) {
             taxEngine.resolveHeaderProfile(
                 documentDate = dateStr,
                 requestedTaxConfigId = dto.taxConfigId ?: refPurchase?.taxConfigId,
                 requestedTaxCode = dto.taxCode ?: refPurchase?.taxCode,
-                requestedRate = dto.taxRate ?: refPurchase?.taxRate,
+                requestedRate = (reqRateBd ?: refPurchase?.taxRate)?.toDouble(),
+                requestedRateBd = reqRateBd ?: refPurchase?.taxRate,
                 requestedInclusive = dto.isTaxInclusive ?: refPurchase?.isTaxInclusive,
                 requestedExempt = dto.isTaxExempt ?: refPurchase?.isTaxExempt,
                 partnerIsTaxExempt = partnerIsExempt
@@ -2076,13 +2164,14 @@ class AccountingEngine(internal val db: AppDatabase) {
                 taxConfigId = refPurchase.taxConfigId,
                 code = refPurchase.taxCode,
                 name = refPurchase.taxName,
-                rate = refPurchase.taxRate,
+                rate = refPurchase.taxRate.toDouble(),
                 taxType = refPurchase.taxType,
                 calculationMode = refPurchase.taxCalculationMode,
                 isInclusive = refPurchase.isTaxInclusive,
                 isExempt = refPurchase.isTaxExempt,
                 salesAccountId = taxEngine.resolveTaxAccountId(refPurchase.taxConfigId, true),
-                purchaseAccountId = taxEngine.resolveTaxAccountId(refPurchase.taxConfigId, false)
+                purchaseAccountId = taxEngine.resolveTaxAccountId(refPurchase.taxConfigId, false),
+                rateBd = refPurchase.taxRate
             )
         }
 
@@ -2093,24 +2182,27 @@ class AccountingEngine(internal val db: AppDatabase) {
 
         for (it in dto.items) {
             val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
-            val validatedQty = InventoryMath.requirePositivePrecision(it.quantity, prod.unitPrecision, "كمية مردود الشراء (${prod.name})")
+            val rawQtyBd = MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal)
+            val validatedQtyBd = InventoryMath.requirePositivePrecision(rawQtyBd, prod.unitPrecision, "كمية مردود الشراء (${prod.name})")
+            val priceBd = MoneyMath.resolveDtoDecimal(it.price, it.priceDecimal)
             val origItem = origItems.firstOrNull { o -> o.productId == it.productId }
 
+            val itemRateBd = MoneyMath.resolveOptionalDtoDecimal(it.taxRate, it.taxRateDecimal)
             val useProportionalFromOrig = !partnerIsExempt && !headerProfile.isExempt && !prod.isTaxExempt &&
-                it.isTaxExempt != true && it.taxConfigId == null && it.taxRate == null && it.isTaxInclusive == null &&
+                it.isTaxExempt != true && it.taxConfigId == null && itemRateBd == null && it.isTaxInclusive == null &&
                 origItem != null
 
             val (lineRes, lp) = if (useProportionalFromOrig && origItem != null) {
-                val origTaxable = if (origItem.taxableAmount > 0.0 || origItem.isTaxInclusive) {
+                val origTaxableBd = if (origItem.taxableAmount > BigDecimal.ZERO || origItem.isTaxInclusive) {
                     origItem.taxableAmount
                 } else {
-                    MoneyMath.subtract(MoneyMath.multiply(origItem.quantity, origItem.price), origItem.discount)
+                    origItem.quantity.multiply(origItem.price).subtract(origItem.discount)
                 }
-                val res = com.example.util.TaxMath.computeProportionalReturnLine(
-                    returnQuantity = validatedQty,
-                    returnUnitPrice = it.price,
+                val res = TaxMath.computeProportionalReturnLine(
+                    returnQuantity = validatedQtyBd,
+                    returnUnitPrice = priceBd,
                     originalQuantity = origItem.quantity,
-                    originalTaxableAmount = origTaxable,
+                    originalTaxableAmount = origTaxableBd,
                     originalTaxAmount = origItem.taxAmount,
                     originalTaxRate = origItem.taxRate,
                     isInclusive = origItem.isTaxInclusive,
@@ -2132,7 +2224,8 @@ class AccountingEngine(internal val db: AppDatabase) {
                     isInclusive = origItem.isTaxInclusive,
                     isExempt = origItem.isTaxExempt,
                     salesAccountId = taxEngine.resolveTaxAccountId(origItem.taxConfigId, true),
-                    purchaseAccountId = taxEngine.resolveTaxAccountId(origItem.taxConfigId, false)
+                    purchaseAccountId = taxEngine.resolveTaxAccountId(origItem.taxConfigId, false),
+                    rateBd = res.effectiveRateBd
                 )
                 res to prof
             } else {
@@ -2140,21 +2233,22 @@ class AccountingEngine(internal val db: AppDatabase) {
                     documentDate = dateStr,
                     headerProfile = headerProfile,
                     partnerIsTaxExempt = partnerIsExempt,
-                    items = listOf(it.copy(quantity = validatedQty, discount = 0.0))
+                    items = listOf(it.copy(quantity = validatedQtyBd.toDouble(), quantityDecimal = fmtDec(validatedQtyBd, 0), discount = 0.0, discountDecimal = "0")),
+                    decimals = decimals
                 )
                 agg.lines.first() to profs.first()
             }
 
-            sumTaxableBd = sumTaxableBd.add(MoneyMath.bdExact(lineRes.taxableAmount))
-            sumTaxBd = sumTaxBd.add(MoneyMath.bdExact(lineRes.taxAmount))
-            sumNetBd = sumNetBd.add(MoneyMath.bdExact(lineRes.netAmount))
-            computedLines.add(Triple(it.copy(quantity = validatedQty), lineRes, lp))
+            sumTaxableBd = sumTaxableBd.add(lineRes.taxableAmountBd)
+            sumTaxBd = sumTaxBd.add(lineRes.taxAmountBd)
+            sumNetBd = sumNetBd.add(lineRes.netAmountBd)
+            computedLines.add(Triple(it.copy(quantity = validatedQtyBd.toDouble(), quantityDecimal = fmtDec(validatedQtyBd, 0)), lineRes, lp))
         }
 
-        val sumTaxable = MoneyMath.round(sumTaxableBd.toDouble(), decimals)
-        val sumTax = MoneyMath.round(sumTaxBd.toDouble(), decimals)
-        val sumNet = MoneyMath.round(sumNetBd.toDouble(), decimals)
-        val baseNet = MoneyMath.toBase(sumNet, fxRate)
+        val sumTaxable = MoneyMath.round(sumTaxableBd, decimals)
+        val sumTax = MoneyMath.round(sumTaxBd, decimals)
+        val sumNet = MoneyMath.round(sumNetBd, decimals)
+        val baseNet = MoneyMath.toBase(sumNet, fxRateBd)
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
         val whBranchId = dto.branchId
             ?: dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId
@@ -2169,14 +2263,14 @@ class AccountingEngine(internal val db: AppDatabase) {
                 warehouseId = dto.warehouseId,
                 branchId = whBranchId,
                 currencyId = curr.id,
-                exchangeRate = fxRate,
+                exchangeRate = fxRateBd,
                 paymentType = dto.paymentType,
                 status = "draft",
                 totalAmount = sumTaxable,
                 taxConfigId = headerProfile.taxConfigId,
                 taxCode = headerProfile.code,
                 taxName = headerProfile.name,
-                taxRate = headerProfile.rate,
+                taxRate = headerProfile.rateBd,
                 taxType = headerProfile.taxType,
                 taxCalculationMode = headerProfile.calculationMode,
                 isTaxInclusive = headerProfile.isInclusive,
@@ -2197,6 +2291,10 @@ class AccountingEngine(internal val db: AppDatabase) {
             }
             for ((it, lineRes, lp) in computedLines) {
                 val prod = dao.getProductById(it.productId) ?: throw IllegalStateException("الصنف غير موجود")
+                val qtyBd = MoneyMath.resolveDtoDecimal(it.quantity, it.quantityDecimal)
+                val factorRaw = MoneyMath.resolveDtoDecimal(it.factor, it.factorDecimal)
+                val factorBd = if (factorRaw > BigDecimal.ZERO) factorRaw else BigDecimal.ONE
+                val priceBd = MoneyMath.resolveDtoDecimal(it.price, it.priceDecimal)
                 dao.insertPurchaseReturnItem(
                     PurchaseReturnItemEntity(
                         purchaseReturnId = savedId,
@@ -2204,18 +2302,18 @@ class AccountingEngine(internal val db: AppDatabase) {
                         productUnitId = it.productUnitId,
                         productName = it.productName.ifBlank { prod.name },
                         unitName = it.unitName.ifBlank { "حبة" },
-                        factor = if (it.factor > 0) it.factor else 1.0,
-                        quantity = it.quantity,
-                        price = it.price,
-                        total = lineRes.taxableAmount,
+                        factor = factorBd,
+                        quantity = qtyBd,
+                        price = priceBd,
+                        total = lineRes.taxableAmountBd,
                         taxConfigId = lp.taxConfigId,
                         taxCode = lp.code,
-                        taxRate = lineRes.effectiveRate,
+                        taxRate = lineRes.effectiveRateBd,
                         taxType = lineRes.taxType,
                         isTaxInclusive = lineRes.isInclusive,
                         isTaxExempt = lineRes.isExempt,
-                        taxableAmount = lineRes.taxableAmount,
-                        taxAmount = lineRes.taxAmount,
+                        taxableAmount = lineRes.taxableAmountBd,
+                        taxAmount = lineRes.taxAmountBd,
                         batchId = it.batchId,
                         batchNo = it.batchNo,
                         expiryDate = it.expiryDate
@@ -2233,6 +2331,7 @@ class AccountingEngine(internal val db: AppDatabase) {
         val sup = dao.getSupplierById(pr.supplierId)
         val ref = dao.getPurchaseInvoiceById(pr.purchaseId)
         val curr = dao.getCurrencies().firstOrNull { it.id == pr.currencyId }
+        val dec = (curr?.decimalPlaces ?: 2).coerceIn(0, 6)
         val items = dao.getPurchaseReturnItems(pr.id).map {
             InvoiceItemDto(
                 id = it.id,
@@ -2240,24 +2339,30 @@ class AccountingEngine(internal val db: AppDatabase) {
                 productUnitId = it.productUnitId,
                 productName = it.productName,
                 unitName = it.unitName,
-                factor = it.factor,
-                quantity = it.quantity,
-                price = it.price,
+                factor = it.factor.toDouble(),
+                quantity = it.quantity.toDouble(),
+                price = it.price.toDouble(),
                 taxConfigId = it.taxConfigId,
                 taxCode = it.taxCode,
-                taxRate = it.taxRate,
+                taxRate = it.taxRate.toDouble(),
                 taxType = it.taxType,
                 isTaxInclusive = it.isTaxInclusive,
                 isTaxExempt = it.isTaxExempt,
-                taxableAmount = it.taxableAmount,
-                taxAmount = it.taxAmount,
+                taxableAmount = it.taxableAmount.toDouble(),
+                taxAmount = it.taxAmount.toDouble(),
                 batchId = it.batchId,
                 batchNo = it.batchNo,
-                expiryDate = it.expiryDate
+                expiryDate = it.expiryDate,
+                factorDecimal = fmtDec(it.factor, 0),
+                quantityDecimal = fmtDec(it.quantity, 0),
+                priceDecimal = fmtDec(it.price, dec),
+                taxRateDecimal = fmtDec(it.taxRate, 0),
+                taxableAmountDecimal = fmtDec(it.taxableAmount, dec),
+                taxAmountDecimal = fmtDec(it.taxAmount, dec)
             )
         }
-        val baseNet = if (pr.baseNetAmount > 0.0) pr.baseNetAmount else MoneyMath.toBase(pr.netAmount, pr.exchangeRate)
-        val effectiveTaxable = if (pr.taxableAmount > 0.0) pr.taxableAmount else pr.totalAmount
+        val baseNet = if (pr.baseNetAmount > BigDecimal.ZERO) pr.baseNetAmount else MoneyMath.toBase(pr.netAmount, pr.exchangeRate)
+        val effectiveTaxable = if (pr.taxableAmount > BigDecimal.ZERO) pr.taxableAmount else pr.totalAmount
         return PurchaseReturnDto(
             id = pr.id,
             invoiceNo = pr.invoiceNo,
@@ -2269,26 +2374,33 @@ class AccountingEngine(internal val db: AppDatabase) {
             warehouseId = pr.warehouseId,
             currencyId = pr.currencyId,
             currencyCode = curr?.code ?: "SAR",
-            exchangeRate = pr.exchangeRate,
+            exchangeRate = pr.exchangeRate.toDouble(),
             paymentType = pr.paymentType,
             status = pr.status,
-            totalAmount = pr.totalAmount,
+            totalAmount = pr.totalAmount.toDouble(),
             taxConfigId = pr.taxConfigId,
             taxCode = pr.taxCode,
             taxName = pr.taxName,
-            taxRate = pr.taxRate,
+            taxRate = pr.taxRate.toDouble(),
             taxType = pr.taxType,
             taxCalculationMode = pr.taxCalculationMode,
             isTaxInclusive = pr.isTaxInclusive,
             isTaxExempt = pr.isTaxExempt,
-            taxableAmount = effectiveTaxable,
-            taxAmount = pr.taxAmount,
-            netAmount = pr.netAmount,
-            baseNetAmount = baseNet,
+            taxableAmount = effectiveTaxable.toDouble(),
+            taxAmount = pr.taxAmount.toDouble(),
+            netAmount = pr.netAmount.toDouble(),
+            baseNetAmount = baseNet.toDouble(),
             financialPeriodId = pr.financialPeriodId,
             note = pr.note,
             items = items,
-            branchId = pr.branchId
+            branchId = pr.branchId,
+            exchangeRateDecimal = fmtDec(pr.exchangeRate, 0),
+            totalAmountDecimal = fmtDec(pr.totalAmount, dec),
+            taxAmountDecimal = fmtDec(pr.taxAmount, dec),
+            netAmountDecimal = fmtDec(pr.netAmount, dec),
+            baseNetAmountDecimal = fmtDec(baseNet, 2),
+            taxRateDecimal = fmtDec(pr.taxRate, 0),
+            taxableAmountDecimal = fmtDec(effectiveTaxable, dec)
         )
     }
 
@@ -2300,14 +2412,14 @@ class AccountingEngine(internal val db: AppDatabase) {
             val wh = inventory.requireActiveWarehouse(pr.warehouseId)
             val effBranchId = pr.branchId ?: wh.branchId
             val period = requireOpenPeriod(pr.date)
-            val (curr, fxRate) = resolveCurrencyAndRate(pr.currencyId, pr.exchangeRate)
+            val (curr, fxRateBd) = resolveCurrencyAndRateBd(pr.currencyId, pr.exchangeRate)
             val isForeign = !curr.isDefault
 
             val items = dao.getPurchaseReturnItems(pr.id)
             var totalRemovedInventoryCostBd = BigDecimal.ZERO
             for (item in items) {
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
-                val baseQty = MoneyMath.multiply(item.quantity, item.factor, 6)
+                val baseQty = MoneyMath.round(item.quantity.multiply(item.factor), 6)
                 val stock = inventory.ensureStockWithUnits(item.productId, pr.warehouseId)
                 val units = dao.getProductUnitsByStock(stock.id)
 
@@ -2323,17 +2435,17 @@ class AccountingEngine(internal val db: AppDatabase) {
                 )
 
                 val beforeQty = stock.quantity
-                val afterQty = MoneyMath.subtract(beforeQty, baseQty, 6)
-                val wac = inventory.effectiveAvgCost(stock, units)
+                val afterQty = MoneyMath.round(beforeQty.subtract(baseQty), 6)
+                val wac = inventory.effectiveAvgCostBd(stock, units)
                 dao.updateProductStock(stock.copy(quantity = afterQty, avgCostBase = wac, updatedAt = nowTimestamp()))
 
                 if (allocations.isNotEmpty()) {
                     var running = beforeQty
                     for (alloc in allocations) {
-                        val uCost = if (alloc.unitCostBase > 0.000001) alloc.unitCostBase else wac
-                        val lineCost = InventoryMath.computeLineValue(alloc.allocatedQtyBase, uCost)
-                        totalRemovedInventoryCostBd = totalRemovedInventoryCostBd.add(MoneyMath.bdExact(lineCost))
-                        val stepAfter = MoneyMath.subtract(running, alloc.allocatedQtyBase, 6)
+                        val uCost = if (alloc.unitCostBaseBd > BigDecimal("0.000001")) alloc.unitCostBaseBd else wac
+                        val lineCost = InventoryMath.computeLineValue(alloc.allocatedQtyBaseBd, uCost)
+                        totalRemovedInventoryCostBd = totalRemovedInventoryCostBd.add(lineCost)
+                        val stepAfter = MoneyMath.round(running.subtract(alloc.allocatedQtyBaseBd), 6)
                         dao.insertStockMovement(
                             StockMovementEntity(
                                 productId = item.productId,
@@ -2342,7 +2454,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                                 movementType = "PURCHASE_RETURN_OUT",
                                 referenceType = "PURCHASE_RETURN",
                                 referenceId = pr.id,
-                                quantityBaseOut = alloc.allocatedQtyBase,
+                                quantityBaseOut = alloc.allocatedQtyBaseBd,
                                 beforeQtyBase = running,
                                 afterQtyBase = stepAfter,
                                 unitCostBase = uCost,
@@ -2360,7 +2472,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     }
                 } else {
                     val lineCost = InventoryMath.computeLineValue(baseQty, wac)
-                    totalRemovedInventoryCostBd = totalRemovedInventoryCostBd.add(MoneyMath.bdExact(lineCost))
+                    totalRemovedInventoryCostBd = totalRemovedInventoryCostBd.add(lineCost)
                     dao.insertStockMovement(
                         StockMovementEntity(
                             productId = item.productId,
@@ -2383,23 +2495,23 @@ class AccountingEngine(internal val db: AppDatabase) {
                     )
                 }
             }
-            val totalRemovedInventoryCost = MoneyMath.round2Double(totalRemovedInventoryCostBd)
-            val taxableForeign = if (pr.taxableAmount > 0.0 || pr.isTaxInclusive) {
-                pr.taxableAmount.coerceAtLeast(0.0)
+            val totalRemovedInventoryCost = MoneyMath.round2(totalRemovedInventoryCostBd)
+            val taxableForeign = if (pr.taxableAmount > BigDecimal.ZERO || pr.isTaxInclusive) {
+                pr.taxableAmount.max(BigDecimal.ZERO)
             } else {
-                pr.totalAmount.coerceAtLeast(0.0)
+                pr.totalAmount.max(BigDecimal.ZERO)
             }
-            val baseNet = MoneyMath.toBase(pr.netAmount, fxRate)
-            val baseTax = MoneyMath.toBase(pr.taxAmount, fxRate)
-            var baseTotal = MoneyMath.toBase(taxableForeign, fxRate)
-            val diff = MoneyMath.subtract(baseNet, MoneyMath.add(baseTotal, baseTax))
-            if (!MoneyMath.isZero(diff)) {
-                baseTotal = MoneyMath.add(baseTotal, diff)
+            val baseNet = MoneyMath.toBase(pr.netAmount, fxRateBd)
+            val baseTax = MoneyMath.toBase(pr.taxAmount, fxRateBd)
+            var baseTotal = MoneyMath.toBase(taxableForeign, fxRateBd)
+            val diff = baseNet.subtract(baseTotal.add(baseTax))
+            if (!MoneyMath.isZero2(diff)) {
+                baseTotal = MoneyMath.round2(baseTotal.add(diff))
             }
 
             if (pr.paymentType == "credit") {
                 dao.getSupplierById(pr.supplierId)?.let { s ->
-                    dao.updateSupplier(s.copy(currentBalance = MoneyMath.subtract(s.currentBalance, baseNet)))
+                    dao.updateSupplier(s.copy(currentBalance = MoneyMath.round2(s.currentBalance.subtract(baseNet))))
                 }
             }
             val debitKey = when (pr.paymentType) {
@@ -2423,7 +2535,7 @@ class AccountingEngine(internal val db: AppDatabase) {
                     status = "posted",
                     financialPeriodId = period.id,
                     currencyId = curr.id,
-                    exchangeRate = fxRate,
+                    exchangeRate = fxRateBd,
                     branchId = effBranchId,
                     createdBy = "النظام",
                     postedAt = nowTimestamp()
@@ -2432,9 +2544,9 @@ class AccountingEngine(internal val db: AppDatabase) {
             dao.insertJournalLine(
                 JournalLineEntity(
                     journalEntryId = jeId, accountId = debitAcc.id, accountCode = debitAcc.code, accountName = debitAcc.name,
-                    debit = baseNet, credit = 0.0,
-                    currencyId = curr.id, exchangeRate = fxRate,
-                    foreignDebit = if (isForeign) pr.netAmount else 0.0, foreignCredit = 0.0,
+                    debit = baseNet, credit = BigDecimal.ZERO,
+                    currencyId = curr.id, exchangeRate = fxRateBd,
+                    foreignDebit = if (isForeign) pr.netAmount else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
                     supplierId = pr.supplierId, invoiceNo = pr.invoiceNo, branchId = effBranchId, note = "تسوية مردود مشتريات"
                 )
             )
@@ -2442,24 +2554,24 @@ class AccountingEngine(internal val db: AppDatabase) {
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name,
-                        debit = 0.0, credit = totalRemovedInventoryCost,
+                        debit = BigDecimal.ZERO, credit = totalRemovedInventoryCost,
                         invoiceNo = pr.invoiceNo, branchId = effBranchId, note = "صرف مخزون بمردود المشتريات #${pr.invoiceNo}"
                     )
                 )
-                val priceVariance = MoneyMath.subtract(baseTotal, totalRemovedInventoryCost)
-                if (priceVariance > 0.005) {
+                val priceVariance = baseTotal.subtract(totalRemovedInventoryCost)
+                if (priceVariance > BigDecimal("0.005")) {
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
-                            debit = 0.0, credit = priceVariance,
+                            debit = BigDecimal.ZERO, credit = priceVariance,
                             invoiceNo = pr.invoiceNo, branchId = effBranchId, note = "فارق سعر مردود مشتريات"
                         )
                     )
-                } else if (priceVariance < -0.005) {
+                } else if (priceVariance < BigDecimal("-0.005")) {
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
-                            debit = abs(priceVariance), credit = 0.0,
+                            debit = priceVariance.abs(), credit = BigDecimal.ZERO,
                             invoiceNo = pr.invoiceNo, branchId = effBranchId, note = "فارق تكلفة مردود مشتريات"
                         )
                     )
@@ -2468,26 +2580,24 @@ class AccountingEngine(internal val db: AppDatabase) {
                 dao.insertJournalLine(
                     JournalLineEntity(
                         journalEntryId = jeId, accountId = prAcc.id, accountCode = prAcc.code, accountName = prAcc.name,
-                        debit = 0.0, credit = baseTotal,
-                        currencyId = curr.id, exchangeRate = fxRate,
-                        foreignDebit = 0.0, foreignCredit = if (isForeign) taxableForeign else 0.0,
+                        debit = BigDecimal.ZERO, credit = baseTotal,
+                        currencyId = curr.id, exchangeRate = fxRateBd,
+                        foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) taxableForeign else BigDecimal.ZERO,
                         invoiceNo = pr.invoiceNo, branchId = effBranchId, note = "مردود مشتريات"
                     )
                 )
             }
             if (MoneyMath.isPositive(baseTax)) {
                 val itemTaxByAccBd = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
-                if (items.any { it.taxAmount > 0.0 }) {
-                    val fxBd = MoneyMath.bdExact(fxRate)
+                if (items.any { it.taxAmount > BigDecimal.ZERO }) {
                     for (it in items) {
-                        if (!MoneyMath.isPositive(it.taxAmount)) continue
+                        if (!MoneyMath.isPositive(it.taxAmount, 6)) continue
                         val accId = taxEngine.resolveTaxAccountId(it.taxConfigId ?: pr.taxConfigId, false) ?: fallbackTaxInAcc.id
                         val cur = itemTaxByAccBd[accId] ?: (BigDecimal.ZERO to BigDecimal.ZERO)
-                        val tForeignBd = MoneyMath.bdExact(it.taxAmount)
-                        itemTaxByAccBd[accId] = cur.first.add(tForeignBd.multiply(fxBd)) to cur.second.add(tForeignBd)
+                        itemTaxByAccBd[accId] = cur.first.add(it.taxAmount.multiply(fxRateBd)) to cur.second.add(it.taxAmount)
                     }
                 }
-                val itemTaxByAcc = linkedMapOf<Int, Pair<Double, Double>>()
+                val itemTaxByAcc = linkedMapOf<Int, Pair<BigDecimal, BigDecimal>>()
                 if (itemTaxByAccBd.isEmpty()) {
                     val accId = taxEngine.resolveTaxAccountId(pr.taxConfigId, false) ?: fallbackTaxInAcc.id
                     itemTaxByAcc[accId] = baseTax to pr.taxAmount
@@ -2496,13 +2606,13 @@ class AccountingEngine(internal val db: AppDatabase) {
                     for ((accId, raw) in itemTaxByAccBd) {
                         val b = MoneyMath.round2(raw.first)
                         groupedSumBd = groupedSumBd.add(b)
-                        itemTaxByAcc[accId] = b.toDouble() to MoneyMath.round2Double(raw.second)
+                        itemTaxByAcc[accId] = b to MoneyMath.round(raw.second, curr.decimalPlaces.coerceIn(0, 6))
                     }
-                    val taxDiff = MoneyMath.subtract(baseTax, MoneyMath.round2Double(groupedSumBd))
-                    if (!MoneyMath.isZero(taxDiff)) {
+                    val taxDiff = baseTax.subtract(groupedSumBd)
+                    if (!MoneyMath.isZero2(taxDiff)) {
                         val firstKey = itemTaxByAcc.keys.first()
                         val firstVal = itemTaxByAcc[firstKey]!!
-                        itemTaxByAcc[firstKey] = MoneyMath.add(firstVal.first, taxDiff) to firstVal.second
+                        itemTaxByAcc[firstKey] = MoneyMath.round2(firstVal.first.add(taxDiff)) to firstVal.second
                     }
                 }
                 for ((accId, amounts) in itemTaxByAcc) {
@@ -2511,16 +2621,16 @@ class AccountingEngine(internal val db: AppDatabase) {
                     dao.insertJournalLine(
                         JournalLineEntity(
                             journalEntryId = jeId, accountId = acc.id, accountCode = acc.code, accountName = acc.name,
-                            debit = 0.0, credit = amounts.first,
-                            currencyId = curr.id, exchangeRate = fxRate,
-                            foreignDebit = 0.0, foreignCredit = if (isForeign) amounts.second else 0.0,
+                            debit = BigDecimal.ZERO, credit = amounts.first,
+                            currencyId = curr.id, exchangeRate = fxRateBd,
+                            foreignDebit = BigDecimal.ZERO, foreignCredit = if (isForeign) amounts.second else BigDecimal.ZERO,
                             invoiceNo = pr.invoiceNo, branchId = effBranchId, note = "عكس ضريبة المدخلات (${pr.taxName.ifBlank { acc.name }})"
                         )
                     )
                 }
             }
 
-            dao.updatePurchaseReturn(pr.copy(status = "posted", branchId = effBranchId, currencyId = curr.id, exchangeRate = fxRate, baseNetAmount = baseNet, financialPeriodId = period.id))
+            dao.updatePurchaseReturn(pr.copy(status = "posted", branchId = effBranchId, currencyId = curr.id, exchangeRate = fxRateBd, baseNetAmount = baseNet, financialPeriodId = period.id))
             audit("PurchaseReturn", "POST", "ترحيل مردود مشتريات #${pr.invoiceNo}")
         }
         return getPurchaseReturnDto(id)

@@ -7,7 +7,8 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test tests/phase1ParityContract.test.ts tests/phase1TaxReconciliation.test.ts tests/phase5Backend.test.ts",
+    "test:pg": "tsx --test tests/phase1PostgresIntegration.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts"

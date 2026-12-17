@@ -53,6 +53,12 @@ object ExportManager {
     private fun fmt(v: Double): String = MoneyMath.formatDecimal(MoneyMath.round2(MoneyMath.bd(v)))
     private fun fmtDec(decimalStr: String?, fallback: Double): String =
         MoneyMath.bdOrNull(decimalStr)?.let { MoneyMath.formatDecimal(it) } ?: fmt(fallback)
+    private fun fmtRatePct(decimalStr: String?, fallback: Double): String {
+        val bd = (MoneyMath.bdOrNull(decimalStr) ?: MoneyMath.bd(fallback))
+            .multiply(java.math.BigDecimal(100))
+            .stripTrailingZeros()
+        return if (bd.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
+    }
     private fun fmtQty(v: Double): String = String.format(Locale.US, "%.3f", v).trimEnd('0').trimEnd('.')
 
     private fun nowStamp(): String =
@@ -870,13 +876,13 @@ object ExportManager {
             ExportColumn("إجمالي القيمة", 1.1f, true)
         ),
         rows = r.stockBalances.map {
-            listOf(it.productName, it.warehouseName, fmtQty(it.quantityBase), fmt(it.avgCostBase), fmt(it.totalValue))
+            listOf(it.productName, it.warehouseName, fmtQty(it.quantityBase), fmtDec(it.avgCostBaseDecimal, it.avgCostBase), fmtDec(it.totalValueDecimal, it.totalValue))
         },
-        totalsRow = listOf("الإجمالي", "", fmtQty(r.totalQuantityBase), "", fmt(r.totalValuation)),
+        totalsRow = listOf("الإجمالي", "", fmtQty(r.totalQuantityBase), "", fmtDec(r.totalValuationDecimal, r.totalValuation)),
         summaryPairs = listOf(
-            "إجمالي التقييم" to fmt(r.totalValuation),
-            "رصيد الأستاذ العام" to fmt(r.inventoryGlBalance),
-            "حالة المطابقة" to if (r.isGlReconciled) "متطابق" else "فرق ${fmt(r.glVariance)}",
+            "إجمالي التقييم" to fmtDec(r.totalValuationDecimal, r.totalValuation),
+            "رصيد الأستاذ العام" to fmtDec(r.inventoryGlBalanceDecimal, r.inventoryGlBalance),
+            "حالة المطابقة" to if (r.isGlReconciled) "متطابق" else "فرق ${fmtDec(r.glVarianceDecimal, r.glVariance)}",
             "نواقص المخزون" to r.lowStockCount.toString()
         )
     )
@@ -897,7 +903,7 @@ object ExportManager {
         rows = r.documents.map {
             listOf(
                 it.sourceType, "#${it.documentNo}", it.date, it.partnerOrPayee, it.taxCode,
-                fmt(it.taxRate * 100.0), fmtDec(it.taxableAmountDecimal, it.taxableAmount), fmtDec(it.taxAmountDecimal, it.taxAmount)
+                fmtRatePct(it.taxRateDecimal, it.taxRate), fmtDec(it.taxableAmountDecimal, it.taxableAmount), fmtDec(it.taxAmountDecimal, it.taxAmount)
             )
         },
         totalsRow = listOf(
@@ -925,7 +931,7 @@ object ExportManager {
                     ),
                     rows = rates.map {
                         listOf(
-                            it.taxCode, it.taxName, fmt(it.taxRate * 100.0),
+                            it.taxCode, it.taxName, fmtRatePct(it.taxRateDecimal, it.taxRate),
                             fmtDec(it.outputTaxAmountDecimal, it.outputTaxAmount),
                             fmtDec(it.inputTaxAmountDecimal, it.inputTaxAmount),
                             fmtDec(it.netTaxAmountDecimal, it.netTaxAmount)
@@ -1025,10 +1031,10 @@ object ExportManager {
             "صافي ضريبة المخرجات (الأستاذ)" to fmtDec(r.outputTaxGlBalanceDecimal, r.outputTaxGlBalance),
             "صافي ضريبة المدخلات (الأستاذ)" to fmtDec(r.inputTaxGlBalanceDecimal, r.inputTaxGlBalance),
             "تسويات يدوية على حسابات الضريبة" to fmtDec(r.manualTaxAdjustmentsDecimal, r.manualTaxAdjustments),
-            "فحص رصيد الأستاذ المحفوظ" to when {
-                r.glBalanceCheckApplied -> "مفعّل ومنطبق"
-                r.glBalanceCheckSupported -> "مدعوم (غير منطبق للنطاق)"
-                else -> "غير متاح محلياً"
+            "فحص رصيد الأستاذ المحفوظ" to when (r.glBalanceCheckStatus) {
+                "APPLIED" -> "مفعّل ومنطبق"
+                "SKIPPED_PARTIAL_OR_BRANCH_FILTER" -> "متخطى (${r.glBalanceSkippedReason ?: "نطاق جزئي/فرعي"})"
+                else -> "غير متاح محلياً (${r.glBalanceSkippedReason ?: "UNSUPPORTED_LOCAL_MODE"})"
             },
             "تشخيص دقة الفروع" to if (r.hasBranchResolutionIssues) {
                 "غير محدد ${r.unresolvableBranchCount} (${fmtDec(r.unresolvableTaxTotalDecimal, r.unresolvableTaxTotal)}) • تضارب ${r.branchConflictCount} (${fmtDec(r.branchConflictTaxTotalDecimal, r.branchConflictTaxTotal)}) • سلاسل عكسية ${r.brokenReversalCount} (${fmtDec(r.brokenReversalTaxTotalDecimal, r.brokenReversalTaxTotal)})"

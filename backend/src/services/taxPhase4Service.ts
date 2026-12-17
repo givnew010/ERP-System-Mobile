@@ -7,15 +7,17 @@ import {
   getSystemAccountId,
   prisma,
   recordAuditLog,
+  resolveDecInput,
   roundMoney,
   toUtcDateOnly,
 } from './accountingService';
+import { formatExactDec } from './branchResolution';
 
 export interface LineTaxInput {
-  quantity: number;
-  price: number;
-  discount?: number;
-  taxRate?: number;
+  quantity: number | string | Prisma.Decimal;
+  price: number | string | Prisma.Decimal;
+  discount?: number | string | Prisma.Decimal;
+  taxRate?: number | string | Prisma.Decimal;
   isInclusive?: boolean;
   isExempt?: boolean;
   taxType?: string;
@@ -31,6 +33,12 @@ export interface LineTaxResult {
   taxAmount: number;
   netAmount: number;
   effectiveRate: number;
+  grossAmountDecimal: string;
+  discountAmountDecimal: string;
+  taxableAmountDecimal: string;
+  taxAmountDecimal: string;
+  netAmountDecimal: string;
+  effectiveRateDecimal: string;
   isInclusive: boolean;
   isExempt: boolean;
   taxType: string;
@@ -44,6 +52,7 @@ export interface ResolvedTaxProfile {
   code: string;
   name: string;
   rate: number;
+  rateDecimal: string;
   taxType: string;
   calculationMode: string;
   isInclusive: boolean;
@@ -52,7 +61,11 @@ export interface ResolvedTaxProfile {
   purchaseAccountId: number | null;
 }
 
-export function isZeroTaxType(taxType: string | null | undefined, isExempt: boolean, rate: number): boolean {
+export function isZeroTaxType(
+  taxType: string | null | undefined,
+  isExempt: boolean,
+  rate: number | string | Prisma.Decimal
+): boolean {
   if (isExempt) return true;
   const t = (taxType ?? '').toUpperCase();
   if (t === 'EXEMPT' || t === 'ZERO_RATED') return true;
@@ -71,16 +84,24 @@ export function computeLineTax(input: LineTaxInput, decimals = 2): LineTaxResult
   const taxType = (input.taxType ?? 'VAT').toUpperCase();
   const isExempt = Boolean(input.isExempt) || taxType === 'EXEMPT';
   const isZero = taxType === 'ZERO_RATED';
-  const rate = dec(input.taxRate ?? 0.15).lt(0) ? new Prisma.Decimal(0) : dec(input.taxRate ?? 0.15);
+  const rate = dec(input.taxRate ?? '0.15').lt(0) ? new Prisma.Decimal(0) : dec(input.taxRate ?? '0.15');
 
   if (isExempt || isZero || rate.eq(0)) {
+    const tRounded = afterDisc.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const zeroStr = new Prisma.Decimal(0).toFixed(scale);
     return {
       grossAmount: gross.toNumber(),
       discountAmount: disc.toNumber(),
-      taxableAmount: afterDisc.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+      taxableAmount: tRounded.toNumber(),
       taxAmount: 0,
-      netAmount: afterDisc.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+      netAmount: tRounded.toNumber(),
       effectiveRate: 0,
+      grossAmountDecimal: gross.toFixed(scale),
+      discountAmountDecimal: disc.toFixed(scale),
+      taxableAmountDecimal: tRounded.toFixed(scale),
+      taxAmountDecimal: zeroStr,
+      netAmountDecimal: tRounded.toFixed(scale),
+      effectiveRateDecimal: '0.00',
       isInclusive: Boolean(input.isInclusive),
       isExempt,
       taxType: isExempt ? 'EXEMPT' : isZero ? 'ZERO_RATED' : taxType,
@@ -102,6 +123,12 @@ export function computeLineTax(input: LineTaxInput, decimals = 2): LineTaxResult
       taxAmount: tax.toNumber(),
       netAmount: net.toNumber(),
       effectiveRate: rate.toNumber(),
+      grossAmountDecimal: gross.toFixed(scale),
+      discountAmountDecimal: disc.toFixed(scale),
+      taxableAmountDecimal: taxable.toFixed(scale),
+      taxAmountDecimal: tax.toFixed(scale),
+      netAmountDecimal: net.toFixed(scale),
+      effectiveRateDecimal: formatExactDec(rate),
       isInclusive: true,
       isExempt: false,
       taxType,
@@ -121,6 +148,12 @@ export function computeLineTax(input: LineTaxInput, decimals = 2): LineTaxResult
     taxAmount: tax.toNumber(),
     netAmount: net.toNumber(),
     effectiveRate: rate.toNumber(),
+    grossAmountDecimal: gross.toFixed(scale),
+    discountAmountDecimal: disc.toFixed(scale),
+    taxableAmountDecimal: taxable.toFixed(scale),
+    taxAmountDecimal: tax.toFixed(scale),
+    netAmountDecimal: net.toFixed(scale),
+    effectiveRateDecimal: formatExactDec(rate),
     isInclusive: false,
     isExempt: false,
     taxType,
@@ -139,25 +172,35 @@ export function aggregateDocumentLines(lines: LineTaxInput[], decimals = 2) {
   let taxAmount = new Prisma.Decimal(0);
   let netAmount = new Prisma.Decimal(0);
   for (const c of computed) {
-    totalAmount = totalAmount.add(dec(c.grossAmount));
-    discountTotal = discountTotal.add(dec(c.discountAmount));
-    taxableAmount = taxableAmount.add(dec(c.taxableAmount));
-    taxAmount = taxAmount.add(dec(c.taxAmount));
-    netAmount = netAmount.add(dec(c.netAmount));
+    totalAmount = totalAmount.add(dec(c.grossAmountDecimal));
+    discountTotal = discountTotal.add(dec(c.discountAmountDecimal));
+    taxableAmount = taxableAmount.add(dec(c.taxableAmountDecimal));
+    taxAmount = taxAmount.add(dec(c.taxAmountDecimal));
+    netAmount = netAmount.add(dec(c.netAmountDecimal));
   }
+  const totR = totalAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const discR = discountTotal.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxbR = taxableAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const taxR = taxAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+  const netR = netAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   return {
-    totalAmount: totalAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    discountTotal: discountTotal.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    taxableAmount: taxableAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    taxAmount: taxAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
-    netAmount: netAmount.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+    totalAmount: totR.toNumber(),
+    discountTotal: discR.toNumber(),
+    taxableAmount: taxbR.toNumber(),
+    taxAmount: taxR.toNumber(),
+    netAmount: netR.toNumber(),
+    totalAmountDecimal: totR.toFixed(scale),
+    discountTotalDecimal: discR.toFixed(scale),
+    taxableAmountDecimal: taxbR.toFixed(scale),
+    taxAmountDecimal: taxR.toFixed(scale),
+    netAmountDecimal: netR.toFixed(scale),
     lines: computed,
   };
 }
 
 export function computeAmountTax(
-  amount: number,
-  taxRate: number,
+  amount: number | string | Prisma.Decimal,
+  taxRate: number | string | Prisma.Decimal,
   isInclusive = false,
   isExempt = false,
   taxType = 'VAT',
@@ -167,16 +210,23 @@ export function computeAmountTax(
     { quantity: 1, price: amount, discount: 0, taxRate, isInclusive, isExempt, taxType },
     decimals
   );
-  return { taxableAmount: res.taxableAmount, taxAmount: res.taxAmount, netAmount: res.netAmount };
+  return {
+    taxableAmount: res.taxableAmount,
+    taxAmount: res.taxAmount,
+    netAmount: res.netAmount,
+    taxableAmountDecimal: res.taxableAmountDecimal,
+    taxAmountDecimal: res.taxAmountDecimal,
+    netAmountDecimal: res.netAmountDecimal,
+  };
 }
 
 export function computeProportionalReturnLine(params: {
-  returnQuantity: number;
-  returnUnitPrice: number;
-  originalQuantity: number;
-  originalTaxableAmount: number;
-  originalTaxAmount: number;
-  originalTaxRate: number;
+  returnQuantity: number | string | Prisma.Decimal;
+  returnUnitPrice: number | string | Prisma.Decimal;
+  originalQuantity: number | string | Prisma.Decimal;
+  originalTaxableAmount: number | string | Prisma.Decimal;
+  originalTaxAmount: number | string | Prisma.Decimal;
+  originalTaxRate: number | string | Prisma.Decimal;
   isInclusive: boolean;
   isExempt: boolean;
   taxType: string;
@@ -187,7 +237,9 @@ export function computeProportionalReturnLine(params: {
   const origQty = dec(params.originalQuantity);
 
   if (isZeroTaxType(params.taxType, params.isExempt, params.originalTaxRate)) {
-    const gross = retQty.mul(dec(params.returnUnitPrice)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+    const grossDec = retQty.mul(dec(params.returnUnitPrice)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const gross = grossDec.toNumber();
+    const zeroStr = new Prisma.Decimal(0).toFixed(scale);
     return {
       grossAmount: gross,
       discountAmount: 0,
@@ -195,6 +247,12 @@ export function computeProportionalReturnLine(params: {
       taxAmount: 0,
       netAmount: gross,
       effectiveRate: 0,
+      grossAmountDecimal: grossDec.toFixed(scale),
+      discountAmountDecimal: zeroStr,
+      taxableAmountDecimal: grossDec.toFixed(scale),
+      taxAmountDecimal: zeroStr,
+      netAmountDecimal: grossDec.toFixed(scale),
+      effectiveRateDecimal: '0.00',
       isInclusive: params.isInclusive,
       isExempt: params.isExempt || params.taxType.toUpperCase() === 'EXEMPT',
       taxType: params.isExempt ? 'EXEMPT' : params.taxType.toUpperCase(),
@@ -204,20 +262,27 @@ export function computeProportionalReturnLine(params: {
     };
   }
 
-  if (origQty.gt(0) && params.originalTaxableAmount > 0) {
+  if (origQty.gt(0) && dec(params.originalTaxableAmount).gt(0)) {
     const rawRatio = retQty.div(origQty);
     const ratio = rawRatio.gt(1) ? new Prisma.Decimal(1) : rawRatio;
     const retTaxable = dec(params.originalTaxableAmount).mul(ratio).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
     const retTax = dec(params.originalTaxAmount).mul(ratio).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
     const retNet = retTaxable.add(retTax).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
     const gross = retQty.mul(dec(params.returnUnitPrice)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    const origRateDec = dec(params.originalTaxRate);
     return {
       grossAmount: gross.toNumber(),
       discountAmount: 0,
       taxableAmount: retTaxable.toNumber(),
       taxAmount: retTax.toNumber(),
       netAmount: retNet.toNumber(),
-      effectiveRate: dec(params.originalTaxRate).toNumber(),
+      effectiveRate: origRateDec.toNumber(),
+      grossAmountDecimal: gross.toFixed(scale),
+      discountAmountDecimal: new Prisma.Decimal(0).toFixed(scale),
+      taxableAmountDecimal: retTaxable.toFixed(scale),
+      taxAmountDecimal: retTax.toFixed(scale),
+      netAmountDecimal: retNet.toFixed(scale),
+      effectiveRateDecimal: formatExactDec(origRateDec),
       isInclusive: params.isInclusive,
       isExempt: false,
       taxType: params.taxType.toUpperCase(),
@@ -357,28 +422,32 @@ export async function getTaxConfigsDto(db: DbClient = prisma) {
     orderBy: [{ isDefault: 'desc' }, { id: 'asc' }],
   });
   const usageCounts = await Promise.all(rows.map((r) => countTaxConfigUsage(r.id, db)));
-  return rows.map((r, idx) => ({
-    id: r.id,
-    code: r.code,
-    name: r.name,
-    rate: Number(r.rate),
-    taxType: r.taxType,
-    calculationMode: r.calculationMode,
-    isDefault: r.isDefault,
-    isActive: r.isActive,
-    effectiveFrom: r.effectiveFrom ? formatDateIso(r.effectiveFrom) : null,
-    effectiveTo: r.effectiveTo ? formatDateIso(r.effectiveTo) : null,
-    salesAccountId: r.salesAccountId ?? null,
-    salesAccountCode: r.salesAccount?.code ?? null,
-    salesAccountName: r.salesAccount?.name ?? null,
-    purchaseAccountId: r.purchaseAccountId ?? null,
-    purchaseAccountCode: r.purchaseAccount?.code ?? null,
-    purchaseAccountName: r.purchaseAccount?.name ?? null,
-    description: r.description ?? null,
-    usageCount: usageCounts[idx] ?? 0,
-    createdAt: r.createdAt.toISOString(),
-    updatedAt: r.updatedAt.toISOString(),
-  }));
+  return rows.map((r, idx) => {
+    const rateDec = dec(r.rate);
+    return {
+      id: r.id,
+      code: r.code,
+      name: r.name,
+      rate: rateDec.toNumber(),
+      rateDecimal: formatExactDec(rateDec),
+      taxType: r.taxType,
+      calculationMode: r.calculationMode,
+      isDefault: r.isDefault,
+      isActive: r.isActive,
+      effectiveFrom: r.effectiveFrom ? formatDateIso(r.effectiveFrom) : null,
+      effectiveTo: r.effectiveTo ? formatDateIso(r.effectiveTo) : null,
+      salesAccountId: r.salesAccountId ?? null,
+      salesAccountCode: r.salesAccount?.code ?? null,
+      salesAccountName: r.salesAccount?.name ?? null,
+      purchaseAccountId: r.purchaseAccountId ?? null,
+      purchaseAccountCode: r.purchaseAccount?.code ?? null,
+      purchaseAccountName: r.purchaseAccount?.name ?? null,
+      description: r.description ?? null,
+      usageCount: usageCounts[idx] ?? 0,
+      createdAt: r.createdAt.toISOString(),
+      updatedAt: r.updatedAt.toISOString(),
+    };
+  });
 }
 
 export async function saveTaxConfig(
@@ -394,13 +463,14 @@ export async function saveTaxConfig(
       throw new DomainError(400, 'رمز الضريبة يجب أن يكون من 2 إلى 24 حرفاً إنجليزياً أو رقماً');
     }
     if (!name) throw new DomainError(400, 'اسم الضريبة مطلوب');
-    const rate = Number(input.rate ?? 0);
-    if (!Number.isFinite(rate) || rate < 0 || rate > 1) {
+    const rateDec = resolveDecInput(input.rate, input.rateDecimal, 0);
+    if (rateDec.lt(0) || rateDec.gt(1)) {
       throw new DomainError(400, 'نسبة الضريبة يجب أن تكون بين 0 و 1');
     }
+    const rate = rateDec;
     const taxType = String(input.taxType ?? 'VAT').trim().toUpperCase();
     const calcMode = String(input.calculationMode ?? 'EXCLUSIVE').trim().toUpperCase();
-    if ((taxType === 'EXEMPT' || taxType === 'ZERO_RATED') && rate !== 0) {
+    if ((taxType === 'EXEMPT' || taxType === 'ZERO_RATED') && !rateDec.eq(0)) {
       throw new DomainError(400, 'الضريبة المعفاة أو الصفرية يجب أن تكون نسبتها 0%');
     }
     const fromDt = input.effectiveFrom?.trim() ? toUtcDateOnly(input.effectiveFrom) : null;
@@ -554,7 +624,8 @@ export async function resolveHeaderTaxProfile(
     documentDate: string;
     taxConfigId?: number | null;
     taxCode?: string | null;
-    taxRate?: number | null;
+    taxRate?: number | string | Prisma.Decimal | null;
+    taxRateDecimal?: string | null;
     isTaxInclusive?: boolean | null;
     isTaxExempt?: boolean | null;
     partnerIsTaxExempt?: boolean;
@@ -574,6 +645,7 @@ export async function resolveHeaderTaxProfile(
       code: exemptCfg?.code ?? 'EXEMPT',
       name: exemptCfg?.name ?? 'معفى من الضريبة',
       rate: 0,
+      rateDecimal: '0.00',
       taxType: 'EXEMPT',
       calculationMode: 'EXCLUSIVE',
       isInclusive: false,
@@ -603,29 +675,33 @@ export async function resolveHeaderTaxProfile(
       null;
   }
 
-  const rate =
-    params.taxRate !== undefined && params.taxRate !== null
-      ? Number(params.taxRate)
-      : chosen
-      ? Number(chosen.rate)
-      : params.defaultZeroIfUnconfigured
-      ? 0
-      : 0.15;
-  if (!Number.isFinite(rate) || rate < 0 || rate > 1) {
+  const hasExplicitRate =
+    (params.taxRate !== undefined && params.taxRate !== null) ||
+    Boolean(params.taxRateDecimal?.trim());
+  const rateDec = hasExplicitRate
+    ? resolveDecInput(params.taxRate, params.taxRateDecimal, 0)
+    : chosen
+    ? dec(chosen.rate)
+    : params.defaultZeroIfUnconfigured
+    ? new Prisma.Decimal(0)
+    : new Prisma.Decimal('0.15');
+  if (rateDec.lt(0) || rateDec.gt(1)) {
     throw new DomainError(400, 'نسبة الضريبة يجب أن تكون بين 0 و 1');
   }
   const isInclusive =
     params.isTaxInclusive !== undefined && params.isTaxInclusive !== null
       ? Boolean(params.isTaxInclusive)
       : chosen?.calculationMode === 'INCLUSIVE';
-  const taxType = chosen?.taxType ?? (rate === 0 ? 'ZERO_RATED' : 'VAT');
+  const taxType = chosen?.taxType ?? (rateDec.eq(0) ? 'ZERO_RATED' : 'VAT');
   const isExempt = taxType === 'EXEMPT';
+  const effRateDec = isExempt || taxType === 'ZERO_RATED' ? new Prisma.Decimal(0) : rateDec;
 
   return {
     taxConfigId: chosen?.id ?? null,
-    code: chosen?.code ?? (isExempt ? 'EXEMPT' : rate === 0 ? 'ZERO' : 'VAT15'),
-    name: chosen?.name ?? (isExempt ? 'معفى من الضريبة' : rate === 0 ? 'بدون ضريبة' : 'ضريبة القيمة المضافة'),
-    rate: isExempt || taxType === 'ZERO_RATED' ? 0 : rate,
+    code: chosen?.code ?? (isExempt ? 'EXEMPT' : rateDec.eq(0) ? 'ZERO' : 'VAT15'),
+    name: chosen?.name ?? (isExempt ? 'معفى من الضريبة' : rateDec.eq(0) ? 'بدون ضريبة' : 'ضريبة القيمة المضافة'),
+    rate: effRateDec.toNumber(),
+    rateDecimal: formatExactDec(effRateDec),
     taxType,
     calculationMode: isInclusive ? 'INCLUSIVE' : 'EXCLUSIVE',
     isInclusive,
@@ -643,11 +719,15 @@ export async function computeInvoiceLinesTax(
     decimals?: number;
     items: Array<{
       productId?: number | null;
-      quantity: number;
-      price: number;
-      discount?: number;
+      quantity: number | string | Prisma.Decimal;
+      quantityDecimal?: string | null;
+      price: number | string | Prisma.Decimal;
+      priceDecimal?: string | null;
+      discount?: number | string | Prisma.Decimal;
+      discountDecimal?: string | null;
       taxConfigId?: number | null;
-      taxRate?: number | null;
+      taxRate?: number | string | Prisma.Decimal | null;
+      taxRateDecimal?: string | null;
       isTaxInclusive?: boolean | null;
       isTaxExempt?: boolean | null;
     }>;
@@ -669,6 +749,9 @@ export async function computeInvoiceLinesTax(
   for (const item of params.items) {
     const product = item.productId ? prodById.get(item.productId) : undefined;
     let lp: ResolvedTaxProfile = params.headerProfile;
+    const hasItemRate =
+      (item.taxRate !== undefined && item.taxRate !== null) ||
+      Boolean(item.taxRateDecimal?.trim());
 
     if (params.partnerIsTaxExempt || params.headerProfile.isExempt) {
       lp = params.headerProfile;
@@ -679,6 +762,7 @@ export async function computeInvoiceLinesTax(
         code: 'EXEMPT',
         name: 'معفى من الضريبة',
         rate: 0,
+        rateDecimal: '0.00',
         taxType: 'EXEMPT',
         calculationMode: 'EXCLUSIVE',
         isInclusive: false,
@@ -696,13 +780,14 @@ export async function computeInvoiceLinesTax(
         item.isTaxInclusive !== undefined && item.isTaxInclusive !== null
           ? Boolean(item.isTaxInclusive)
           : tc.calculationMode === 'INCLUSIVE';
-      const rate =
-        item.taxRate !== undefined && item.taxRate !== null ? Number(item.taxRate) : Number(tc.rate);
+      const rateDec = hasItemRate ? resolveDecInput(item.taxRate, item.taxRateDecimal, 0) : dec(tc.rate);
+      const effRate = tc.taxType === 'EXEMPT' || tc.taxType === 'ZERO_RATED' ? new Prisma.Decimal(0) : rateDec;
       lp = {
         taxConfigId: tc.id,
         code: tc.code,
         name: tc.name,
-        rate: tc.taxType === 'EXEMPT' || tc.taxType === 'ZERO_RATED' ? 0 : rate,
+        rate: effRate.toNumber(),
+        rateDecimal: formatExactDec(effRate),
         taxType: tc.taxType,
         calculationMode: incl ? 'INCLUSIVE' : 'EXCLUSIVE',
         isInclusive: incl,
@@ -710,18 +795,20 @@ export async function computeInvoiceLinesTax(
         salesAccountId: tc.salesAccountId ?? params.headerProfile.salesAccountId,
         purchaseAccountId: tc.purchaseAccountId ?? params.headerProfile.purchaseAccountId,
       };
-    } else if (product?.taxConfigId && (item.taxRate === undefined || item.taxRate === null)) {
+    } else if (product?.taxConfigId && !hasItemRate) {
       const tc = taxById.get(product.taxConfigId);
       if (tc && tc.isActive && isEffectiveOnDate(tc, params.documentDate)) {
         const incl =
           item.isTaxInclusive !== undefined && item.isTaxInclusive !== null
             ? Boolean(item.isTaxInclusive)
             : tc.calculationMode === 'INCLUSIVE';
+        const rDec = dec(tc.rate);
         lp = {
           taxConfigId: tc.id,
           code: tc.code,
           name: tc.name,
-          rate: Number(tc.rate),
+          rate: rDec.toNumber(),
+          rateDecimal: formatExactDec(rDec),
           taxType: tc.taxType,
           calculationMode: incl ? 'INCLUSIVE' : 'EXCLUSIVE',
           isInclusive: incl,
@@ -730,18 +817,18 @@ export async function computeInvoiceLinesTax(
           purchaseAccountId: tc.purchaseAccountId ?? params.headerProfile.purchaseAccountId,
         };
       }
-    } else if (item.taxRate !== undefined || item.isTaxInclusive !== undefined) {
-      const rate =
-        item.taxRate !== undefined && item.taxRate !== null
-          ? Number(item.taxRate)
-          : params.headerProfile.rate;
+    } else if (hasItemRate || item.isTaxInclusive !== undefined) {
+      const rateDec = hasItemRate
+        ? resolveDecInput(item.taxRate, item.taxRateDecimal, 0)
+        : dec(params.headerProfile.rateDecimal ?? params.headerProfile.rate);
       const incl =
         item.isTaxInclusive !== undefined && item.isTaxInclusive !== null
           ? Boolean(item.isTaxInclusive)
           : params.headerProfile.isInclusive;
       lp = {
         ...params.headerProfile,
-        rate,
+        rate: rateDec.toNumber(),
+        rateDecimal: formatExactDec(rateDec),
         isInclusive: incl,
         calculationMode: incl ? 'INCLUSIVE' : 'EXCLUSIVE',
       };
@@ -749,10 +836,10 @@ export async function computeInvoiceLinesTax(
 
     lineProfiles.push(lp);
     lineInputs.push({
-      quantity: item.quantity,
-      price: item.price,
-      discount: item.discount ?? 0,
-      taxRate: lp.rate,
+      quantity: resolveDecInput(item.quantity, item.quantityDecimal, 0),
+      price: resolveDecInput(item.price, item.priceDecimal, 0),
+      discount: resolveDecInput(item.discount ?? 0, item.discountDecimal, 0),
+      taxRate: dec(lp.rateDecimal),
       isInclusive: lp.isInclusive,
       isExempt: lp.isExempt,
       taxType: lp.taxType,

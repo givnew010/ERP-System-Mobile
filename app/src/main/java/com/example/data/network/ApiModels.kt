@@ -154,7 +154,9 @@ data class WarehouseDto(
     val branchName: String? = null,
     val totalProducts: Int = 0,
     val totalQuantity: Double = 0.0,
-    val totalValuation: Double = 0.0
+    val totalValuation: Double = 0.0,
+    val totalQuantityDecimal: String? = null,
+    val totalValuationDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -183,7 +185,8 @@ data class CurrencyDto(
     val symbol: String,
     val decimalPlaces: Int = 2,
     val exchangeRate: Double = 1.0,
-    val isDefault: Boolean = false
+    val isDefault: Boolean = false,
+    val exchangeRateDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -196,7 +199,11 @@ data class ProductUnitDto(
     val factor: Double = 1.0,
     val salePrice: Double = 0.0,
     val purchasePrice: Double = 0.0,
-    val costPrice: Double = 0.0
+    val costPrice: Double = 0.0,
+    val factorDecimal: String? = null,
+    val salePriceDecimal: String? = null,
+    val purchasePriceDecimal: String? = null,
+    val costPriceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -209,7 +216,10 @@ data class ProductWarehouseStockDto(
     val quantity: Double = 0.0,
     val avgCostBase: Double = 0.0,
     val valuation: Double = 0.0,
-    val activeBatchesCount: Int = 0
+    val activeBatchesCount: Int = 0,
+    val quantityDecimal: String? = null,
+    val avgCostBaseDecimal: String? = null,
+    val valuationDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -239,7 +249,11 @@ data class ProductDto(
     val activeBatchesCount: Int = 0,
     val earliestExpiryDate: String? = null,
     val taxConfigId: Int? = null,
-    val isTaxExempt: Boolean = false
+    val isTaxExempt: Boolean = false,
+    val currentQuantityDecimal: String? = null,
+    val totalQuantityAllWarehousesDecimal: String? = null,
+    val avgCostBaseDecimal: String? = null,
+    val minStockLevelDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -258,7 +272,9 @@ data class CustomerDto(
     val balanceType: String = "debit",
     val currentBalance: Double = 0.0,
     val isTaxExempt: Boolean = false,
-    val taxExemptionReason: String? = null
+    val taxExemptionReason: String? = null,
+    val openingBalanceDecimal: String? = null,
+    val currentBalanceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -276,7 +292,9 @@ data class SupplierDto(
     val balanceType: String = "credit",
     val currentBalance: Double = 0.0,
     val isTaxExempt: Boolean = false,
-    val taxExemptionReason: String? = null
+    val taxExemptionReason: String? = null,
+    val openingBalanceDecimal: String? = null,
+    val currentBalanceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -302,7 +320,14 @@ data class InvoiceItemDto(
     val isTaxInclusive: Boolean? = null,
     val isTaxExempt: Boolean? = null,
     val taxableAmount: Double = 0.0,
-    val taxAmount: Double = 0.0
+    val taxAmount: Double = 0.0,
+    val factorDecimal: String? = null,
+    val quantityDecimal: String? = null,
+    val priceDecimal: String? = null,
+    val discountDecimal: String? = null,
+    val taxRateDecimal: String? = null,
+    val taxableAmountDecimal: String? = null,
+    val taxAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -337,7 +362,17 @@ data class SalesInvoiceDto(
     val taxCalculationMode: String? = null,
     val isTaxInclusive: Boolean? = null,
     val isTaxExempt: Boolean? = null,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: Double = 0.0,
+    val exchangeRateDecimal: String? = null,
+    val totalAmountDecimal: String? = null,
+    val discountTotalDecimal: String? = null,
+    val taxAmountDecimal: String? = null,
+    val netAmountDecimal: String? = null,
+    val baseNetAmountDecimal: String? = null,
+    val paidAmountDecimal: String? = null,
+    val remainingAmountDecimal: String? = null,
+    val taxRateDecimal: String? = null,
+    val taxableAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -371,7 +406,14 @@ data class SalesReturnDto(
     val isTaxInclusive: Boolean? = null,
     val isTaxExempt: Boolean? = null,
     val taxableAmount: Double = 0.0,
-    val branchId: Int? = null
+    val branchId: Int? = null,
+    val exchangeRateDecimal: String? = null,
+    val totalAmountDecimal: String? = null,
+    val taxAmountDecimal: String? = null,
+    val netAmountDecimal: String? = null,
+    val baseNetAmountDecimal: String? = null,
+    val taxRateDecimal: String? = null,
+    val taxableAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -406,7 +448,17 @@ data class PurchaseInvoiceDto(
     val taxCalculationMode: String? = null,
     val isTaxInclusive: Boolean? = null,
     val isTaxExempt: Boolean? = null,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: Double = 0.0,
+    val exchangeRateDecimal: String? = null,
+    val totalAmountDecimal: String? = null,
+    val discountTotalDecimal: String? = null,
+    val taxAmountDecimal: String? = null,
+    val netAmountDecimal: String? = null,
+    val baseNetAmountDecimal: String? = null,
+    val paidAmountDecimal: String? = null,
+    val remainingAmountDecimal: String? = null,
+    val taxRateDecimal: String? = null,
+    val taxableAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -440,7 +492,14 @@ data class PurchaseReturnDto(
     val isTaxInclusive: Boolean? = null,
     val isTaxExempt: Boolean? = null,
     val taxableAmount: Double = 0.0,
-    val branchId: Int? = null
+    val branchId: Int? = null,
+    val exchangeRateDecimal: String? = null,
+    val totalAmountDecimal: String? = null,
+    val taxAmountDecimal: String? = null,
+    val netAmountDecimal: String? = null,
+    val baseNetAmountDecimal: String? = null,
+    val taxRateDecimal: String? = null,
+    val taxableAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -458,7 +517,13 @@ data class InventoryAdjustmentItemDto(
     val batchId: Int? = null,
     val batchNo: String? = null,
     val expiryDate: String? = null,
-    val reason: String? = null
+    val reason: String? = null,
+    val factorDecimal: String? = null,
+    val systemQtyDecimal: String? = null,
+    val actualQtyDecimal: String? = null,
+    val quantityDifferenceDecimal: String? = null,
+    val unitCostDecimal: String? = null,
+    val totalCostDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -505,7 +570,14 @@ data class StockMovementDto(
     val createdAt: String? = null,
     val isReversal: Boolean = false,
     val reversalOfId: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val quantityBaseInDecimal: String? = null,
+    val quantityBaseOutDecimal: String? = null,
+    val beforeQtyBaseDecimal: String? = null,
+    val afterQtyBaseDecimal: String? = null,
+    val unitCostBaseDecimal: String? = null,
+    val totalCostDecimal: String? = null,
+    val factorDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -532,7 +604,11 @@ data class WarehouseStockItemDto(
     val totalValue: Double = 0.0,
     val minStockLevel: Double = 5.0,
     val trackBatch: Boolean = false,
-    val trackExpiry: Boolean = false
+    val trackExpiry: Boolean = false,
+    val quantityDecimal: String? = null,
+    val avgCostBaseDecimal: String? = null,
+    val totalValueDecimal: String? = null,
+    val minStockLevelDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -556,7 +632,12 @@ data class WarehouseTransferItemDto(
     val batchId: Int? = null,
     val batchNo: String? = null,
     val expiryDate: String? = null,
-    val note: String? = null
+    val note: String? = null,
+    val factorDecimal: String? = null,
+    val quantityDecimal: String? = null,
+    val baseQuantityDecimal: String? = null,
+    val unitCostBaseDecimal: String? = null,
+    val totalCostDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -576,7 +657,8 @@ data class WarehouseTransferDto(
     val reversedAt: String? = null,
     val reversalOfId: Int? = null,
     val totalCost: Double = 0.0,
-    val items: List<WarehouseTransferItemDto> = emptyList()
+    val items: List<WarehouseTransferItemDto> = emptyList(),
+    val totalCostDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -597,7 +679,10 @@ data class ProductBatchDto(
     val status: String = "ACTIVE", // ACTIVE | DEPLETED | EXPIRED | BLOCKED
     val expiryAlertLevel: String = "VALID", // VALID | EXPIRING_SOON | EXPIRED | NONE
     val daysToExpiry: Int? = null,
-    val createdAt: String = ""
+    val createdAt: String = "",
+    val receivedQtyBaseDecimal: String? = null,
+    val remainingQtyBaseDecimal: String? = null,
+    val unitCostBaseDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -623,7 +708,12 @@ data class StockCountItemDto(
     val unitCostBase: Double = 0.0,
     val varianceValue: Double = 0.0,
     val reason: String? = null,
-    val hasMovementConflict: Boolean = false
+    val hasMovementConflict: Boolean = false,
+    val snapshotQtyBaseDecimal: String? = null,
+    val countedQtyBaseDecimal: String? = null,
+    val varianceQtyBaseDecimal: String? = null,
+    val unitCostBaseDecimal: String? = null,
+    val varianceValueDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -650,7 +740,9 @@ data class StockCountSessionDto(
 data class StockCountScanRequest(
     val barcode: String,
     val incrementBy: Double = 1.0,
-    val setExactQty: Double? = null
+    val setExactQty: Double? = null,
+    val incrementByDecimal: String? = null,
+    val setExactQtyDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -666,7 +758,12 @@ data class InventoryValuationRowDto(
     val movementNetQty: Double = 0.0,
     val qtyDiscrepancy: Double = 0.0,
     val isNegative: Boolean = false,
-    val isZeroCostWithQty: Boolean = false
+    val isZeroCostWithQty: Boolean = false,
+    val quantityBaseDecimal: String? = null,
+    val avgCostBaseDecimal: String? = null,
+    val totalValueDecimal: String? = null,
+    val movementNetQtyDecimal: String? = null,
+    val qtyDiscrepancyDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -683,7 +780,11 @@ data class InventoryReconciliationReportDto(
     val zeroCostIssueCount: Int = 0,
     val expiredActiveBatchCount: Int = 0,
     val rows: List<InventoryValuationRowDto> = emptyList(),
-    val alerts: List<String> = emptyList()
+    val alerts: List<String> = emptyList(),
+    val totalPhysicalQuantityDecimal: String? = null,
+    val totalPhysicalValuationDecimal: String? = null,
+    val inventoryGlBalanceDecimal: String? = null,
+    val glValuationVarianceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -754,7 +855,10 @@ data class AccountLedgerLineDto(
     val note: String? = null,
     val debitDecimal: String? = null,
     val creditDecimal: String? = null,
-    val runningBalanceDecimal: String? = null
+    val runningBalanceDecimal: String? = null,
+    val exchangeRateDecimal: String? = null,
+    val foreignDebitDecimal: String? = null,
+    val foreignCreditDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -786,7 +890,12 @@ data class JournalLineDto(
     val customerId: Int? = null,
     val supplierId: Int? = null,
     val invoiceNo: Int? = null,
-    val note: String? = null
+    val note: String? = null,
+    val debitDecimal: String? = null,
+    val creditDecimal: String? = null,
+    val exchangeRateDecimal: String? = null,
+    val foreignDebitDecimal: String? = null,
+    val foreignCreditDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -809,7 +918,10 @@ data class JournalEntryDto(
     val postedAt: String? = null,
     val totalDebit: Double = 0.0,
     val totalCredit: Double = 0.0,
-    val lines: List<JournalLineDto> = emptyList()
+    val lines: List<JournalLineDto> = emptyList(),
+    val exchangeRateDecimal: String? = null,
+    val totalDebitDecimal: String? = null,
+    val totalCreditDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -821,7 +933,8 @@ data class JournalEntrySaveRequest(
     val currencyId: Int = 1,
     val exchangeRate: Double = 1.0,
     val branchId: Int? = null,
-    val lines: List<JournalLineDto>
+    val lines: List<JournalLineDto>,
+    val exchangeRateDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -839,7 +952,12 @@ data class VoucherAllocationDto(
     val invoicePaidAmount: Double = 0.0,
     val invoiceRemainingAmount: Double = 0.0,
     val allocatedAmount: Double = 0.0,
-    val allocatedBaseAmount: Double = 0.0
+    val allocatedBaseAmount: Double = 0.0,
+    val invoiceNetAmountDecimal: String? = null,
+    val invoicePaidAmountDecimal: String? = null,
+    val invoiceRemainingAmountDecimal: String? = null,
+    val allocatedAmountDecimal: String? = null,
+    val allocatedBaseAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -867,7 +985,10 @@ data class ReceiptVoucherDto(
     val reversalJournalEntryId: Int? = null,
     val createdBy: String? = null,
     val postedAt: String? = null,
-    val allocations: List<VoucherAllocationDto> = emptyList()
+    val allocations: List<VoucherAllocationDto> = emptyList(),
+    val exchangeRateDecimal: String? = null,
+    val amountDecimal: String? = null,
+    val baseAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -900,7 +1021,10 @@ data class PaymentVoucherDto(
     val reversalJournalEntryId: Int? = null,
     val createdBy: String? = null,
     val postedAt: String? = null,
-    val allocations: List<VoucherAllocationDto> = emptyList()
+    val allocations: List<VoucherAllocationDto> = emptyList(),
+    val exchangeRateDecimal: String? = null,
+    val amountDecimal: String? = null,
+    val baseAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -939,7 +1063,14 @@ data class ExpenseDto(
     val taxCalculationMode: String? = null,
     val isTaxInclusive: Boolean? = null,
     val isTaxExempt: Boolean? = null,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: Double = 0.0,
+    val exchangeRateDecimal: String? = null,
+    val amountDecimal: String? = null,
+    val taxAmountDecimal: String? = null,
+    val netAmountDecimal: String? = null,
+    val baseNetAmountDecimal: String? = null,
+    val taxRateDecimal: String? = null,
+    val taxableAmountDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -960,7 +1091,12 @@ data class OpeningBalanceLineDto(
     val creditForeign: Double = 0.0,
     val debitBase: Double = 0.0,
     val creditBase: Double = 0.0,
-    val note: String? = null
+    val note: String? = null,
+    val exchangeRateDecimal: String? = null,
+    val debitForeignDecimal: String? = null,
+    val creditForeignDecimal: String? = null,
+    val debitBaseDecimal: String? = null,
+    val creditBaseDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -979,7 +1115,9 @@ data class OpeningBalanceBatchDto(
     val postedAt: String? = null,
     val totalDebitBase: Double = 0.0,
     val totalCreditBase: Double = 0.0,
-    val lines: List<OpeningBalanceLineDto> = emptyList()
+    val lines: List<OpeningBalanceLineDto> = emptyList(),
+    val totalDebitBaseDecimal: String? = null,
+    val totalCreditBaseDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1040,7 +1178,8 @@ data class PeriodClosePreviewDto(
     val pendingDraftExpensesCount: Int = 0,
     val pendingDraftOpeningCount: Int = 0,
     val blockingReasons: List<String> = emptyList(),
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    val trialBalanceDifferenceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1199,7 +1338,8 @@ data class TaxConfigDto(
     val description: String? = null,
     val usageCount: Int = 0,
     val createdAt: String = "",
-    val updatedAt: String? = null
+    val updatedAt: String? = null,
+    val rateDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1216,7 +1356,8 @@ data class TaxConfigSaveRequest(
     val effectiveTo: String? = null,
     val salesAccountId: Int? = null,
     val purchaseAccountId: Int? = null,
-    val description: String? = null
+    val description: String? = null,
+    val rateDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1752,7 +1893,11 @@ data class LowStockItemDto(
     val currentQty: Double = 0.0,
     val minStockLevel: Double = 5.0,
     val deficitQty: Double = 0.0,
-    val avgCostBase: Double = 0.0
+    val avgCostBase: Double = 0.0,
+    val currentQtyDecimal: String? = null,
+    val minStockLevelDecimal: String? = null,
+    val deficitQtyDecimal: String? = null,
+    val avgCostBaseDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1778,7 +1923,11 @@ data class InventoryReportDto(
     val recentMovements: List<StockMovementDto> = emptyList(),
     val adjustments: List<InventoryAdjustmentDto> = emptyList(),
     val countSessions: List<StockCountSessionDto> = emptyList(),
-    val transfers: List<WarehouseTransferDto> = emptyList()
+    val transfers: List<WarehouseTransferDto> = emptyList(),
+    val totalValuationDecimal: String? = null,
+    val totalQuantityBaseDecimal: String? = null,
+    val inventoryGlBalanceDecimal: String? = null,
+    val glVarianceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1797,7 +1946,8 @@ data class TaxRateBreakdownDto(
     val outputTaxAmountDecimal: String? = null,
     val purchaseTaxableAmountDecimal: String? = null,
     val inputTaxAmountDecimal: String? = null,
-    val netTaxAmountDecimal: String? = null
+    val netTaxAmountDecimal: String? = null,
+    val taxRateDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1833,7 +1983,8 @@ data class TaxDocumentLineDto(
     val taxDirection: String = "OUTPUT", // OUTPUT | INPUT | EXEMPT | ZERO
     val taxableAmountDecimal: String? = null,
     val taxAmountDecimal: String? = null,
-    val netAmountDecimal: String? = null
+    val netAmountDecimal: String? = null,
+    val taxRateDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1996,6 +2147,8 @@ data class TaxReconciliationReportDto(
     val glClosingNetPayableDecimal: String? = null,
     val glBalanceCheckSupported: Boolean = false,
     val glBalanceCheckApplied: Boolean = false,
+    val glBalanceCheckStatus: String = "UNSUPPORTED_LOCAL_MODE",
+    val glBalanceSkippedReason: String? = null,
     val hasBranchResolutionIssues: Boolean = false,
     val unresolvableBranchCount: Int = 0,
     val branchConflictCount: Int = 0,

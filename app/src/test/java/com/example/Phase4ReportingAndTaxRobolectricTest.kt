@@ -6,12 +6,15 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppGeneralSettings
+import com.example.data.local.CurrencyEntity
 import com.example.data.local.UserEntity
 import com.example.data.network.*
 import com.example.data.server.AccountingEngine
 import com.example.data.server.AccountingPhase2Engine
 import com.example.data.server.AccountingVoucherExpenseEngine
 import com.example.data.server.LocalAccountingApiServer
+import com.example.data.server.ReportingEngine
+import com.example.data.server.TaxEngine
 import com.example.security.EncryptedSessionStore
 import com.example.security.PasswordHasher
 import com.example.ui.AppSection
@@ -756,5 +759,81 @@ class Phase4ReportingAndTaxRobolectricTest {
         } finally {
             migDbFile.delete()
         }
+    }
+
+    @Test
+    fun phaseB_kwd3DecimalCurrencyAndFractionalTaxRateEndToEnd() = runBlocking {
+        val db = AppDatabase.getInstance(context)
+        val engine = AccountingEngine(db)
+        engine.ensureSeeded()
+        val taxEngine = TaxEngine(db)
+        taxEngine.ensureDefaultTaxConfigs()
+        val reporting = ReportingEngine(engine)
+
+        val kwdId = db.dao().insertCurrency(
+            CurrencyEntity(
+                no = 90,
+                code = "KWD",
+                name = "دينار كويتي",
+                symbol = "د.ك",
+                decimalPlaces = 3,
+                exchangeRate = java.math.BigDecimal("12.0"),
+                isDefault = false
+            )
+        ).toInt()
+        val kwd = db.dao().getCurrencies().first { it.id == kwdId }
+        assertEquals(3, kwd.decimalPlaces)
+
+        val fracTax = taxEngine.saveTaxConfig(
+            TaxConfigSaveRequest(
+                code = "FRAC555",
+                name = "ضريبة 5.555%",
+                rate = 0.05555,
+                rateDecimal = "0.05555",
+                taxType = "VAT",
+                calculationMode = "EXCLUSIVE"
+            ),
+            actorName = "admin"
+        )
+        assertEquals("0.05555", fracTax.rateDecimal)
+
+        val prod = engine.getProductsDto().first()
+        val cust = db.dao().getCustomers().first()
+        val saved = engine.saveSalesInvoice(
+            SalesInvoiceDto(
+                date = "2026-10-10",
+                customerId = cust.id,
+                warehouseId = 1,
+                currencyId = kwd.id,
+                exchangeRate = 12.0,
+                paymentType = "cash",
+                taxConfigId = fracTax.id,
+                items = listOf(
+                    InvoiceItemDto(
+                        productStockId = prod.productStockId,
+                        productId = prod.id,
+                        productName = prod.name,
+                        unitName = prod.units.first().unitName,
+                        factor = 1.0,
+                        quantity = 1.0,
+                        price = 10.0,
+                        taxConfigId = fracTax.id
+                    )
+                )
+            )
+        )
+        // Foreign currency has 3 decimals: 10 * 0.05555 = 0.5555 -> HALF_UP to 3 decimals = 0.556
+        assertEquals("0.556", saved.taxAmountDecimal)
+        assertEquals("10.556", saved.netAmountDecimal)
+        assertEquals("126.67", saved.baseNetAmountDecimal) // 10.556 * 12 = 126.672 -> HALF_UP base(2) = 126.67
+
+        val posted = engine.postSalesInvoice(saved.id)
+        assertEquals("posted", posted.status)
+        val recon = reporting.getTaxReconciliationReport(
+            ReportFilterRequest(fromDate = "2026-10-01", toDate = "2026-10-31")
+        )
+        assertTrue(recon.isFullyReconciled)
+        val tb = reporting.getTrialBalanceReport(ReportFilterRequest(fromDate = "2026-10-01", toDate = "2026-10-31"))
+        assertTrue(tb.isBalanced)
     }
 }

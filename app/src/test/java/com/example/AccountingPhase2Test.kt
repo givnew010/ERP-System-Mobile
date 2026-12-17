@@ -17,6 +17,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -266,7 +267,7 @@ class AccountingPhase2Test {
         ).let { engine.postSalesInvoice(it.id) } // netAmount = 1150.0
 
         val custAfterInvoices = dao.getCustomerById(1)!!
-        assertEquals(MoneyMath.add(custBefore.currentBalance, 2300.0), custAfterInvoices.currentBalance, 0.01)
+        assertEquals(MoneyMath.add(custBefore.currentBalance.toDouble(), 2300.0), custAfterInvoices.currentBalance.toDouble(), 0.01)
 
         // Over-allocation should fail
         expectFailure {
@@ -313,7 +314,7 @@ class AccountingPhase2Test {
         assertEquals(800.0, inv2After.remainingAmount, 0.01)
 
         val custAfterReceipt = dao.getCustomerById(1)!!
-        assertEquals(MoneyMath.subtract(custAfterInvoices.currentBalance, 1500.0), custAfterReceipt.currentBalance, 0.01)
+        assertEquals(MoneyMath.subtract(custAfterInvoices.currentBalance.toDouble(), 1500.0), custAfterReceipt.currentBalance.toDouble(), 0.01)
 
         // Direct reversal of RECEIPT_VOUCHER JE from Journal Entries screen must be blocked
         expectFailure {
@@ -326,7 +327,7 @@ class AccountingPhase2Test {
         assertNotNull(reversed.reversalJournalEntryId)
         assertEquals(0.0, engine.getSalesInvoiceDto(inv1.id).paidAmount, 0.01)
         assertEquals(0.0, engine.getSalesInvoiceDto(inv2.id).paidAmount, 0.01)
-        assertEquals(custAfterInvoices.currentBalance, dao.getCustomerById(1)!!.currentBalance, 0.01)
+        assertEquals(custAfterInvoices.currentBalance.toDouble(), dao.getCustomerById(1)!!.currentBalance.toDouble(), 0.01)
 
         // Advance receipt without invoice allocation
         val adv = voucherEngine.saveReceiptVoucher(
@@ -341,7 +342,7 @@ class AccountingPhase2Test {
             actor = "admin"
         ).let { voucherEngine.postReceiptVoucher(it.id, "admin") }
         assertTrue(adv.isAdvance)
-        assertEquals(MoneyMath.subtract(custAfterInvoices.currentBalance, 400.0), dao.getCustomerById(1)!!.currentBalance, 0.01)
+        assertEquals(MoneyMath.subtract(custAfterInvoices.currentBalance.toDouble(), 400.0), dao.getCustomerById(1)!!.currentBalance.toDouble(), 0.01)
 
         assertTrialBalanceBalanced()
     }
@@ -368,7 +369,7 @@ class AccountingPhase2Test {
             )
         ).let { engine.postPurchaseInvoice(it.id) } // netAmount = 460.0
         val supAfterInv = dao.getSupplierById(1)!!
-        assertEquals(MoneyMath.add(supBefore.currentBalance, 460.0), supAfterInv.currentBalance, 0.01)
+        assertEquals(MoneyMath.add(supBefore.currentBalance.toDouble(), 460.0), supAfterInv.currentBalance.toDouble(), 0.01)
 
         // Pay supplier partially (300) then reverse
         val pDraft = voucherEngine.savePaymentVoucher(
@@ -386,12 +387,12 @@ class AccountingPhase2Test {
         val pPosted = voucherEngine.postPaymentVoucher(pDraft.id, "admin")
         assertEquals("posted", pPosted.status)
         assertEquals(300.0, engine.getPurchaseInvoiceDto(pInv.id).paidAmount, 0.01)
-        assertEquals(MoneyMath.subtract(supAfterInv.currentBalance, 300.0), dao.getSupplierById(1)!!.currentBalance, 0.01)
+        assertEquals(MoneyMath.subtract(supAfterInv.currentBalance.toDouble(), 300.0), dao.getSupplierById(1)!!.currentBalance.toDouble(), 0.01)
 
         val pReversed = voucherEngine.reversePaymentVoucher(pPosted.id, ReversalRequest(date = "2026-03-09", reason = "تصحيح"), "admin")
         assertEquals("reversed", pReversed.status)
         assertEquals(0.0, engine.getPurchaseInvoiceDto(pInv.id).paidAmount, 0.01)
-        assertEquals(supAfterInv.currentBalance, dao.getSupplierById(1)!!.currentBalance, 0.01)
+        assertEquals(supAfterInv.currentBalance.toDouble(), dao.getSupplierById(1)!!.currentBalance.toDouble(), 0.01)
 
         // 2. PAID Expense with input tax
         val paidExpDraft = voucherEngine.saveExpense(
@@ -595,8 +596,8 @@ class AccountingPhase2Test {
         assertNotNull(posted.journalEntryId)
 
         // Check partner balances updated
-        assertEquals(MoneyMath.add(cust2Before.currentBalance, 3000.0), dao.getCustomerById(2)!!.currentBalance, 0.01)
-        assertEquals(MoneyMath.add(sup2Before.currentBalance, 3750.0), dao.getSupplierById(2)!!.currentBalance, 0.01)
+        assertEquals(MoneyMath.add(cust2Before.currentBalance.toDouble(), 3000.0), dao.getCustomerById(2)!!.currentBalance.toDouble(), 0.01)
+        assertEquals(MoneyMath.add(sup2Before.currentBalance.toDouble(), 3750.0), dao.getSupplierById(2)!!.currentBalance.toDouble(), 0.01)
 
         // Check OPENING_EQUITY (5103) balanced the difference: (20000 + 3000) - 3750 = 19250 credit
         val eqAcc = phase2.getAccounts().first { it.code == "5103" }
@@ -620,8 +621,8 @@ class AccountingPhase2Test {
         // Reverse posted batch -> restores customer, supplier & equity balances
         val reversed = phase2.reverseOpeningBalance(posted.id, ReversalRequest(date = "2026-01-03", reason = "إعادة إدخال"), "admin")
         assertEquals("reversed", reversed.status)
-        assertEquals(cust2Before.currentBalance, dao.getCustomerById(2)!!.currentBalance, 0.01)
-        assertEquals(sup2Before.currentBalance, dao.getSupplierById(2)!!.currentBalance, 0.01)
+        assertEquals(cust2Before.currentBalance.toDouble(), dao.getCustomerById(2)!!.currentBalance.toDouble(), 0.01)
+        assertEquals(sup2Before.currentBalance.toDouble(), dao.getSupplierById(2)!!.currentBalance.toDouble(), 0.01)
         assertEquals(0.0, phase2.getAccounts().first { it.code == "5103" }.balance, 0.01)
 
         assertTrialBalanceBalanced()
@@ -655,7 +656,7 @@ class AccountingPhase2Test {
 
         // Update USD rate to 4.00 -> posted invoice must retain historical rate 3.75 & 431.25 base
         val usd = dao.getCurrencies().first { it.id == 2 }
-        dao.updateCurrency(usd.copy(exchangeRate = 4.00))
+        dao.updateCurrency(usd.copy(exchangeRate = BigDecimal("4.00")))
         val fetchedHistorical = engine.getSalesInvoiceDto(invGain.id)
         assertEquals(3.75, fetchedHistorical.exchangeRate, 0.0001)
         assertEquals(431.25, fetchedHistorical.baseNetAmount, 0.01)

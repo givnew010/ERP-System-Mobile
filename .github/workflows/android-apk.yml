@@ -19,11 +19,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup JDK 17
+      - name: Setup JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
@@ -89,6 +89,25 @@ jobs:
     name: Backend TypeScript Build & Tests
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_password
+          POSTGRES_DB: erp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://erp:erp_password@localhost:5432/erp_test?schema=public
+      JWT_SECRET: ci-test-jwt-signing-secret-at-least-64-characters-long-for-backend-tests
+
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -109,5 +128,11 @@ jobs:
       - name: Build Backend
         run: npm --prefix backend run build
 
-      - name: Run Backend Tests
+      - name: Push Prisma Schema to PostgreSQL
+        run: npx --prefix backend prisma db push --skip-generate --schema backend/prisma/schema.prisma
+
+      - name: Run Backend Offline Unit Tests
         run: npm --prefix backend test
+
+      - name: Run Backend PostgreSQL Integration Tests
+        run: npm --prefix backend run test:pg

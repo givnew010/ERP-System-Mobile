@@ -3,6 +3,7 @@ package com.example.data.local
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import java.math.BigDecimal
 
 @Entity(tableName = "branches")
 data class BranchEntity(
@@ -52,7 +53,7 @@ data class CurrencyEntity(
     val name: String,
     val symbol: String,
     val decimalPlaces: Int = 2,
-    val exchangeRate: Double = 1.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
     val isDefault: Boolean = false
 )
 
@@ -85,7 +86,7 @@ data class ProductEntity(
     val trackBatch: Boolean = false,
     val trackExpiry: Boolean = false,
     val allowNegativeStock: Boolean? = null,
-    val minStockLevel: Double = 5.0,
+    val minStockLevel: BigDecimal = BigDecimal("5"),
     val taxConfigId: Int? = null,
     val isTaxExempt: Boolean = false
 )
@@ -98,8 +99,8 @@ data class ProductStockEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val productId: Int,
     val warehouseId: Int,
-    val quantity: Double = 0.0,
-    val avgCostBase: Double = 0.0,
+    val quantity: BigDecimal = BigDecimal.ZERO,
+    val avgCostBase: BigDecimal = BigDecimal.ZERO,
     val updatedAt: String? = null
 )
 
@@ -112,10 +113,10 @@ data class ProductUnitEntity(
     val productStockId: Int,
     val unitId: Int,
     val isBaseUnit: Boolean = false,
-    val factor: Double = 1.0,
-    val salePrice: Double = 0.0,
-    val purchasePrice: Double = 0.0,
-    val costPrice: Double = 0.0
+    val factor: BigDecimal = BigDecimal.ONE,
+    val salePrice: BigDecimal = BigDecimal.ZERO,
+    val purchasePrice: BigDecimal = BigDecimal.ZERO,
+    val costPrice: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "customers")
@@ -130,9 +131,9 @@ data class CustomerEntity(
     val commercialReg: String? = null,
     val customerType: String? = null,
     val isActive: Boolean = true,
-    val openingBalance: Double = 0.0,
+    val openingBalance: BigDecimal = BigDecimal.ZERO,
     val balanceType: String = "debit",
-    val currentBalance: Double = 0.0,
+    val currentBalance: BigDecimal = BigDecimal.ZERO,
     val isTaxExempt: Boolean = false,
     val taxExemptionReason: String? = null
 )
@@ -148,9 +149,9 @@ data class SupplierEntity(
     val commercialReg: String? = null,
     val supplierType: String? = null,
     val isActive: Boolean = true,
-    val openingBalance: Double = 0.0,
+    val openingBalance: BigDecimal = BigDecimal.ZERO,
     val balanceType: String = "credit",
-    val currentBalance: Double = 0.0,
+    val currentBalance: BigDecimal = BigDecimal.ZERO,
     val isTaxExempt: Boolean = false,
     val taxExemptionReason: String? = null
 )
@@ -163,7 +164,7 @@ data class TaxConfigEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val code: String,
     val name: String,
-    val rate: Double = 0.15,
+    val rate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT", // VAT | SALES | WITHHOLDING | ZERO_RATED | EXEMPT
     val calculationMode: String = "EXCLUSIVE", // EXCLUSIVE | INCLUSIVE
     val isDefault: Boolean = false,
@@ -190,25 +191,25 @@ data class InvoiceSalesEntity(
     val customerId: Int? = null,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
     val branchId: Int? = 1,
-    val totalAmount: Double = 0.0,
-    val discountTotal: Double = 0.0,
-    val taxAmount: Double = 0.0,
-    val netAmount: Double = 0.0,
-    val baseNetAmount: Double = 0.0,
-    val paidAmount: Double = 0.0,
+    val totalAmount: BigDecimal = BigDecimal.ZERO,
+    val discountTotal: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO,
+    val netAmount: BigDecimal = BigDecimal.ZERO,
+    val baseNetAmount: BigDecimal = BigDecimal.ZERO,
+    val paidAmount: BigDecimal = BigDecimal.ZERO,
     val financialPeriodId: Int? = null,
     val note: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
     val taxName: String = "ضريبة القيمة المضافة",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val taxCalculationMode: String = "EXCLUSIVE",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "invoice_sales_items")
@@ -219,21 +220,21 @@ data class InvoiceSalesItemEntity(
     val productId: Int,
     val productName: String,
     val unitName: String,
-    val factor: Double = 1.0,
-    val quantity: Double = 0.0,
-    val price: Double = 0.0,
-    val discount: Double = 0.0,
+    val factor: BigDecimal = BigDecimal.ONE,
+    val quantity: BigDecimal = BigDecimal.ZERO,
+    val price: BigDecimal = BigDecimal.ZERO,
+    val discount: BigDecimal = BigDecimal.ZERO,
     val batchId: Int? = null,
     val batchNo: String? = null,
     val expiryDate: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0,
-    val taxAmount: Double = 0.0
+    val taxableAmount: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "sales_returns")
@@ -245,24 +246,24 @@ data class SalesReturnEntity(
     val customerId: Int,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
     val paymentType: String = "cash",
     val status: String = "draft",
-    val totalAmount: Double = 0.0,
-    val taxAmount: Double = 0.0,
-    val netAmount: Double = 0.0,
-    val baseNetAmount: Double = 0.0,
+    val totalAmount: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO,
+    val netAmount: BigDecimal = BigDecimal.ZERO,
+    val baseNetAmount: BigDecimal = BigDecimal.ZERO,
     val financialPeriodId: Int? = null,
     val note: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
     val taxName: String = "ضريبة القيمة المضافة",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val taxCalculationMode: String = "EXCLUSIVE",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0,
+    val taxableAmount: BigDecimal = BigDecimal.ZERO,
     val branchId: Int? = null
 )
 
@@ -274,21 +275,21 @@ data class SalesReturnItemEntity(
     val productStockId: Int,
     val productName: String,
     val unitName: String,
-    val factor: Double = 1.0,
-    val quantity: Double = 0.0,
-    val price: Double = 0.0,
-    val total: Double = 0.0,
+    val factor: BigDecimal = BigDecimal.ONE,
+    val quantity: BigDecimal = BigDecimal.ZERO,
+    val price: BigDecimal = BigDecimal.ZERO,
+    val total: BigDecimal = BigDecimal.ZERO,
     val batchId: Int? = null,
     val batchNo: String? = null,
     val expiryDate: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0,
-    val taxAmount: Double = 0.0
+    val taxableAmount: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(
@@ -302,27 +303,27 @@ data class InvoicePurchaseEntity(
     val supplierId: Int,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
     val branchId: Int? = 1,
     val paymentType: String = "cash",
     val status: String = "draft",
-    val totalAmount: Double = 0.0,
-    val discountTotal: Double = 0.0,
-    val taxAmount: Double = 0.0,
-    val netAmount: Double = 0.0,
-    val baseNetAmount: Double = 0.0,
-    val paidAmount: Double = 0.0,
+    val totalAmount: BigDecimal = BigDecimal.ZERO,
+    val discountTotal: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO,
+    val netAmount: BigDecimal = BigDecimal.ZERO,
+    val baseNetAmount: BigDecimal = BigDecimal.ZERO,
+    val paidAmount: BigDecimal = BigDecimal.ZERO,
     val financialPeriodId: Int? = null,
     val note: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
     val taxName: String = "ضريبة القيمة المضافة",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val taxCalculationMode: String = "EXCLUSIVE",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "invoice_purchase_items")
@@ -333,22 +334,22 @@ data class InvoicePurchaseItemEntity(
     val productUnitId: Int? = null,
     val productName: String,
     val unitName: String,
-    val factor: Double = 1.0,
-    val quantity: Double = 0.0,
-    val price: Double = 0.0,
-    val discount: Double = 0.0,
-    val total: Double = 0.0,
+    val factor: BigDecimal = BigDecimal.ONE,
+    val quantity: BigDecimal = BigDecimal.ZERO,
+    val price: BigDecimal = BigDecimal.ZERO,
+    val discount: BigDecimal = BigDecimal.ZERO,
+    val total: BigDecimal = BigDecimal.ZERO,
     val batchNo: String? = null,
     val manufacturingDate: String? = null,
     val expiryDate: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0,
-    val taxAmount: Double = 0.0
+    val taxableAmount: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "purchase_returns")
@@ -360,24 +361,24 @@ data class PurchaseReturnEntity(
     val supplierId: Int,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
     val paymentType: String = "cash",
     val status: String = "draft",
-    val totalAmount: Double = 0.0,
-    val taxAmount: Double = 0.0,
-    val netAmount: Double = 0.0,
-    val baseNetAmount: Double = 0.0,
+    val totalAmount: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO,
+    val netAmount: BigDecimal = BigDecimal.ZERO,
+    val baseNetAmount: BigDecimal = BigDecimal.ZERO,
     val financialPeriodId: Int? = null,
     val note: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
     val taxName: String = "ضريبة القيمة المضافة",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val taxCalculationMode: String = "EXCLUSIVE",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0,
+    val taxableAmount: BigDecimal = BigDecimal.ZERO,
     val branchId: Int? = null
 )
 
@@ -389,21 +390,21 @@ data class PurchaseReturnItemEntity(
     val productUnitId: Int? = null,
     val productName: String,
     val unitName: String,
-    val factor: Double = 1.0,
-    val quantity: Double = 0.0,
-    val price: Double = 0.0,
-    val total: Double = 0.0,
+    val factor: BigDecimal = BigDecimal.ONE,
+    val quantity: BigDecimal = BigDecimal.ZERO,
+    val price: BigDecimal = BigDecimal.ZERO,
+    val total: BigDecimal = BigDecimal.ZERO,
     val batchId: Int? = null,
     val batchNo: String? = null,
     val expiryDate: String? = null,
     val taxConfigId: Int? = null,
     val taxCode: String = "VAT15",
-    val taxRate: Double = 0.15,
+    val taxRate: BigDecimal = BigDecimal("0.15"),
     val taxType: String = "VAT",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0,
-    val taxAmount: Double = 0.0
+    val taxableAmount: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "stock_movements")
@@ -415,14 +416,14 @@ data class StockMovementEntity(
     val movementType: String,
     val referenceType: String,
     val referenceId: Int,
-    val quantityBaseIn: Double = 0.0,
-    val quantityBaseOut: Double = 0.0,
-    val beforeQtyBase: Double = 0.0,
-    val afterQtyBase: Double = 0.0,
-    val unitCostBase: Double = 0.0,
-    val totalCost: Double = 0.0,
+    val quantityBaseIn: BigDecimal = BigDecimal.ZERO,
+    val quantityBaseOut: BigDecimal = BigDecimal.ZERO,
+    val beforeQtyBase: BigDecimal = BigDecimal.ZERO,
+    val afterQtyBase: BigDecimal = BigDecimal.ZERO,
+    val unitCostBase: BigDecimal = BigDecimal.ZERO,
+    val totalCost: BigDecimal = BigDecimal.ZERO,
     val unitName: String? = null,
-    val factor: Double = 1.0,
+    val factor: BigDecimal = BigDecimal.ONE,
     val batchId: Int? = null,
     val batchNo: String? = null,
     val createdBy: String? = null,
@@ -456,12 +457,12 @@ data class InventoryAdjustmentItemEntity(
     val productId: Int,
     val productName: String,
     val unitName: String = "حبة",
-    val factor: Double = 1.0,
-    val systemQty: Double,
-    val actualQty: Double,
-    val quantityDifference: Double,
-    val unitCost: Double,
-    val totalCost: Double = 0.0,
+    val factor: BigDecimal = BigDecimal.ONE,
+    val systemQty: BigDecimal,
+    val actualQty: BigDecimal,
+    val quantityDifference: BigDecimal,
+    val unitCost: BigDecimal,
+    val totalCost: BigDecimal = BigDecimal.ZERO,
     val batchId: Int? = null,
     val batchNo: String? = null,
     val expiryDate: String? = null,
@@ -504,11 +505,11 @@ data class WarehouseTransferItemEntity(
     val productId: Int,
     val productName: String,
     val unitName: String = "حبة",
-    val factor: Double = 1.0,
-    val quantity: Double = 0.0,
-    val baseQuantity: Double = 0.0,
-    val unitCostBase: Double = 0.0,
-    val totalCost: Double = 0.0,
+    val factor: BigDecimal = BigDecimal.ONE,
+    val quantity: BigDecimal = BigDecimal.ZERO,
+    val baseQuantity: BigDecimal = BigDecimal.ZERO,
+    val unitCostBase: BigDecimal = BigDecimal.ZERO,
+    val totalCost: BigDecimal = BigDecimal.ZERO,
     val batchId: Int? = null,
     val batchNo: String? = null,
     val expiryDate: String? = null,
@@ -529,9 +530,9 @@ data class ProductBatchEntity(
     val batchNo: String,
     val manufacturingDate: String? = null,
     val expiryDate: String? = null,
-    val receivedQtyBase: Double = 0.0,
-    val remainingQtyBase: Double = 0.0,
-    val unitCostBase: Double = 0.0,
+    val receivedQtyBase: BigDecimal = BigDecimal.ZERO,
+    val remainingQtyBase: BigDecimal = BigDecimal.ZERO,
+    val unitCostBase: BigDecimal = BigDecimal.ZERO,
     val sourceType: String = "MANUAL",
     val sourceId: Int? = null,
     val status: String = "ACTIVE", // ACTIVE | DEPLETED | EXPIRED | BLOCKED
@@ -563,11 +564,11 @@ data class StockCountItemEntity(
     val barcode: String? = null,
     val batchId: Int? = null,
     val batchNo: String? = null,
-    val snapshotQtyBase: Double = 0.0,
-    val countedQtyBase: Double? = null,
-    val varianceQtyBase: Double = 0.0,
-    val unitCostBase: Double = 0.0,
-    val varianceValue: Double = 0.0,
+    val snapshotQtyBase: BigDecimal = BigDecimal.ZERO,
+    val countedQtyBase: BigDecimal? = null,
+    val varianceQtyBase: BigDecimal = BigDecimal.ZERO,
+    val unitCostBase: BigDecimal = BigDecimal.ZERO,
+    val varianceValue: BigDecimal = BigDecimal.ZERO,
     val reason: String? = null,
     val hasMovementConflict: Boolean = false
 )
@@ -602,7 +603,7 @@ data class JournalEntryEntity(
     val status: String = "posted", // draft | posted | reversed
     val financialPeriodId: Int? = null,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
     val createdBy: String? = null,
     val branchId: Int? = null,
     val reversalOfId: Int? = null,
@@ -620,12 +621,12 @@ data class JournalLineEntity(
     val accountId: Int,
     val accountCode: String,
     val accountName: String,
-    val debit: Double = 0.0,
-    val credit: Double = 0.0,
+    val debit: BigDecimal = BigDecimal.ZERO,
+    val credit: BigDecimal = BigDecimal.ZERO,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
-    val foreignDebit: Double = 0.0,
-    val foreignCredit: Double = 0.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val foreignDebit: BigDecimal = BigDecimal.ZERO,
+    val foreignCredit: BigDecimal = BigDecimal.ZERO,
     val customerId: Int? = null,
     val supplierId: Int? = null,
     val invoiceNo: Int? = null,
@@ -673,9 +674,9 @@ data class ReceiptVoucherEntity(
     val cashAccountId: Int,
     val paymentMethod: String = "cash", // cash | transfer | cheque
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
-    val amount: Double = 0.0,
-    val baseAmount: Double = 0.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val amount: BigDecimal = BigDecimal.ZERO,
+    val baseAmount: BigDecimal = BigDecimal.ZERO,
     val isAdvance: Boolean = false,
     val referenceNo: String? = null,
     val note: String? = null,
@@ -693,8 +694,8 @@ data class ReceiptVoucherAllocationEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val voucherId: Int,
     val salesInvoiceId: Int,
-    val allocatedAmount: Double = 0.0,
-    val allocatedBaseAmount: Double = 0.0
+    val allocatedAmount: BigDecimal = BigDecimal.ZERO,
+    val allocatedBaseAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "payment_vouchers")
@@ -710,9 +711,9 @@ data class PaymentVoucherEntity(
     val expenseId: Int? = null,
     val paymentMethod: String = "cash", // cash | transfer | cheque
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
-    val amount: Double = 0.0,
-    val baseAmount: Double = 0.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val amount: BigDecimal = BigDecimal.ZERO,
+    val baseAmount: BigDecimal = BigDecimal.ZERO,
     val isAdvance: Boolean = false,
     val referenceNo: String? = null,
     val note: String? = null,
@@ -730,8 +731,8 @@ data class PaymentVoucherAllocationEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val voucherId: Int,
     val purchaseInvoiceId: Int,
-    val allocatedAmount: Double = 0.0,
-    val allocatedBaseAmount: Double = 0.0
+    val allocatedAmount: BigDecimal = BigDecimal.ZERO,
+    val allocatedBaseAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(
@@ -748,11 +749,11 @@ data class ExpenseEntity(
     val paymentMode: String = "PAID", // PAID | UNPAID
     val cashAccountId: Int? = null,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
-    val amount: Double = 0.0,
-    val taxAmount: Double = 0.0,
-    val netAmount: Double = 0.0,
-    val baseNetAmount: Double = 0.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val amount: BigDecimal = BigDecimal.ZERO,
+    val taxAmount: BigDecimal = BigDecimal.ZERO,
+    val netAmount: BigDecimal = BigDecimal.ZERO,
+    val baseNetAmount: BigDecimal = BigDecimal.ZERO,
     val referenceNo: String? = null,
     val note: String? = null,
     val status: String = "draft", // draft | posted | reversed
@@ -765,12 +766,12 @@ data class ExpenseEntity(
     val taxConfigId: Int? = null,
     val taxCode: String = "ZERO",
     val taxName: String = "بدون ضريبة",
-    val taxRate: Double = 0.0,
+    val taxRate: BigDecimal = BigDecimal.ZERO,
     val taxType: String = "ZERO_RATED",
     val taxCalculationMode: String = "EXCLUSIVE",
     val isTaxInclusive: Boolean = false,
     val isTaxExempt: Boolean = false,
-    val taxableAmount: Double = 0.0
+    val taxableAmount: BigDecimal = BigDecimal.ZERO
 )
 
 @Entity(tableName = "opening_balance_batches")
@@ -798,11 +799,11 @@ data class OpeningBalanceLineEntity(
     val customerId: Int? = null,
     val supplierId: Int? = null,
     val currencyId: Int = 1,
-    val exchangeRate: Double = 1.0,
-    val debitForeign: Double = 0.0,
-    val creditForeign: Double = 0.0,
-    val debitBase: Double = 0.0,
-    val creditBase: Double = 0.0,
+    val exchangeRate: BigDecimal = BigDecimal.ONE,
+    val debitForeign: BigDecimal = BigDecimal.ZERO,
+    val creditForeign: BigDecimal = BigDecimal.ZERO,
+    val debitBase: BigDecimal = BigDecimal.ZERO,
+    val creditBase: BigDecimal = BigDecimal.ZERO,
     val note: String? = null
 )
 

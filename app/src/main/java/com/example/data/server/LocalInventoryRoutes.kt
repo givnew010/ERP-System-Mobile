@@ -3,6 +3,8 @@ package com.example.data.server
 import com.example.data.network.*
 import com.example.ui.AppSection
 import com.example.ui.PermissionAction
+import com.example.util.MoneyMath
+import java.math.BigDecimal
 import java.net.URLDecoder
 
 internal suspend fun LocalAccountingApiServer.dispatchPhase3InventoryRoutes(
@@ -207,7 +209,10 @@ internal suspend fun LocalAccountingApiServer.dispatchPhase3InventoryRoutes(
     method == "POST" && path == "/inventory-adjustments" -> {
         auth.requireAction(AppSection.INVENTORY_COUNT, PermissionAction.ADD)
         val dto = parseJsonBody<InventoryAdjustmentDto>(body)
-        if (dto.items.isEmpty() || dto.items.any { it.actualQty < 0.0 }) {
+        if (dto.items.isEmpty() || dto.items.any {
+                (MoneyMath.bdOrNull(it.actualQtyDecimal) ?: MoneyMath.bdExact(it.actualQty)) < BigDecimal.ZERO
+            }
+        ) {
             throw HttpValidationException("بنود التسوية المخزنية غير صالحة")
         }
         auth.requireBranchMatch(resolveWhBranchId(dto.warehouseId))

@@ -7,6 +7,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppGeneralSettings
 import com.example.data.local.BackupRestoreRepository
+import com.example.data.local.BigDecimalJsonAdapter
+import com.example.data.local.CurrencyEntity
 import com.example.data.local.CustomerEntity
 import com.example.data.local.InsufficientStorageException
 import com.example.data.local.JsonImportStrategy
@@ -14,6 +16,7 @@ import com.example.data.network.InvoiceItemDto
 import com.example.data.network.SalesInvoiceDto
 import com.example.data.server.AccountingEngine
 import com.example.data.server.LocalAccountingApiServer
+import java.math.BigDecimal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -287,8 +290,8 @@ class BackupRestoreTest {
         // Keep a conflicting invoice with same ID/no but modified totalAmount, PLUS a brand new customer id=999
         val originalEnvelope = fullInspection.envelope!!
         val conflictingInv = originalEnvelope.tables.invoice_sales.first { it.id == inv.id }.copy(
-            totalAmount = 9999.0,
-            netAmount = 9999.0
+            totalAmount = BigDecimal("9999.0"),
+            netAmount = BigDecimal("9999.0")
         )
         val nonConflictingCustomer = com.example.data.local.CustomerEntity(
             id = 999,
@@ -303,6 +306,7 @@ class BackupRestoreTest {
             }
         )
         val canonicalTablesJson = com.squareup.moshi.Moshi.Builder()
+            .add(BigDecimalJsonAdapter())
             .addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
             .build()
             .adapter(com.example.data.local.JsonBackupTables::class.java)
@@ -316,6 +320,7 @@ class BackupRestoreTest {
         )
         val mergeJsonFile = File(tempDir, "merge_payload.json")
         val fullJsonText = com.squareup.moshi.Moshi.Builder()
+            .add(BigDecimalJsonAdapter())
             .addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
             .build()
             .adapter(com.example.data.local.JsonBackupEnvelope::class.java)
@@ -330,7 +335,7 @@ class BackupRestoreTest {
         val daoAfterMerge = AppDatabase.getInstance(context).dao()
         assertTrue(daoAfterMerge.getCustomers().any { it.name == "عميل مدموج آمن" })
         val liveInvAfterMerge = daoAfterMerge.getSalesInvoiceById(inv.id)!!
-        assertEquals(inv.netAmount, liveInvAfterMerge.netAmount, 0.01)
+        assertEquals(inv.netAmount, liveInvAfterMerge.netAmount.toDouble(), 0.01)
         assertTrue("Financial conflict must be reported explicitly", mergeResult.financialConflicts.isNotEmpty())
     }
 
@@ -405,6 +410,7 @@ class BackupRestoreTest {
         // 4. Broken FK reference (sales item pointing to nonexistent invoiceId=99999)
         val fkBrokenFile = File(tempDir, "fk_broken.json")
         val moshi = com.squareup.moshi.Moshi.Builder()
+            .add(BigDecimalJsonAdapter())
             .addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
             .build()
         val env = repo.inspectJsonBackup(Uri.fromFile(validFile)).envelope!!
@@ -417,10 +423,10 @@ class BackupRestoreTest {
                     productId = 1,
                     productName = "صنف يتيم",
                     unitName = "حبة",
-                    factor = 1.0,
-                    quantity = 1.0,
-                    price = 10.0,
-                    discount = 0.0
+                    factor = BigDecimal.ONE,
+                    quantity = BigDecimal.ONE,
+                    price = BigDecimal("10"),
+                    discount = BigDecimal.ZERO
                 )
             )
         )
@@ -628,12 +634,12 @@ class BackupRestoreTest {
         // Verify SQLite restore
         repo.restoreSqliteBackup(repo.inspectSqliteBackup(Uri.fromFile(sqliteBackup)))
         val daoSqlite = AppDatabase.getInstance(context).dao()
-        assertEquals(expectedBalanceAfterPost, daoSqlite.getCustomerById(1)!!.currentBalance, 0.01)
+        assertEquals(expectedBalanceAfterPost.toDouble(), daoSqlite.getCustomerById(1)!!.currentBalance.toDouble(), 0.01)
         assertEquals(expectedJournalLinesCount, daoSqlite.getAllJournalLines().size)
         assertEquals(expectedSalesItemsCount, daoSqlite.getSalesInvoiceItems(postedInv.id).size)
-        val sqliteDebits = daoSqlite.getAllJournalLines().sumOf { it.debit }
-        val sqliteCredits = daoSqlite.getAllJournalLines().sumOf { it.credit }
-        assertTrue("Trial balance must remain balanced after SQLite restore", abs(sqliteDebits - sqliteCredits) < 0.01)
+        val sqliteDebits = daoSqlite.getAllJournalLines().fold(BigDecimal.ZERO) { a, l -> a.add(l.debit) }
+        val sqliteCredits = daoSqlite.getAllJournalLines().fold(BigDecimal.ZERO) { a, l -> a.add(l.credit) }
+        assertTrue("Trial balance must remain balanced after SQLite restore", sqliteDebits.subtract(sqliteCredits).abs() < BigDecimal("0.01"))
 
         // Clear and verify JSON FULL_RESTORE
         withContext(Dispatchers.IO) {
@@ -642,12 +648,12 @@ class BackupRestoreTest {
         }
         repo.importJsonBackup(repo.inspectJsonBackup(Uri.fromFile(jsonBackup)), JsonImportStrategy.FULL_RESTORE)
         val daoJson = AppDatabase.getInstance(context).dao()
-        assertEquals(expectedBalanceAfterPost, daoJson.getCustomerById(1)!!.currentBalance, 0.01)
+        assertEquals(expectedBalanceAfterPost.toDouble(), daoJson.getCustomerById(1)!!.currentBalance.toDouble(), 0.01)
         assertEquals(expectedJournalLinesCount, daoJson.getAllJournalLines().size)
         assertEquals(expectedSalesItemsCount, daoJson.getSalesInvoiceItems(postedInv.id).size)
-        val jsonDebits = daoJson.getAllJournalLines().sumOf { it.debit }
-        val jsonCredits = daoJson.getAllJournalLines().sumOf { it.credit }
-        assertTrue("Trial balance must remain balanced after JSON restore", abs(jsonDebits - jsonCredits) < 0.01)
+        val jsonDebits = daoJson.getAllJournalLines().fold(BigDecimal.ZERO) { a, l -> a.add(l.debit) }
+        val jsonCredits = daoJson.getAllJournalLines().fold(BigDecimal.ZERO) { a, l -> a.add(l.credit) }
+        assertTrue("Trial balance must remain balanced after JSON restore", jsonDebits.subtract(jsonCredits).abs() < BigDecimal("0.01"))
     }
 
     @Test
@@ -682,5 +688,85 @@ class BackupRestoreTest {
         assertEquals(200, statusCode)
         val summaryJson = JSONObject(summaryBody)
         assertEquals(beforeCount + 1, summaryJson.getInt("postedSalesCount"))
+    }
+
+    @Test
+    fun test13_jsonAndSqliteBackupPreservesArbitraryDecimalPrecisionAndLegacyNumericJson() = runBlocking {
+        val (_, repo) = createTestHarness()
+        val db = seedBaseData()
+        val highPrecision = BigDecimal("123.45678901")
+        db.dao().insertCurrency(
+            CurrencyEntity(
+                no = 99,
+                code = "XPREC",
+                name = "عملة اختبار دقيقة",
+                symbol = "XP",
+                decimalPlaces = 6,
+                exchangeRate = highPrecision,
+                isDefault = false
+            )
+        )
+
+        val sqliteFile = File(tempDir, "prec.db")
+        val jsonFile = File(tempDir, "prec.json")
+        repo.createFullSqliteBackup(Uri.fromFile(sqliteFile))
+        repo.exportJsonBackup(Uri.fromFile(jsonFile))
+
+        val exportedText = jsonFile.readText(Charsets.UTF_8)
+        assertTrue("JSON export must encode exact BigDecimal string", exportedText.contains("\"123.45678901\""))
+
+        // Wipe and restore from JSON -> exact 8-decimal BigDecimal preserved
+        withContext(Dispatchers.IO) {
+            AppDatabase.getInstance(context).clearAllTables()
+            AccountingEngine(AppDatabase.getInstance(context)).ensureSeeded()
+        }
+        repo.importJsonBackup(repo.inspectJsonBackup(Uri.fromFile(jsonFile)), JsonImportStrategy.FULL_RESTORE)
+        val restoredCurr = AppDatabase.getInstance(context).dao().getCurrencies().first { it.code == "XPREC" }
+        assertEquals(0, highPrecision.compareTo(restoredCurr.exchangeRate))
+        assertEquals(6, restoredCurr.decimalPlaces)
+
+        // Wipe and restore from SQLite -> exact 8-decimal BigDecimal preserved
+        withContext(Dispatchers.IO) {
+            AppDatabase.getInstance(context).clearAllTables()
+            AccountingEngine(AppDatabase.getInstance(context)).ensureSeeded()
+        }
+        repo.restoreSqliteBackup(repo.inspectSqliteBackup(Uri.fromFile(sqliteFile)))
+        val sqliteCurr = AppDatabase.getInstance(context).dao().getCurrencies().first { it.code == "XPREC" }
+        assertEquals(0, highPrecision.compareTo(sqliteCurr.exchangeRate))
+
+        // Legacy numeric JSON backup (unquoted JSON numbers for exchangeRate) must deserialize & restore cleanly
+        val rootObj = JSONObject(exportedText)
+        val tablesObj = rootObj.getJSONObject("tables")
+        val currArr = tablesObj.getJSONArray("currencies")
+        for (i in 0 until currArr.length()) {
+            val cObj = currArr.getJSONObject(i)
+            if (cObj.getString("code") == "XPREC") {
+                cObj.put("exchangeRate", 3.75) // unquoted JSON number!
+            }
+        }
+        val envObj = JsonBackupCanonicalTestHelper.recomputeChecksum(rootObj)
+        val legacyJsonFile = File(tempDir, "legacy_num.json").apply { writeText(envObj.toString(), Charsets.UTF_8) }
+        val legacyInspect = repo.inspectJsonBackup(Uri.fromFile(legacyJsonFile))
+        assertTrue(legacyInspect.errorMessage ?: "", legacyInspect.isValid)
+        repo.importJsonBackup(legacyInspect, JsonImportStrategy.FULL_RESTORE)
+        val legacyCurr = AppDatabase.getInstance(context).dao().getCurrencies().first { it.code == "XPREC" }
+        assertEquals(0, BigDecimal("3.75").compareTo(legacyCurr.exchangeRate))
+    }
+}
+
+private object JsonBackupCanonicalTestHelper {
+    fun recomputeChecksum(root: JSONObject): JSONObject {
+        val moshi = com.squareup.moshi.Moshi.Builder()
+            .add(BigDecimalJsonAdapter())
+            .addLast(com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory())
+            .build()
+        val tables = moshi.adapter(com.example.data.local.JsonBackupTables::class.java)
+            .fromJson(root.getJSONObject("tables").toString())!!
+        val canonical = moshi.adapter(com.example.data.local.JsonBackupTables::class.java).toJson(tables)
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        root.put("checksumSha256", sha)
+        return root
     }
 }

@@ -28,7 +28,8 @@ data class ResolvedTaxProfile(
     val isInclusive: Boolean,
     val isExempt: Boolean,
     val salesAccountId: Int?,
-    val purchaseAccountId: Int?
+    val purchaseAccountId: Int?,
+    val rateBd: BigDecimal = MoneyMath.bdExact(rate)
 )
 
 /**
@@ -70,7 +71,7 @@ class TaxEngine(private val db: AppDatabase) {
                 TaxConfigEntity(
                     code = "VAT15",
                     name = "ضريبة القيمة المضافة",
-                    rate = 0.15,
+                    rate = BigDecimal("0.15"),
                     taxType = "VAT",
                     calculationMode = "EXCLUSIVE",
                     isDefault = true,
@@ -85,7 +86,7 @@ class TaxEngine(private val db: AppDatabase) {
                 TaxConfigEntity(
                     code = "ZERO",
                     name = "خاضع بنسبة صفرية (0%)",
-                    rate = 0.0,
+                    rate = BigDecimal.ZERO,
                     taxType = "ZERO_RATED",
                     calculationMode = "EXCLUSIVE",
                     isDefault = false,
@@ -100,7 +101,7 @@ class TaxEngine(private val db: AppDatabase) {
                 TaxConfigEntity(
                     code = "EXEMPT",
                     name = "معفى من الضريبة",
-                    rate = 0.0,
+                    rate = BigDecimal.ZERO,
                     taxType = "EXEMPT",
                     calculationMode = "EXCLUSIVE",
                     isDefault = false,
@@ -149,7 +150,7 @@ class TaxEngine(private val db: AppDatabase) {
                 id = tc.id,
                 code = tc.code,
                 name = tc.name,
-                rate = tc.rate,
+                rate = tc.rate.toDouble(),
                 taxType = tc.taxType,
                 calculationMode = tc.calculationMode,
                 isDefault = tc.isDefault,
@@ -165,7 +166,8 @@ class TaxEngine(private val db: AppDatabase) {
                 description = tc.description,
                 usageCount = usage,
                 createdAt = tc.createdAt,
-                updatedAt = tc.updatedAt
+                updatedAt = tc.updatedAt,
+                rateDecimal = MoneyMath.formatDecimal(tc.rate, 2)
             )
         }
     }
@@ -178,7 +180,10 @@ class TaxEngine(private val db: AppDatabase) {
             "رمز الضريبة يجب أن يكون من 2 إلى 24 حرفاً إنجليزياً أو رقماً"
         }
         require(name.isNotBlank()) { "اسم الضريبة مطلوب" }
-        require(req.rate in 0.0..1.0) { "نسبة الضريبة يجب أن تكون بين 0% و 100%" }
+        val reqRateBd = MoneyMath.bdOrNull(req.rateDecimal) ?: MoneyMath.bd(req.rate)
+        require(reqRateBd >= BigDecimal.ZERO && reqRateBd <= BigDecimal.ONE) {
+            "نسبة الضريبة يجب أن تكون بين 0% و 100%"
+        }
 
         val validTypes = setOf("VAT", "SALES", "WITHHOLDING", "ZERO_RATED", "EXEMPT")
         val taxType = req.taxType.trim().uppercase(Locale.US)
@@ -189,7 +194,7 @@ class TaxEngine(private val db: AppDatabase) {
         require(calcMode in validModes) { "طريقة احتساب الضريبة غير صالحة" }
 
         if (taxType == "EXEMPT" || taxType == "ZERO_RATED") {
-            require(req.rate == 0.0) { "الضريبة المعفاة أو الصفرية يجب أن تكون نسبتها 0%" }
+            require(reqRateBd.compareTo(BigDecimal.ZERO) == 0) { "الضريبة المعفاة أو الصفرية يجب أن تكون نسبتها 0%" }
         }
 
         val fromDate = req.effectiveFrom?.trim()?.takeIf { it.isNotBlank() }
@@ -229,7 +234,7 @@ class TaxEngine(private val db: AppDatabase) {
             allExisting.forEach { other ->
                 val sameSignature = other.taxType == taxType &&
                     other.calculationMode == calcMode &&
-                    MoneyMath.bd(other.rate).subtract(MoneyMath.bd(req.rate)).abs() < BigDecimal("0.000001") &&
+                    other.rate.subtract(reqRateBd).abs() < BigDecimal("0.000001") &&
                     other.isDefault == req.isDefault &&
                     datesOverlap(fromDate, toDate, other.effectiveFrom, other.effectiveTo)
                 if (sameSignature && other.code != code) {
@@ -240,6 +245,7 @@ class TaxEngine(private val db: AppDatabase) {
             }
         }
 
+        val pctLabel = MoneyMath.formatDecimal(reqRateBd.multiply(BigDecimal("100")), 0)
         val savedId = db.withTransaction {
             if (req.isDefault) {
                 dao.getTaxConfigs().filter { it.id != req.id && it.isDefault }.forEach { other ->
@@ -254,7 +260,7 @@ class TaxEngine(private val db: AppDatabase) {
                     existing.copy(
                         code = code,
                         name = name,
-                        rate = req.rate,
+                        rate = reqRateBd,
                         taxType = taxType,
                         calculationMode = calcMode,
                         isDefault = req.isDefault,
@@ -267,14 +273,14 @@ class TaxEngine(private val db: AppDatabase) {
                         updatedAt = now
                     )
                 )
-                audit("tax_configs", "UPDATE", actorName, "تحديث ضريبة $code ($name - ${(req.rate * 100).toInt()}%)")
+                audit("tax_configs", "UPDATE", actorName, "تحديث ضريبة $code ($name - $pctLabel%)")
                 existing.id
             } else {
                 val id = dao.insertTaxConfig(
                     TaxConfigEntity(
                         code = code,
                         name = name,
-                        rate = req.rate,
+                        rate = reqRateBd,
                         taxType = taxType,
                         calculationMode = calcMode,
                         isDefault = req.isDefault,
@@ -288,7 +294,7 @@ class TaxEngine(private val db: AppDatabase) {
                         updatedAt = now
                     )
                 ).toInt()
-                audit("tax_configs", "CREATE", actorName, "إنشاء ضريبة $code ($name - ${(req.rate * 100).toInt()}%)")
+                audit("tax_configs", "CREATE", actorName, "إنشاء ضريبة $code ($name - $pctLabel%)")
                 id
             }
         }
@@ -362,7 +368,8 @@ class TaxEngine(private val db: AppDatabase) {
         requestedInclusive: Boolean? = null,
         requestedExempt: Boolean? = null,
         partnerIsTaxExempt: Boolean = false,
-        defaultZeroIfUnconfigured: Boolean = false
+        defaultZeroIfUnconfigured: Boolean = false,
+        requestedRateBd: BigDecimal? = null
     ): ResolvedTaxProfile {
         ensureDefaultTaxConfigs()
         val allTaxes = dao.getTaxConfigs()
@@ -382,7 +389,8 @@ class TaxEngine(private val db: AppDatabase) {
                 isInclusive = false,
                 isExempt = true,
                 salesAccountId = exemptCfg?.salesAccountId ?: fallbackSalesAcc,
-                purchaseAccountId = exemptCfg?.purchaseAccountId ?: fallbackPurchAcc
+                purchaseAccountId = exemptCfg?.purchaseAccountId ?: fallbackPurchAcc,
+                rateBd = BigDecimal.ZERO
             )
         }
 
@@ -403,23 +411,29 @@ class TaxEngine(private val db: AppDatabase) {
             }
         }
 
-        val resolvedRate = (requestedRate ?: chosen?.rate ?: if (defaultZeroIfUnconfigured) 0.0 else 0.15)
-            .also { require(it in 0.0..1.0) { "نسبة الضريبة يجب أن تكون بين 0 و 1" } }
+        val reqRateBd = requestedRateBd ?: requestedRate?.let { MoneyMath.bd(it) }
+        val resolvedRateBd = (reqRateBd ?: chosen?.rate ?: if (defaultZeroIfUnconfigured) BigDecimal.ZERO else BigDecimal("0.15"))
+            .also {
+                require(it >= BigDecimal.ZERO && it <= BigDecimal.ONE) { "نسبة الضريبة يجب أن تكون بين 0 و 1" }
+            }
         val resolvedInclusive = requestedInclusive ?: (chosen?.calculationMode == "INCLUSIVE")
-        val resolvedType = chosen?.taxType ?: if (resolvedRate == 0.0) "ZERO_RATED" else "VAT"
+        val resolvedType = chosen?.taxType ?: if (resolvedRateBd.compareTo(BigDecimal.ZERO) == 0) "ZERO_RATED" else "VAT"
         val isExempt = resolvedType == "EXEMPT"
+        val effectiveRateBd = if (isExempt || resolvedType == "ZERO_RATED") BigDecimal.ZERO else resolvedRateBd
+        val isZeroRate = effectiveRateBd.compareTo(BigDecimal.ZERO) == 0
 
         return ResolvedTaxProfile(
             taxConfigId = chosen?.id,
-            code = chosen?.code ?: if (isExempt) "EXEMPT" else if (resolvedRate == 0.0) "ZERO" else "VAT15",
-            name = chosen?.name ?: if (isExempt) "معفى من الضريبة" else if (resolvedRate == 0.0) "بدون ضريبة" else "ضريبة القيمة المضافة",
-            rate = if (isExempt || resolvedType == "ZERO_RATED") 0.0 else resolvedRate,
+            code = chosen?.code ?: if (isExempt) "EXEMPT" else if (isZeroRate) "ZERO" else "VAT15",
+            name = chosen?.name ?: if (isExempt) "معفى من الضريبة" else if (isZeroRate) "بدون ضريبة" else "ضريبة القيمة المضافة",
+            rate = effectiveRateBd.toDouble(),
             taxType = resolvedType,
             calculationMode = if (resolvedInclusive) "INCLUSIVE" else "EXCLUSIVE",
             isInclusive = resolvedInclusive,
             isExempt = isExempt,
             salesAccountId = chosen?.salesAccountId ?: fallbackSalesAcc,
-            purchaseAccountId = chosen?.purchaseAccountId ?: fallbackPurchAcc
+            purchaseAccountId = chosen?.purchaseAccountId ?: fallbackPurchAcc,
+            rateBd = effectiveRateBd
         )
     }
 
@@ -427,7 +441,8 @@ class TaxEngine(private val db: AppDatabase) {
         documentDate: String,
         headerProfile: ResolvedTaxProfile,
         partnerIsTaxExempt: Boolean,
-        items: List<InvoiceItemDto>
+        items: List<InvoiceItemDto>,
+        decimals: Int = 2
     ): Pair<DocumentTaxAggregate, List<ResolvedTaxProfile>> {
         ensureDefaultTaxConfigs()
         val allTaxesById = dao.getTaxConfigs().associateBy { it.id }
@@ -438,6 +453,7 @@ class TaxEngine(private val db: AppDatabase) {
 
         for (item in items) {
             val product = productsById[item.productId]
+            val itemRateBd = MoneyMath.resolveOptionalDtoDecimal(item.taxRate, item.taxRateDecimal)
             val lineProfile = when {
                 partnerIsTaxExempt || headerProfile.isExempt -> headerProfile
                 item.isTaxExempt == true || product?.isTaxExempt == true -> ResolvedTaxProfile(
@@ -450,7 +466,8 @@ class TaxEngine(private val db: AppDatabase) {
                     isInclusive = false,
                     isExempt = true,
                     salesAccountId = headerProfile.salesAccountId,
-                    purchaseAccountId = headerProfile.purchaseAccountId
+                    purchaseAccountId = headerProfile.purchaseAccountId,
+                    rateBd = BigDecimal.ZERO
                 )
                 item.taxConfigId != null -> {
                     val tc = allTaxesById[item.taxConfigId]
@@ -459,22 +476,24 @@ class TaxEngine(private val db: AppDatabase) {
                         "ضريبة البند (${tc.name}) غير سارية بتاريخ الفاتورة"
                     }
                     val incl = item.isTaxInclusive ?: (tc.calculationMode == "INCLUSIVE")
-                    val r = item.taxRate ?: tc.rate
-                    require(r in 0.0..1.0) { "نسبة ضريبة البند غير صالحة" }
+                    val rBd = itemRateBd ?: tc.rate
+                    require(rBd >= BigDecimal.ZERO && rBd <= BigDecimal.ONE) { "نسبة ضريبة البند غير صالحة" }
+                    val effRateBd = if (tc.taxType == "EXEMPT" || tc.taxType == "ZERO_RATED") BigDecimal.ZERO else rBd
                     ResolvedTaxProfile(
                         taxConfigId = tc.id,
                         code = tc.code,
                         name = tc.name,
-                        rate = if (tc.taxType == "EXEMPT" || tc.taxType == "ZERO_RATED") 0.0 else r,
+                        rate = effRateBd.toDouble(),
                         taxType = tc.taxType,
                         calculationMode = if (incl) "INCLUSIVE" else "EXCLUSIVE",
                         isInclusive = incl,
                         isExempt = tc.taxType == "EXEMPT",
                         salesAccountId = tc.salesAccountId ?: headerProfile.salesAccountId,
-                        purchaseAccountId = tc.purchaseAccountId ?: headerProfile.purchaseAccountId
+                        purchaseAccountId = tc.purchaseAccountId ?: headerProfile.purchaseAccountId,
+                        rateBd = effRateBd
                     )
                 }
-                product?.taxConfigId != null && item.taxRate == null -> {
+                product?.taxConfigId != null && itemRateBd == null -> {
                     val tc = allTaxesById[product.taxConfigId]
                     if (tc != null && tc.isActive && isEffectiveOnDate(tc, docDate)) {
                         val incl = item.isTaxInclusive ?: (tc.calculationMode == "INCLUSIVE")
@@ -482,47 +501,57 @@ class TaxEngine(private val db: AppDatabase) {
                             taxConfigId = tc.id,
                             code = tc.code,
                             name = tc.name,
-                            rate = tc.rate,
+                            rate = tc.rate.toDouble(),
                             taxType = tc.taxType,
                             calculationMode = if (incl) "INCLUSIVE" else "EXCLUSIVE",
                             isInclusive = incl,
                             isExempt = tc.taxType == "EXEMPT",
                             salesAccountId = tc.salesAccountId ?: headerProfile.salesAccountId,
-                            purchaseAccountId = tc.purchaseAccountId ?: headerProfile.purchaseAccountId
+                            purchaseAccountId = tc.purchaseAccountId ?: headerProfile.purchaseAccountId,
+                            rateBd = tc.rate
                         )
                     } else {
                         headerProfile
                     }
                 }
-                item.taxRate != null || item.isTaxInclusive != null -> {
-                    val r = item.taxRate ?: headerProfile.rate
-                    require(r in 0.0..1.0) { "نسبة ضريبة البند غير صالحة" }
+                itemRateBd != null || item.isTaxInclusive != null -> {
+                    val rBd = itemRateBd ?: headerProfile.rateBd
+                    require(rBd >= BigDecimal.ZERO && rBd <= BigDecimal.ONE) { "نسبة ضريبة البند غير صالحة" }
                     val incl = item.isTaxInclusive ?: headerProfile.isInclusive
                     headerProfile.copy(
-                        rate = r,
+                        rate = rBd.toDouble(),
                         isInclusive = incl,
-                        calculationMode = if (incl) "INCLUSIVE" else "EXCLUSIVE"
+                        calculationMode = if (incl) "INCLUSIVE" else "EXCLUSIVE",
+                        rateBd = rBd
                     )
                 }
                 else -> headerProfile
             }
 
+            val qtyBd = MoneyMath.resolveDtoDecimal(item.quantity, item.quantityDecimal)
+            val priceBd = MoneyMath.resolveDtoDecimal(item.price, item.priceDecimal)
+            val discBd = MoneyMath.resolveDtoDecimal(item.discount, item.discountDecimal)
+
             lineProfiles += lineProfile
             lineInputs += LineTaxInput(
-                quantity = item.quantity,
-                price = item.price,
-                discount = item.discount,
-                taxRate = lineProfile.rate,
+                quantity = qtyBd.toDouble(),
+                price = priceBd.toDouble(),
+                discount = discBd.toDouble(),
+                taxRate = lineProfile.rateBd.toDouble(),
                 isInclusive = lineProfile.isInclusive,
                 isExempt = lineProfile.isExempt,
                 taxType = lineProfile.taxType,
                 taxConfigId = lineProfile.taxConfigId,
                 taxCode = lineProfile.code,
-                taxName = lineProfile.name
+                taxName = lineProfile.name,
+                quantityBd = qtyBd,
+                priceBd = priceBd,
+                discountBd = discBd,
+                taxRateBd = lineProfile.rateBd
             )
         }
 
-        val aggregate = TaxMath.aggregateDocumentLines(lineInputs, 2)
+        val aggregate = TaxMath.aggregateDocumentLines(lineInputs, decimals.coerceIn(0, 6))
         return aggregate to lineProfiles
     }
 

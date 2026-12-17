@@ -49,7 +49,11 @@ object PrintHelper {
         webView.loadDataWithBaseURL(null, htmlContent, "text/HTML", "UTF-8", null)
     }
 
-    private fun fmt(v: Double): String = String.format(Locale.US, "%.2f", v)
+    private fun fmt(v: Double): String = MoneyMath.formatDecimal(MoneyMath.bd(v))
+    private fun fmtPct(rate: Double): String {
+        val bd = java.math.BigDecimal.valueOf(rate).multiply(java.math.BigDecimal(100)).stripTrailingZeros()
+        return if (bd.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
+    }
 
     fun buildInvoiceHtml(
         title: String,
@@ -91,11 +95,11 @@ object PrintHelper {
         val resolvedTaxLabel = when {
             isTaxExempt -> "ضريبة (معفى 0%)"
             !taxName.isNullOrBlank() && taxRate != null -> {
-                val pct = String.format(Locale.US, "%.2f", taxRate * 100.0).trimEnd('0').trimEnd('.')
+                val pct = fmtPct(taxRate)
                 "${escapeHtml(taxName)} ($pct%)"
             }
             taxRate != null -> {
-                val pct = String.format(Locale.US, "%.2f", taxRate * 100.0).trimEnd('0').trimEnd('.')
+                val pct = fmtPct(taxRate)
                 "الضريبة ($pct%)"
             }
             else -> "الضريبة"
@@ -293,7 +297,7 @@ object PrintHelper {
         val taxLabel = when {
             exp.isTaxExempt == true -> "الضريبة (معفى)"
             !exp.taxName.isNullOrBlank() && exp.taxRate != null -> {
-                val pct = String.format(Locale.US, "%.2f", exp.taxRate * 100.0).trimEnd('0').trimEnd('.')
+                val pct = fmtPct(exp.taxRate)
                 "${escapeHtml(exp.taxName)} ($pct%)"
             }
             else -> "الضريبة"

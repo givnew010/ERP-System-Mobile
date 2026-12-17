@@ -6,7 +6,7 @@ import com.example.data.network.*
 import com.example.util.InventoryMath
 import com.example.util.MoneyMath
 import com.example.util.StockValuationSnapshot
-import kotlin.math.abs
+import java.math.BigDecimal
 
 class InventoryControlEngine(
     private val engine: AccountingEngine,
@@ -20,23 +20,30 @@ class InventoryControlEngine(
     suspend fun getTransfersDto(): List<WarehouseTransferDto> {
         val warehouses = dao.getWarehouses().associateBy { it.id }
         return dao.getWarehouseTransfers().map { tr ->
-            val items = dao.getWarehouseTransferItems(tr.id).map { it ->
+            val rawItems = dao.getWarehouseTransferItems(tr.id)
+            val items = rawItems.map { it ->
                 WarehouseTransferItemDto(
                     id = it.id,
                     productId = it.productId,
                     productName = it.productName,
                     unitName = it.unitName,
-                    factor = it.factor,
-                    quantity = it.quantity,
-                    baseQuantity = it.baseQuantity,
-                    unitCostBase = it.unitCostBase,
-                    totalCost = it.totalCost,
+                    factor = it.factor.toDouble(),
+                    quantity = it.quantity.toDouble(),
+                    baseQuantity = it.baseQuantity.toDouble(),
+                    unitCostBase = it.unitCostBase.toDouble(),
+                    totalCost = it.totalCost.toDouble(),
                     batchId = it.batchId,
                     batchNo = it.batchNo,
                     expiryDate = it.expiryDate,
-                    note = it.note
+                    note = it.note,
+                    factorDecimal = MoneyMath.formatDecimal(it.factor, 0),
+                    quantityDecimal = MoneyMath.formatDecimal(it.quantity, 2),
+                    baseQuantityDecimal = MoneyMath.formatDecimal(it.baseQuantity, 2),
+                    unitCostBaseDecimal = MoneyMath.formatDecimal(it.unitCostBase, 2),
+                    totalCostDecimal = MoneyMath.formatDecimal(it.totalCost, 2)
                 )
             }
+            val totalCostBd = MoneyMath.sumBd(rawItems.map { it.totalCost }, 2)
             WarehouseTransferDto(
                 id = tr.id,
                 no = tr.no,
@@ -52,8 +59,9 @@ class InventoryControlEngine(
                 postedAt = tr.postedAt,
                 reversedAt = tr.reversedAt,
                 reversalOfId = tr.reversalOfId,
-                totalCost = MoneyMath.sum(items.map { it.totalCost }),
-                items = items
+                totalCost = totalCostBd.toDouble(),
+                items = items,
+                totalCostDecimal = MoneyMath.formatDecimal(totalCostBd, 2)
             )
         }
     }
@@ -107,12 +115,15 @@ class InventoryControlEngine(
 
             for (item in dto.items) {
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
-                val qtyValidated = InventoryMath.requirePositivePrecision(item.quantity, prod.unitPrecision, "كمية التحويل (${prod.name})")
-                val factor = if (item.factor > 0) item.factor else 1.0
-                val baseQty = MoneyMath.multiply(qtyValidated, factor, 6)
+                val rawQty = MoneyMath.bdOrNull(item.quantityDecimal) ?: MoneyMath.bdExact(item.quantity)
+                val qtyValidated = InventoryMath.requirePositivePrecision(rawQty, prod.unitPrecision, "كمية التحويل (${prod.name})")
+                val rawFactor = MoneyMath.bdOrNull(item.factorDecimal) ?: MoneyMath.bdExact(item.factor)
+                val factor = if (rawFactor.compareTo(BigDecimal.ZERO) > 0) rawFactor else BigDecimal.ONE
+                val baseQty = MoneyMath.round(qtyValidated.multiply(factor), 6)
                 val srcStock = dao.getStock(prod.id, dto.fromWarehouseId)
                 val srcUnits = srcStock?.let { dao.getProductUnitsByStock(it.id) }.orEmpty()
-                val estCost = srcStock?.let { inv.effectiveAvgCost(it, srcUnits) } ?: item.unitCostBase
+                val estCost = srcStock?.let { inv.effectiveAvgCostBd(it, srcUnits) }
+                    ?: (MoneyMath.bdOrNull(item.unitCostBaseDecimal) ?: MoneyMath.bdExact(item.unitCostBase))
                 dao.insertWarehouseTransferItem(
                     WarehouseTransferItemEntity(
                         transferId = tid,
@@ -152,14 +163,14 @@ class InventoryControlEngine(
 
             for (item in items) {
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
-                val factor = if (item.factor > 0) item.factor else 1.0
-                val baseQty = MoneyMath.multiply(item.quantity, factor, 6)
+                val factor = if (item.factor.compareTo(BigDecimal.ZERO) > 0) item.factor else BigDecimal.ONE
+                val baseQty = MoneyMath.round(item.quantity.multiply(factor), 6)
                 val srcStock = inv.ensureStockWithUnits(prod.id, tr.fromWarehouseId)
                 val srcUnits = dao.getProductUnitsByStock(srcStock.id)
                 val allowNeg = InventoryMath.resolveAllowNegative(prod.allowNegativeStock, policy.allowNegativeStock)
                 InventoryMath.assertStockAvailable(prod.name, fromWh.name, srcStock.quantity, baseQty, allowNeg)
 
-                val unitCostBase = inv.effectiveAvgCost(srcStock, srcUnits)
+                val unitCostBase = inv.effectiveAvgCostBd(srcStock, srcUnits)
                 val allocations = inv.consumeFromBatches(
                     product = prod,
                     warehouseId = tr.fromWarehouseId,
@@ -169,15 +180,15 @@ class InventoryControlEngine(
                 )
 
                 val srcBefore = srcStock.quantity
-                val srcAfter = MoneyMath.subtract(srcBefore, baseQty, 6)
+                val srcAfter = MoneyMath.round(srcBefore.subtract(baseQty), 6)
                 dao.updateProductStock(srcStock.copy(quantity = srcAfter, avgCostBase = unitCostBase, updatedAt = engine.nowTimestamp()))
 
                 val destStock = inv.ensureStockWithUnits(prod.id, tr.toWarehouseId)
                 val destUnits = dao.getProductUnitsByStock(destStock.id)
                 val destBefore = destStock.quantity
-                val destOldCost = inv.effectiveAvgCost(destStock, destUnits)
+                val destOldCost = inv.effectiveAvgCostBd(destStock, destUnits)
                 val newDestWac = InventoryMath.computeWac(destBefore, destOldCost, baseQty, unitCostBase)
-                val destAfter = MoneyMath.add(destBefore, baseQty, 6)
+                val destAfter = MoneyMath.round(destBefore.add(baseQty), 6)
                 dao.updateProductStock(destStock.copy(quantity = destAfter, avgCostBase = newDestWac, updatedAt = engine.nowTimestamp()))
                 inv.syncBaseCostToUnits(destStock.id, newDestWac)
 
@@ -198,9 +209,10 @@ class InventoryControlEngine(
                     var runningSrc = srcBefore
                     var runningDest = destBefore
                     for (alloc in allocations) {
-                        val allocCost = if (alloc.unitCostBase > 0) alloc.unitCostBase else unitCostBase
-                        val allocTotal = InventoryMath.computeLineValue(alloc.allocatedQtyBase, allocCost)
-                        val srcStepAfter = MoneyMath.subtract(runningSrc, alloc.allocatedQtyBase, 6)
+                        val allocCost = if (alloc.unitCostBaseBd.compareTo(BigDecimal.ZERO) > 0) alloc.unitCostBaseBd else unitCostBase
+                        val allocQty = alloc.allocatedQtyBaseBd
+                        val allocTotal = InventoryMath.computeLineValue(allocQty, allocCost)
+                        val srcStepAfter = MoneyMath.round(runningSrc.subtract(allocQty), 6)
                         dao.insertStockMovement(
                             StockMovementEntity(
                                 productId = prod.id,
@@ -209,7 +221,7 @@ class InventoryControlEngine(
                                 movementType = "TRANSFER_OUT",
                                 referenceType = "WAREHOUSE_TRANSFER",
                                 referenceId = tr.id,
-                                quantityBaseOut = alloc.allocatedQtyBase,
+                                quantityBaseOut = allocQty,
                                 beforeQtyBase = runningSrc,
                                 afterQtyBase = srcStepAfter,
                                 unitCostBase = allocCost,
@@ -232,12 +244,12 @@ class InventoryControlEngine(
                             batchNoRaw = alloc.batchNo,
                             mfgDate = srcBatch?.manufacturingDate,
                             expiryDate = alloc.expiryDate,
-                            qtyBase = alloc.allocatedQtyBase,
+                            qtyBase = allocQty,
                             unitCostBase = allocCost,
                             sourceType = "WAREHOUSE_TRANSFER",
                             sourceId = tr.id
                         )
-                        val destStepAfter = MoneyMath.add(runningDest, alloc.allocatedQtyBase, 6)
+                        val destStepAfter = MoneyMath.round(runningDest.add(allocQty), 6)
                         dao.insertStockMovement(
                             StockMovementEntity(
                                 productId = prod.id,
@@ -246,7 +258,7 @@ class InventoryControlEngine(
                                 movementType = "TRANSFER_IN",
                                 referenceType = "WAREHOUSE_TRANSFER",
                                 referenceId = tr.id,
-                                quantityBaseIn = alloc.allocatedQtyBase,
+                                quantityBaseIn = allocQty,
                                 beforeQtyBase = runningDest,
                                 afterQtyBase = destStepAfter,
                                 unitCostBase = allocCost,
@@ -339,7 +351,7 @@ class InventoryControlEngine(
                     inv.consumeFromBatches(prod, m.warehouseId, m.quantityBaseIn, preferredBatchId = m.batchId)
                 }
                 val destBefore = destStock.quantity
-                val destAfter = MoneyMath.subtract(destBefore, m.quantityBaseIn, 6)
+                val destAfter = MoneyMath.round(destBefore.subtract(m.quantityBaseIn), 6)
                 dao.updateProductStock(destStock.copy(quantity = destAfter, updatedAt = engine.nowTimestamp()))
                 dao.insertStockMovement(
                     StockMovementEntity(
@@ -373,7 +385,7 @@ class InventoryControlEngine(
                     inv.restoreToBatch(m.batchId, m.quantityBaseOut)
                 }
                 val srcBefore = srcStock.quantity
-                val srcAfter = MoneyMath.add(srcBefore, m.quantityBaseOut, 6)
+                val srcAfter = MoneyMath.round(srcBefore.add(m.quantityBaseOut), 6)
                 dao.updateProductStock(srcStock.copy(quantity = srcAfter, updatedAt = engine.nowTimestamp()))
                 dao.insertStockMovement(
                     StockMovementEntity(
@@ -430,16 +442,22 @@ class InventoryControlEngine(
                     productId = it.productId,
                     productName = it.productName,
                     unitName = it.unitName,
-                    factor = it.factor,
-                    systemQty = it.systemQty,
-                    actualQty = it.actualQty,
-                    quantityDifference = it.quantityDifference,
-                    unitCost = it.unitCost,
-                    totalCost = it.totalCost,
+                    factor = it.factor.toDouble(),
+                    systemQty = it.systemQty.toDouble(),
+                    actualQty = it.actualQty.toDouble(),
+                    quantityDifference = it.quantityDifference.toDouble(),
+                    unitCost = it.unitCost.toDouble(),
+                    totalCost = it.totalCost.toDouble(),
                     batchId = it.batchId,
                     batchNo = it.batchNo,
                     expiryDate = it.expiryDate,
-                    reason = it.reason
+                    reason = it.reason,
+                    factorDecimal = MoneyMath.formatDecimal(it.factor, 0),
+                    systemQtyDecimal = MoneyMath.formatDecimal(it.systemQty, 2),
+                    actualQtyDecimal = MoneyMath.formatDecimal(it.actualQty, 2),
+                    quantityDifferenceDecimal = MoneyMath.formatDecimal(it.quantityDifference, 2),
+                    unitCostDecimal = MoneyMath.formatDecimal(it.unitCost, 2),
+                    totalCostDecimal = MoneyMath.formatDecimal(it.totalCost, 2)
                 )
             }
             InventoryAdjustmentDto(
@@ -503,22 +521,27 @@ class InventoryControlEngine(
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
                 val reason = item.reason?.trim()?.takeIf { it.isNotEmpty() } ?: dto.note?.trim()?.takeIf { it.isNotEmpty() }
                     ?: throw IllegalStateException("يرجى إدخال سبب التسوية للصنف (${prod.name}) أو في ملاحظة السند")
-                val actualValidated = InventoryMath.validateQuantityPrecision(item.actualQty, prod.unitPrecision, "الكمية الفعلية (${prod.name})")
+                val rawActual = MoneyMath.bdOrNull(item.actualQtyDecimal) ?: MoneyMath.bdExact(item.actualQty)
+                val actualValidated = InventoryMath.validateQuantityPrecision(rawActual, prod.unitPrecision, "الكمية الفعلية (${prod.name})")
                 val stock = dao.getStock(prod.id, dto.warehouseId)
                 val units = stock?.let { dao.getProductUnitsByStock(it.id) }.orEmpty()
-                val sysQty = stock?.quantity ?: item.systemQty
-                val diff = MoneyMath.subtract(actualValidated, sysQty, 6)
-                val unitCost = if (item.unitCost > 0) item.unitCost else {
-                    stock?.let { inv.effectiveAvgCost(it, units) } ?: 0.0
+                val sysQty = stock?.quantity ?: (MoneyMath.bdOrNull(item.systemQtyDecimal) ?: MoneyMath.bdExact(item.systemQty))
+                val diff = MoneyMath.round(actualValidated.subtract(sysQty), 6)
+                val reqUnitCost = MoneyMath.bdOrNull(item.unitCostDecimal) ?: MoneyMath.bdExact(item.unitCost)
+                val unitCost = if (reqUnitCost.compareTo(BigDecimal.ZERO) > 0) reqUnitCost else {
+                    stock?.let { inv.effectiveAvgCostBd(it, units) } ?: BigDecimal.ZERO
                 }
-                val totalCost = InventoryMath.computeLineValue(abs(diff), unitCost) * (if (diff < 0) -1.0 else 1.0)
+                val absCost = InventoryMath.computeLineValue(diff.abs(), unitCost)
+                val totalCost = if (diff.compareTo(BigDecimal.ZERO) < 0) absCost.negate() else absCost
+                val rawFactor = MoneyMath.bdOrNull(item.factorDecimal) ?: MoneyMath.bdExact(item.factor)
+                val factor = if (rawFactor.compareTo(BigDecimal.ZERO) > 0) rawFactor else BigDecimal.ONE
                 dao.insertInventoryAdjustmentItem(
                     InventoryAdjustmentItemEntity(
                         adjustmentId = adjId,
                         productId = prod.id,
                         productName = prod.name,
                         unitName = item.unitName.ifBlank { "حبة" },
-                        factor = if (item.factor > 0) item.factor else 1.0,
+                        factor = factor,
                         systemQty = sysQty,
                         actualQty = actualValidated,
                         quantityDifference = diff,
@@ -539,6 +562,7 @@ class InventoryControlEngine(
 
     suspend fun postAdjustment(adjustmentId: Int, actor: String = "النظام"): InventoryAdjustmentDto {
         val policy = inv.ensurePolicy()
+        val eps = BigDecimal("0.000001")
         db.withTransaction {
             val adj = dao.getInventoryAdjustmentById(adjustmentId) ?: throw IllegalStateException("التسوية المخزنية غير موجودة")
             if (adj.status == "posted") throw IllegalStateException("التسوية مرحلة مسبقاً")
@@ -549,33 +573,33 @@ class InventoryControlEngine(
             val items = dao.getInventoryAdjustmentItems(adj.id)
             if (items.isEmpty()) throw IllegalStateException("لا توجد أصناف في التسوية")
 
-            var totalVarianceValue = 0.0
+            var totalVarianceValue = BigDecimal.ZERO
             for (item in items) {
                 val prod = dao.getProductById(item.productId) ?: throw IllegalStateException("الصنف غير موجود")
                 val stock = inv.ensureStockWithUnits(prod.id, adj.warehouseId)
                 val units = dao.getProductUnitsByStock(stock.id)
                 val beforeQty = stock.quantity
                 val actualQty = item.actualQty
-                val diff = MoneyMath.subtract(actualQty, beforeQty, 6)
+                val diff = MoneyMath.round(actualQty.subtract(beforeQty), 6)
 
                 val allowNeg = InventoryMath.resolveAllowNegative(prod.allowNegativeStock, policy.allowNegativeStock)
-                if (diff < -0.000001) {
-                    InventoryMath.assertStockAvailable(prod.name, wh.name, beforeQty, abs(diff), allowNeg)
+                if (diff.compareTo(eps.negate()) < 0) {
+                    InventoryMath.assertStockAvailable(prod.name, wh.name, beforeQty, diff.abs(), allowNeg)
                 }
 
-                val currentWac = inv.effectiveAvgCost(stock, units)
-                val effectiveCost = if (diff > 0 && item.unitCost > 0) item.unitCost else currentWac
+                val currentWac = inv.effectiveAvgCostBd(stock, units)
+                val effectiveCost = if (diff.compareTo(BigDecimal.ZERO) > 0 && item.unitCost.compareTo(BigDecimal.ZERO) > 0) item.unitCost else currentWac
                 val lineVariance = InventoryMath.computeLineValue(diff, effectiveCost)
 
                 var batchId = item.batchId
                 var batchNo = item.batchNo
-                if (diff < -0.000001) {
-                    val allocs = inv.consumeFromBatches(prod, adj.warehouseId, abs(diff), item.batchId, item.batchNo)
+                if (diff.compareTo(eps.negate()) < 0) {
+                    val allocs = inv.consumeFromBatches(prod, adj.warehouseId, diff.abs(), item.batchId, item.batchNo)
                     if (allocs.isNotEmpty()) {
                         batchId = allocs.first().batchId
                         batchNo = allocs.first().batchNo
                     }
-                } else if (diff > 0.000001 && (prod.trackBatch || prod.trackExpiry || !item.batchNo.isNullOrBlank())) {
+                } else if (diff.compareTo(eps) > 0 && (prod.trackBatch || prod.trackExpiry || !item.batchNo.isNullOrBlank())) {
                     val (bId, bNo) = inv.receiveIntoBatch(
                         product = prod,
                         warehouseId = adj.warehouseId,
@@ -591,7 +615,7 @@ class InventoryControlEngine(
                     batchNo = bNo
                 }
 
-                val nextWac = if (diff > 0.000001) {
+                val nextWac = if (diff.compareTo(eps) > 0) {
                     InventoryMath.computeWac(beforeQty, currentWac, diff, effectiveCost)
                 } else currentWac
 
@@ -602,7 +626,7 @@ class InventoryControlEngine(
                         updatedAt = engine.nowTimestamp()
                     )
                 )
-                if (diff > 0.000001) {
+                if (diff.compareTo(eps) > 0) {
                     inv.syncBaseCostToUnits(stock.id, nextWac)
                 }
 
@@ -617,10 +641,10 @@ class InventoryControlEngine(
                     )
                 )
 
-                if (abs(diff) > 0.000001) {
+                if (diff.abs().compareTo(eps) > 0) {
                     val mType = when {
                         adj.adjustmentType == "PHYSICAL_COUNT" -> "INVENTORY_COUNT"
-                        diff > 0 -> "ADJUSTMENT_IN"
+                        diff.compareTo(BigDecimal.ZERO) > 0 -> "ADJUSTMENT_IN"
                         else -> "ADJUSTMENT_OUT"
                     }
                     dao.insertStockMovement(
@@ -631,12 +655,12 @@ class InventoryControlEngine(
                             movementType = mType,
                             referenceType = "ADJUSTMENT",
                             referenceId = adj.id,
-                            quantityBaseIn = if (diff > 0) diff else 0.0,
-                            quantityBaseOut = if (diff < 0) abs(diff) else 0.0,
+                            quantityBaseIn = if (diff.compareTo(BigDecimal.ZERO) > 0) diff else BigDecimal.ZERO,
+                            quantityBaseOut = if (diff.compareTo(BigDecimal.ZERO) < 0) diff.abs() else BigDecimal.ZERO,
                             beforeQtyBase = beforeQty,
                             afterQtyBase = actualQty,
                             unitCostBase = effectiveCost,
-                            totalCost = abs(lineVariance),
+                            totalCost = lineVariance.abs(),
                             unitName = item.unitName,
                             factor = item.factor,
                             batchId = batchId,
@@ -646,12 +670,12 @@ class InventoryControlEngine(
                             note = item.reason ?: adj.note ?: "تسوية مخزنية #${adj.no}"
                         )
                     )
-                    totalVarianceValue = MoneyMath.add(totalVarianceValue, lineVariance)
+                    totalVarianceValue = MoneyMath.round2(totalVarianceValue.add(lineVariance))
                 }
             }
 
             var jeId: Int? = null
-            if (!MoneyMath.isZero(totalVarianceValue)) {
+            if (!MoneyMath.isZero2(totalVarianceValue)) {
                 val invAcc = dao.getAccountBySystemKey("INVENTORY")!!
                 val adjAcc = dao.getAccountBySystemKey("ADJUSTMENT")!!
                 jeId = dao.insertJournalEntry(
@@ -668,13 +692,13 @@ class InventoryControlEngine(
                         postedAt = engine.nowTimestamp()
                     )
                 ).toInt()
-                val v = MoneyMath.round(abs(totalVarianceValue))
-                if (totalVarianceValue > 0) {
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = v, credit = 0.0, invoiceNo = adj.no, branchId = wh.branchId, note = "زيادة مخزنية بالتسوية #${adj.no}"))
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = 0.0, credit = v, invoiceNo = adj.no, branchId = wh.branchId, note = "أرباح تسوية مخزنية #${adj.no}"))
+                val v = MoneyMath.round2(totalVarianceValue.abs())
+                if (totalVarianceValue.compareTo(BigDecimal.ZERO) > 0) {
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = v, credit = BigDecimal.ZERO, invoiceNo = adj.no, branchId = wh.branchId, note = "زيادة مخزنية بالتسوية #${adj.no}"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = BigDecimal.ZERO, credit = v, invoiceNo = adj.no, branchId = wh.branchId, note = "أرباح تسوية مخزنية #${adj.no}"))
                 } else {
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = v, credit = 0.0, invoiceNo = adj.no, branchId = wh.branchId, note = "عجز/تالف تسوية مخزنية #${adj.no}"))
-                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = 0.0, credit = v, invoiceNo = adj.no, branchId = wh.branchId, note = "تخفيض مخزون بالتسوية #${adj.no}"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = adjAcc.id, accountCode = adjAcc.code, accountName = adjAcc.name, debit = v, credit = BigDecimal.ZERO, invoiceNo = adj.no, branchId = wh.branchId, note = "عجز/تالف تسوية مخزنية #${adj.no}"))
+                    dao.insertJournalLine(JournalLineEntity(journalEntryId = jeId, accountId = invAcc.id, accountCode = invAcc.code, accountName = invAcc.name, debit = BigDecimal.ZERO, credit = v, invoiceNo = adj.no, branchId = wh.branchId, note = "تخفيض مخزون بالتسوية #${adj.no}"))
                 }
             }
 
@@ -692,6 +716,7 @@ class InventoryControlEngine(
 
     suspend fun reverseAdjustment(adjustmentId: Int, actor: String = "النظام"): InventoryAdjustmentDto {
         val policy = inv.ensurePolicy()
+        val eps = BigDecimal("0.000001")
         db.withTransaction {
             val adj = dao.getInventoryAdjustmentById(adjustmentId) ?: throw IllegalStateException("التسوية غير موجودة")
             if (adj.status != "posted") throw IllegalStateException("يمكن عكس التسويات المرحلة فقط")
@@ -704,14 +729,14 @@ class InventoryControlEngine(
                 val prod = dao.getProductById(m.productId) ?: continue
                 val stock = inv.ensureStockWithUnits(prod.id, m.warehouseId)
                 val before = stock.quantity
-                val netOrig = MoneyMath.subtract(m.quantityBaseIn, m.quantityBaseOut, 6)
-                val after = MoneyMath.subtract(before, netOrig, 6)
-                if (netOrig > 0.000001) {
+                val netOrig = MoneyMath.round(m.quantityBaseIn.subtract(m.quantityBaseOut), 6)
+                val after = MoneyMath.round(before.subtract(netOrig), 6)
+                if (netOrig.compareTo(eps) > 0) {
                     val allowNeg = InventoryMath.resolveAllowNegative(prod.allowNegativeStock, policy.allowNegativeStock)
                     InventoryMath.assertStockAvailable(prod.name, wh.name, before, netOrig, allowNeg)
                     if (m.batchId != null) inv.consumeFromBatches(prod, m.warehouseId, netOrig, preferredBatchId = m.batchId)
-                } else if (netOrig < -0.000001 && m.batchId != null) {
-                    inv.restoreToBatch(m.batchId, abs(netOrig))
+                } else if (netOrig.compareTo(eps.negate()) < 0 && m.batchId != null) {
+                    inv.restoreToBatch(m.batchId, netOrig.abs())
                 }
                 dao.updateProductStock(stock.copy(quantity = after, updatedAt = engine.nowTimestamp()))
                 dao.insertStockMovement(
@@ -809,13 +834,18 @@ class InventoryControlEngine(
                     barcode = it.barcode,
                     batchId = it.batchId,
                     batchNo = it.batchNo,
-                    snapshotQtyBase = it.snapshotQtyBase,
-                    countedQtyBase = it.countedQtyBase,
-                    varianceQtyBase = it.varianceQtyBase,
-                    unitCostBase = it.unitCostBase,
-                    varianceValue = it.varianceValue,
+                    snapshotQtyBase = it.snapshotQtyBase.toDouble(),
+                    countedQtyBase = it.countedQtyBase?.toDouble(),
+                    varianceQtyBase = it.varianceQtyBase.toDouble(),
+                    unitCostBase = it.unitCostBase.toDouble(),
+                    varianceValue = it.varianceValue.toDouble(),
                     reason = it.reason,
-                    hasMovementConflict = it.hasMovementConflict || (it.productId in affectedProductIds)
+                    hasMovementConflict = it.hasMovementConflict || (it.productId in affectedProductIds),
+                    snapshotQtyBaseDecimal = MoneyMath.formatDecimal(it.snapshotQtyBase, 2),
+                    countedQtyBaseDecimal = it.countedQtyBase?.let { c -> MoneyMath.formatDecimal(c, 2) },
+                    varianceQtyBaseDecimal = MoneyMath.formatDecimal(it.varianceQtyBase, 2),
+                    unitCostBaseDecimal = MoneyMath.formatDecimal(it.unitCostBase, 2),
+                    varianceValueDecimal = MoneyMath.formatDecimal(it.varianceValue, 2)
                 )
             }
             StockCountSessionDto(
@@ -868,7 +898,7 @@ class InventoryControlEngine(
             val pUnits = dao.getAllProductUnits()
             for (st in stocks) {
                 val prod = products[st.productId] ?: continue
-                val avgCost = inv.effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
+                val avgCost = inv.effectiveAvgCostBd(st, pUnits.filter { it.productStockId == st.id })
                 dao.insertStockCountItem(
                     StockCountItemEntity(
                         sessionId = id,
@@ -877,9 +907,9 @@ class InventoryControlEngine(
                         barcode = prod.barcode,
                         snapshotQtyBase = st.quantity,
                         countedQtyBase = null,
-                        varianceQtyBase = 0.0,
+                        varianceQtyBase = BigDecimal.ZERO,
                         unitCostBase = avgCost,
-                        varianceValue = 0.0
+                        varianceValue = BigDecimal.ZERO
                     )
                 )
             }
@@ -900,12 +930,13 @@ class InventoryControlEngine(
             for (dto in items) {
                 val prod = products[dto.productId] ?: continue
                 val cur = existing[dto.productId]
-                val counted = dto.countedQtyBase?.let {
+                val rawCounted = MoneyMath.bdOrNull(dto.countedQtyBaseDecimal) ?: dto.countedQtyBase?.let { MoneyMath.bdExact(it) }
+                val counted = rawCounted?.let {
                     InventoryMath.validateQuantityPrecision(it, prod.unitPrecision, "الكمية المعدودة (${prod.name})")
                 }
-                val snap = cur?.snapshotQtyBase ?: dto.snapshotQtyBase
-                val cost = cur?.unitCostBase ?: dto.unitCostBase
-                val variance = if (counted != null) MoneyMath.subtract(counted, snap, 6) else 0.0
+                val snap = cur?.snapshotQtyBase ?: (MoneyMath.bdOrNull(dto.snapshotQtyBaseDecimal) ?: MoneyMath.bdExact(dto.snapshotQtyBase))
+                val cost = cur?.unitCostBase ?: (MoneyMath.bdOrNull(dto.unitCostBaseDecimal) ?: MoneyMath.bdExact(dto.unitCostBase))
+                val variance = if (counted != null) MoneyMath.round(counted.subtract(snap), 6) else BigDecimal.ZERO
                 val varVal = InventoryMath.computeLineValue(variance, cost)
                 if (cur != null) {
                     dao.updateStockCountItem(
@@ -947,10 +978,12 @@ class InventoryControlEngine(
                 throw IllegalStateException("جلسة الجرد منتهية ولا تقبل مسحاً جديداً")
             }
             val cur = dao.getStockCountItems(s.id).firstOrNull { it.productId == prod.id }
-            val nextQty = req.setExactQty ?: MoneyMath.add(cur?.countedQtyBase ?: 0.0, req.incrementBy, 6)
+            val exactBd = MoneyMath.bdOrNull(req.setExactQtyDecimal) ?: req.setExactQty?.let { MoneyMath.bdExact(it) }
+            val incBd = MoneyMath.bdOrNull(req.incrementByDecimal) ?: MoneyMath.bdExact(req.incrementBy)
+            val nextQty = exactBd ?: MoneyMath.round((cur?.countedQtyBase ?: BigDecimal.ZERO).add(incBd), 6)
             val validated = InventoryMath.validateQuantityPrecision(nextQty, prod.unitPrecision, "الكمية المعدودة (${prod.name})")
             if (cur != null) {
-                val variance = MoneyMath.subtract(validated, cur.snapshotQtyBase, 6)
+                val variance = MoneyMath.round(validated.subtract(cur.snapshotQtyBase), 6)
                 dao.updateStockCountItem(
                     cur.copy(
                         countedQtyBase = validated,
@@ -961,9 +994,9 @@ class InventoryControlEngine(
             } else {
                 val stock = dao.getStock(prod.id, s.warehouseId)
                 val units = stock?.let { dao.getProductUnitsByStock(it.id) }.orEmpty()
-                val snapQty = stock?.quantity ?: 0.0
-                val cost = stock?.let { inv.effectiveAvgCost(it, units) } ?: prod.avgCostBase
-                val variance = MoneyMath.subtract(validated, snapQty, 6)
+                val snapQty = stock?.quantity ?: BigDecimal.ZERO
+                val cost = stock?.let { inv.effectiveAvgCostBd(it, units) } ?: MoneyMath.bdExact(prod.avgCostBase)
+                val variance = MoneyMath.round(validated.subtract(snapQty), 6)
                 dao.insertStockCountItem(
                     StockCountItemEntity(
                         sessionId = s.id,
@@ -993,9 +1026,9 @@ class InventoryControlEngine(
             val pUnits = dao.getAllProductUnits()
             for (it in dao.getStockCountItems(s.id)) {
                 val st = dao.getStock(it.productId, s.warehouseId)
-                val snap = st?.quantity ?: 0.0
-                val cost = st?.let { stock -> inv.effectiveAvgCost(stock, pUnits.filter { pu -> pu.productStockId == stock.id }) } ?: it.unitCostBase
-                val variance = it.countedQtyBase?.let { c -> MoneyMath.subtract(c, snap, 6) } ?: 0.0
+                val snap = st?.quantity ?: BigDecimal.ZERO
+                val cost = st?.let { stock -> inv.effectiveAvgCostBd(stock, pUnits.filter { pu -> pu.productStockId == stock.id }) } ?: it.unitCostBase
+                val variance = it.countedQtyBase?.let { c -> MoneyMath.round(c.subtract(snap), 6) } ?: BigDecimal.ZERO
                 dao.updateStockCountItem(
                     it.copy(
                         snapshotQtyBase = snap,
@@ -1025,7 +1058,8 @@ class InventoryControlEngine(
         }
 
         val items = dao.getStockCountItems(s.id)
-        val changed = items.filter { it.countedQtyBase != null && abs(MoneyMath.subtract(it.countedQtyBase, it.snapshotQtyBase, 6)) > 0.0001 }
+        val eps = BigDecimal("0.0001")
+        val changed = items.filter { it.countedQtyBase != null && it.countedQtyBase.subtract(it.snapshotQtyBase).abs().compareTo(eps) > 0 }
 
         var adjustmentId: Int? = null
         if (changed.isNotEmpty()) {
@@ -1040,10 +1074,13 @@ class InventoryControlEngine(
                         InventoryAdjustmentItemDto(
                             productId = it.productId,
                             productName = it.productName,
-                            systemQty = it.snapshotQtyBase,
-                            actualQty = it.countedQtyBase!!,
-                            unitCost = it.unitCostBase,
-                            reason = it.reason ?: "فرق جرد فعلي - جلسة #${s.no}"
+                            systemQty = it.snapshotQtyBase.toDouble(),
+                            actualQty = it.countedQtyBase!!.toDouble(),
+                            unitCost = it.unitCostBase.toDouble(),
+                            reason = it.reason ?: "فرق جرد فعلي - جلسة #${s.no}",
+                            systemQtyDecimal = MoneyMath.formatDecimal(it.snapshotQtyBase, 2),
+                            actualQtyDecimal = MoneyMath.formatDecimal(it.countedQtyBase, 2),
+                            unitCostDecimal = MoneyMath.formatDecimal(it.unitCostBase, 2)
                         )
                     }
                 ),
@@ -1081,14 +1118,16 @@ class InventoryControlEngine(
         val stocks = dao.getAllProductStocks()
         val pUnits = dao.getAllProductUnits()
         val movements = dao.getStockMovements()
+        val epsQty = BigDecimal("0.0001")
+        val epsCost = BigDecimal("0.000001")
 
-        val movementNetMap = mutableMapOf<Pair<Int, Int>, Double>()
+        val movementNetMap = mutableMapOf<Pair<Int, Int>, BigDecimal>()
         var zeroCostIssueCount = 0
         for (m in movements) {
             val key = m.productId to m.warehouseId
-            val delta = MoneyMath.subtract(m.quantityBaseIn, m.quantityBaseOut, 6)
-            movementNetMap[key] = MoneyMath.add(movementNetMap[key] ?: 0.0, delta, 6)
-            if (m.quantityBaseOut > 0.0001 && m.unitCostBase <= 0.000001) {
+            val delta = MoneyMath.round(m.quantityBaseIn.subtract(m.quantityBaseOut), 6)
+            movementNetMap[key] = MoneyMath.round((movementNetMap[key] ?: BigDecimal.ZERO).add(delta), 6)
+            if (m.quantityBaseOut.compareTo(epsQty) > 0 && m.unitCostBase.compareTo(epsCost) <= 0) {
                 zeroCostIssueCount++
             }
         }
@@ -1101,28 +1140,42 @@ class InventoryControlEngine(
         for (st in stocks) {
             val prod = products[st.productId] ?: continue
             val wh = warehouses[st.warehouseId] ?: continue
-            val avg = inv.effectiveAvgCost(st, pUnits.filter { it.productStockId == st.id })
-            val totalVal = InventoryMath.computeLineValue(st.quantity, avg)
-            val movNet = MoneyMath.round(movementNetMap[st.productId to st.warehouseId] ?: 0.0, 4)
-            val disc = MoneyMath.subtract(st.quantity, movNet, 4)
-            val isNeg = st.quantity < -0.0001
-            val isZeroCost = st.quantity > 0.0001 && avg <= 0.000001
+            val avgBd = inv.effectiveAvgCostBd(st, pUnits.filter { it.productStockId == st.id })
+            val totalValBd = InventoryMath.computeLineValue(st.quantity, avgBd)
+            val movNetBd = MoneyMath.round(movementNetMap[st.productId to st.warehouseId] ?: BigDecimal.ZERO, 4)
+            val discBd = MoneyMath.round(st.quantity.subtract(movNetBd), 4)
+            val isNeg = st.quantity.compareTo(epsQty.negate()) < 0
+            val isZeroCost = st.quantity.compareTo(epsQty) > 0 && avgBd.compareTo(epsCost) <= 0
 
-            if (abs(disc) > 0.001) discrepancyCount++
-            snapshots += StockValuationSnapshot(st.productId, st.warehouseId, st.quantity, avg)
+            if (discBd.abs().compareTo(BigDecimal("0.001")) > 0) discrepancyCount++
+            snapshots += StockValuationSnapshot(
+                productId = st.productId,
+                warehouseId = st.warehouseId,
+                quantityBase = st.quantity.toDouble(),
+                avgCostBase = avgBd.toDouble(),
+                quantityBaseBd = st.quantity,
+                avgCostBaseBd = avgBd
+            )
+            val qtyRounded = MoneyMath.round(st.quantity, 4)
+            val avgRounded = MoneyMath.round(avgBd, 6)
             rows += InventoryValuationRowDto(
                 productId = prod.id,
                 productNo = prod.no,
                 productName = prod.name,
                 warehouseId = wh.id,
                 warehouseName = wh.name,
-                quantityBase = MoneyMath.round(st.quantity, 4),
-                avgCostBase = MoneyMath.round(avg, 6),
-                totalValue = totalVal,
-                movementNetQty = movNet,
-                qtyDiscrepancy = disc,
+                quantityBase = qtyRounded.toDouble(),
+                avgCostBase = avgRounded.toDouble(),
+                totalValue = totalValBd.toDouble(),
+                movementNetQty = movNetBd.toDouble(),
+                qtyDiscrepancy = discBd.toDouble(),
                 isNegative = isNeg,
-                isZeroCostWithQty = isZeroCost
+                isZeroCostWithQty = isZeroCost,
+                quantityBaseDecimal = MoneyMath.formatDecimal(qtyRounded, 2),
+                avgCostBaseDecimal = MoneyMath.formatDecimal(avgRounded, 2),
+                totalValueDecimal = MoneyMath.formatDecimal(totalValBd, 2),
+                movementNetQtyDecimal = MoneyMath.formatDecimal(movNetBd, 2),
+                qtyDiscrepancyDecimal = MoneyMath.formatDecimal(discBd, 2)
             )
         }
 
@@ -1131,16 +1184,18 @@ class InventoryControlEngine(
             .filter { it.status == "posted" || it.status == "reversed" }
             .map { it.id }
             .toSet()
-        val glBal = if (invAcc != null) {
+        val glBalBd = if (invAcc != null) {
             val lines = dao.getAllJournalLines().filter { it.accountId == invAcc.id && it.journalEntryId in postedJeIds }
-            MoneyMath.subtract(MoneyMath.sum(lines.map { it.debit }), MoneyMath.sum(lines.map { it.credit }))
-        } else 0.0
+            val deb = MoneyMath.sumBd(lines.map { it.debit }, 2)
+            val cred = MoneyMath.sumBd(lines.map { it.credit }, 2)
+            MoneyMath.round2(deb.subtract(cred))
+        } else BigDecimal.ZERO
 
-        val summary = InventoryMath.summarizeValuation(snapshots, glBal)
+        val summary = InventoryMath.summarizeValuation(snapshots, glBalBd)
         val expiryAlerts = inv.getExpiryAlertsDto()
 
         if (!summary.isReconciled) {
-            alerts += "يوجد فرق بين تقييم المخزون الفعلي (${summary.totalPhysicalValue}) ورصيد حساب المخزون بدفتر الأستاذ 1104 (${summary.glBalance}) بمقدار ${summary.variance}"
+            alerts += "يوجد فرق بين تقييم المخزون الفعلي (${MoneyMath.formatDecimal(summary.totalPhysicalValueBd)}) ورصيد حساب المخزون بدفتر الأستاذ 1104 (${MoneyMath.formatDecimal(summary.glBalanceBd)}) بمقدار ${MoneyMath.formatDecimal(summary.varianceBd)}"
         }
         if (summary.negativeCount > 0) {
             alerts += "تم رصد ${summary.negativeCount} سجل مخزون برصيد سالب تاريخي يجب معالجته عبر التسوية"
@@ -1165,7 +1220,11 @@ class InventoryControlEngine(
             zeroCostIssueCount = zeroCostIssueCount,
             expiredActiveBatchCount = expiryAlerts.expiredCount,
             rows = rows.sortedWith(compareBy({ it.warehouseName }, { it.productNo })),
-            alerts = alerts
+            alerts = alerts,
+            totalPhysicalQuantityDecimal = MoneyMath.formatDecimal(summary.totalPhysicalQtyBd, 2),
+            totalPhysicalValuationDecimal = MoneyMath.formatDecimal(summary.totalPhysicalValueBd, 2),
+            inventoryGlBalanceDecimal = MoneyMath.formatDecimal(summary.glBalanceBd, 2),
+            glValuationVarianceDecimal = MoneyMath.formatDecimal(summary.varianceBd, 2)
         )
     }
 }

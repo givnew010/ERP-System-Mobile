@@ -456,10 +456,17 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
     var code by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var symbol by remember { mutableStateOf("") }
+    var decimalPlaces by remember { mutableIntStateOf(2) }
     var rate by remember { mutableStateOf("1.0") }
 
     fun populate(c: CurrencyDto?) {
-        editingId = c?.id ?: 0; no = c?.no ?: 0; code = c?.code ?: ""; name = c?.name ?: ""; symbol = c?.symbol ?: ""; rate = c?.exchangeRate?.toString() ?: "1.0"
+        editingId = c?.id ?: 0
+        no = c?.no ?: 0
+        code = c?.code ?: ""
+        name = c?.name ?: ""
+        symbol = c?.symbol ?: ""
+        decimalPlaces = (c?.decimalPlaces ?: 2).coerceIn(0, 6)
+        rate = c?.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: c?.exchangeRate?.toString() ?: "1.0"
     }
 
     HandleSelectionDirective(
@@ -490,7 +497,22 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             onCancel = { mode = ScreenMode.VIEW },
             onSave = {
                 if (code.isNotBlank() && name.isNotBlank()) {
-                    vm.saveCurrency(CurrencyDto(editingId, if (editingId > 0) no else 0, code.trim().uppercase(), name.trim(), symbol.ifBlank { code }, 2, rate.toDoubleOrNull() ?: 1.0, false))
+                    val cleanRate = com.example.util.MoneyMath.bdOrNull(rate.trim())
+                        ?.takeIf { it > java.math.BigDecimal.ZERO }
+                        ?: java.math.BigDecimal.ONE
+                    vm.saveCurrency(
+                        CurrencyDto(
+                            id = editingId,
+                            no = if (editingId > 0) no else 0,
+                            code = code.trim().uppercase(),
+                            name = name.trim(),
+                            symbol = symbol.ifBlank { code },
+                            decimalPlaces = decimalPlaces.coerceIn(0, 6),
+                            exchangeRate = cleanRate.toDouble(),
+                            isDefault = selected?.isDefault ?: false,
+                            exchangeRateDecimal = cleanRate.stripTrailingZeros().toPlainString()
+                        )
+                    )
                     mode = ScreenMode.VIEW
                 }
             },
@@ -500,7 +522,7 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
                     Text("${c.name} (${c.code})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
-                    Text("الرمز: ${c.symbol} • سعر التحويل: ${c.exchangeRate}", style = MaterialTheme.typography.bodySmall)
+                    Text("الرمز: ${c.symbol} • الخانات: ${c.decimalPlaces} • الصرف: ${c.exchangeRateDecimal ?: c.exchangeRate}", style = MaterialTheme.typography.bodySmall)
                 }
                 if (c.isDefault) StatusBadge("افتراضية", true)
             }
@@ -516,7 +538,8 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
                         "اسم العملة" to selected.name,
                         "الكود" to selected.code,
                         "الرمز" to selected.symbol,
-                        "سعر التحويل" to selected.exchangeRate.toString(),
+                        "الخانات العشرية" to selected.decimalPlaces.toString(),
+                        "سعر التحويل" to (selected.exchangeRateDecimal ?: selected.exchangeRate.toString()),
                         "افتراضية" to if (selected.isDefault) "نعم" else "لا"
                     )
                 )
@@ -538,7 +561,17 @@ private fun CurrenciesSettingsPane(state: AccountingUiState, vm: AccountingViewM
                 CompactTextField(value = code, onValueChange = { code = it }, label = "الكود (SAR, USD)", modifier = Modifier.weight(1f))
                 CompactTextField(value = symbol, onValueChange = { symbol = it }, label = "الرمز", modifier = Modifier.weight(1f))
             }
-            CompactTextField(value = rate, onValueChange = { rate = it }, label = "سعر التحويل", keyboardType = KeyboardType.Decimal)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CompactTextField(value = rate, onValueChange = { rate = it }, label = "سعر التحويل", keyboardType = KeyboardType.Decimal, modifier = Modifier.weight(1.4f))
+                AppDropdown(
+                    label = "الخانات العشرية (0-6)",
+                    selectedText = decimalPlaces.toString(),
+                    options = listOf(0, 1, 2, 3, 4, 5, 6),
+                    optionLabel = { "$it خانات" },
+                    onSelect = { decimalPlaces = it },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }

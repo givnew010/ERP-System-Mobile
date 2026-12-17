@@ -7,7 +7,9 @@ import com.example.data.network.*
 import com.example.data.server.*
 import com.example.security.EncryptedSessionStore
 import com.example.util.ExportManager
+import com.example.util.LineTaxInput
 import com.example.util.MoneyMath
+import com.example.util.TaxMath
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -547,7 +549,7 @@ class Phase1TaxReconciliationRobolectricTest {
 
         // Corrupt b2Sale snapshot directly in DB and confirm Branch 2 reconciliation flags ERROR + diff
         val rawInv = dao.getSalesInvoiceById(b2Sale.id)!!
-        dao.updateSalesInvoice(rawInv.copy(taxAmount = rawInv.taxAmount + 25.0))
+        dao.updateSalesInvoice(rawInv.copy(taxAmount = rawInv.taxAmount + BigDecimal("25.0")))
         val reconB2Corrupt = reporting.getTaxReconciliationReport(
             ReportFilterRequest(fromDate = "$year-08-01", toDate = "$year-08-31", branchId = b2Id)
         )
@@ -729,7 +731,7 @@ class Phase1TaxReconciliationRobolectricTest {
                 status = "posted",
                 branchId = 1,
                 currencyId = 1,
-                exchangeRate = 0.004
+                exchangeRate = BigDecimal("0.004")
             )
         ).toInt()
         // 10 lines x 0.004 debit cash + 10 lines x 0.004 credit revenue => exact 0.04
@@ -740,12 +742,12 @@ class Phase1TaxReconciliationRobolectricTest {
                     accountId = cashAcc.id,
                     accountCode = cashAcc.code,
                     accountName = cashAcc.name,
-                    debit = 0.004,
-                    credit = 0.0,
+                    debit = BigDecimal("0.004"),
+                    credit = BigDecimal.ZERO,
                     currencyId = 1,
-                    exchangeRate = 0.004,
-                    foreignDebit = 1.0,
-                    foreignCredit = 0.0
+                    exchangeRate = BigDecimal("0.004"),
+                    foreignDebit = BigDecimal.ONE,
+                    foreignCredit = BigDecimal.ZERO
                 )
             )
             dao.insertJournalLine(
@@ -754,12 +756,12 @@ class Phase1TaxReconciliationRobolectricTest {
                     accountId = revAcc.id,
                     accountCode = revAcc.code,
                     accountName = revAcc.name,
-                    debit = 0.0,
-                    credit = 0.004,
+                    debit = BigDecimal.ZERO,
+                    credit = BigDecimal("0.004"),
                     currencyId = 1,
-                    exchangeRate = 0.004,
-                    foreignDebit = 0.0,
-                    foreignCredit = 1.0
+                    exchangeRate = BigDecimal("0.004"),
+                    foreignDebit = BigDecimal.ZERO,
+                    foreignCredit = BigDecimal.ONE
                 )
             )
         }
@@ -775,8 +777,8 @@ class Phase1TaxReconciliationRobolectricTest {
                 branchId = 1
             )
         ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = halfUpJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 0.005, credit = 0.0))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = halfUpJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 0.005))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = halfUpJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("0.005"), credit = BigDecimal.ZERO))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = halfUpJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("0.005")))
 
         val mayFilter = ReportFilterRequest(fromDate = "$year-05-01", toDate = "$year-05-31", branchId = 1)
         val tb = reporting.getTrialBalanceReport(mayFilter)
@@ -838,8 +840,8 @@ class Phase1TaxReconciliationRobolectricTest {
                 branchId = null
             )
         ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = unresJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 20.0, credit = 0.0))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = unresJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 20.0))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = unresJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("20.0"), credit = BigDecimal.ZERO))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = unresJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("20.0")))
 
         // Unfiltered flags UNRESOLVABLE_BRANCH WARNING; filtered branchId = 1 excludes its 20.00 from Branch 1 totals AND emits safe aggregate ERROR!
         val unfilteredJul = reporting.getTaxReconciliationReport(
@@ -930,8 +932,8 @@ class Phase1TaxReconciliationRobolectricTest {
                 status = "posted"
             )
         ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev1Id, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 30.0, credit = 0.0))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev1Id, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 0.0, credit = 30.0))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev1Id, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = BigDecimal("30.0"), credit = BigDecimal.ZERO))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev1Id, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("30.0")))
         val rev2Id = dao.insertJournalEntry(
             JournalEntryEntity(
                 entryNo = 9103,
@@ -944,8 +946,8 @@ class Phase1TaxReconciliationRobolectricTest {
                 status = "posted"
             )
         ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev2Id, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 30.0, credit = 0.0))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev2Id, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 30.0))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev2Id, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("30.0"), credit = BigDecimal.ZERO))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = rev2Id, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("30.0")))
 
         // REVERSAL chain rev1 (-30) + rev2 (+30) both resolve to Branch 2 (so Branch 1 sees none, Branch 2 stays 30!)
         val b2RevCheck = reporting.getTaxReconciliationReport(
@@ -977,8 +979,8 @@ class Phase1TaxReconciliationRobolectricTest {
                 status = "posted"
             )
         ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = orphanJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 15.0, credit = 0.0))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = orphanJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 15.0))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = orphanJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("15.0"), credit = BigDecimal.ZERO))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = orphanJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("15.0")))
         val leg4Fail = reporting.getTaxReconciliationReport(
             ReportFilterRequest(fromDate = "$year-09-01", toDate = "$year-09-30", branchId = 1)
         )
@@ -1248,6 +1250,8 @@ class Phase1TaxReconciliationRobolectricTest {
             assertEquals(expRecon.getBoolean("hasBranchResolutionIssues"), reconJson.getBoolean("hasBranchResolutionIssues"))
             assertFalse(reconJson.getBoolean("glBalanceCheckSupported"))
             assertFalse(reconJson.getBoolean("glBalanceCheckApplied"))
+            assertEquals("UNSUPPORTED_LOCAL_MODE", reconJson.getString("glBalanceCheckStatus"))
+            assertFalse(reconJson.optString("glBalanceSkippedReason", "").isBlank())
 
             val expTb = exp.getJSONObject("trialBalance")
             val tbJson = JSONObject(getJson("reports/trial-balance?$qs"))
@@ -1384,9 +1388,13 @@ class Phase1TaxReconciliationRobolectricTest {
             assertEquals("Case $name issueCode", expIssue, jeEntity.issueCode)
         }
 
-        // 2. Structural historical discovery on non-61* untagged account 2888 + line-level branch split on a single JE
-        val structuralAccId = dao.insertAccount(
-            AccountEntity(code = "2888", name = "التزام تنظيمي قديم", type = "LIABILITY", normalBalance = "CREDIT", parentId = null, isLeaf = true, isActive = true)
+        // 2. Explicit unlinked tax account 2888 (systemTag = TAX_OUTPUT) + line-level branch split on a single JE,
+        //    PLUS negative test ensuring an unrelated LIABILITY account (2999) matching a tax amount is NEVER discovered!
+        val unlinkedTaggedTaxAccId = dao.insertAccount(
+            AccountEntity(code = "2888", name = "ضريبة غير مربوطة موسومة", type = "LIABILITY", normalBalance = "CREDIT", parentId = null, isLeaf = true, isActive = true, systemTag = "TAX_OUTPUT")
+        ).toInt()
+        val unrelatedLiabilityAccId = dao.insertAccount(
+            AccountEntity(code = "2999", name = "ذمم تنظيمية أخرى", type = "LIABILITY", normalBalance = "CREDIT", parentId = null, isLeaf = true, isActive = true, systemTag = null)
         ).toInt()
         val cashAcc = dao.getAccounts().first { it.systemKey == "CASH" }
         val cust = dao.getCustomers().first()
@@ -1395,29 +1403,45 @@ class Phase1TaxReconciliationRobolectricTest {
         val saleId = dao.insertSalesInvoice(
             InvoiceSalesEntity(
                 no = 8801, date = "2026-03-05", customerId = cust.id, warehouseId = 1, branchId = 1,
-                totalAmount = 200.0, taxableAmount = 200.0, taxAmount = 10.0, netAmount = 210.0, baseNetAmount = 210.0,
-                status = "posted", taxCode = "LEGACY", taxRate = 0.05, taxType = "VAT"
+                totalAmount = BigDecimal("200.0"), taxableAmount = BigDecimal("200.0"), taxAmount = BigDecimal("10.0"), netAmount = BigDecimal("210.0"), baseNetAmount = BigDecimal("210.0"),
+                status = "posted", taxCode = "LEGACY", taxRate = BigDecimal("0.05"), taxType = "VAT"
             )
         ).toInt()
         val jeStructId = dao.insertJournalEntry(
-            JournalEntryEntity(entryNo = 8801, date = "2026-03-05", description = "فاتورة قديمة 2888", sourceType = "INVOICE_SALES", sourceId = saleId, branchId = 1, status = "posted")
+            JournalEntryEntity(entryNo = 8801, date = "2026-03-05", description = "فاتورة ضريبية على حساب موسوم غير مربوط 2888", sourceType = "INVOICE_SALES", sourceId = saleId, branchId = 1, status = "posted")
         ).toInt()
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeStructId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 210.0, credit = 0.0, branchId = 1))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeStructId, accountId = structuralAccId, accountCode = "2888", accountName = "التزام تنظيمي قديم", debit = 0.0, credit = 10.0, branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeStructId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("210.0"), credit = BigDecimal.ZERO, branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = jeStructId, accountId = unlinkedTaggedTaxAccId, accountCode = "2888", accountName = "ضريبة غير مربوطة موسومة", debit = BigDecimal.ZERO, credit = BigDecimal("10.0"), branchId = 1))
+
+        // Negative heuristic check: posted invoice with taxAmount = 10.00 AND a journal line on unrelated LIABILITY 2999 for 10.00
+        val decoySaleId = dao.insertSalesInvoice(
+            InvoiceSalesEntity(
+                no = 8809, date = "2026-03-06", customerId = cust.id, warehouseId = 1, branchId = 1,
+                totalAmount = BigDecimal("200.0"), taxableAmount = BigDecimal("200.0"), taxAmount = BigDecimal("10.0"), netAmount = BigDecimal("210.0"), baseNetAmount = BigDecimal("210.0"),
+                status = "posted", taxCode = "VAT5", taxRate = BigDecimal("0.05"), taxType = "VAT"
+            )
+        ).toInt()
+        val decoyJeId = dao.insertJournalEntry(
+            JournalEntryEntity(entryNo = 8809, date = "2026-03-06", description = "قيد مصاحب بذات مبلغ الضريبة على حساب غير ضريبي", sourceType = "INVOICE_SALES", sourceId = decoySaleId, branchId = 1, status = "posted")
+        ).toInt()
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = decoyJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("10.0"), credit = BigDecimal.ZERO, branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = decoyJeId, accountId = unrelatedLiabilityAccId, accountCode = "2999", accountName = "ذمم تنظيمية أخرى", debit = BigDecimal.ZERO, credit = BigDecimal("10.0"), branchId = 1))
 
         // Line-level split across Branch 1 (10.00) and Branch 2 (20.00) on one MANUAL JE with header branchId = null
         val splitJeId = dao.insertJournalEntry(
             JournalEntryEntity(entryNo = 8802, date = "2026-03-10", description = "توزيع فروع بالأسطر", sourceType = "MANUAL", sourceId = 0, branchId = null, status = "posted")
         ).toInt()
         val taxOutAcc = dao.getAccounts().first { it.code == "6101" }
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 10.0, credit = 0.0, branchId = 1))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 10.0, branchId = 1))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = 20.0, credit = 0.0, branchId = 2))
-        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = 0.0, credit = 20.0, branchId = 2))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("10.0"), credit = BigDecimal.ZERO, branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("10.0"), branchId = 1))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = cashAcc.id, accountCode = cashAcc.code, accountName = cashAcc.name, debit = BigDecimal("20.0"), credit = BigDecimal.ZERO, branchId = 2))
+        dao.insertJournalLine(JournalLineEntity(journalEntryId = splitJeId, accountId = taxOutAcc.id, accountCode = taxOutAcc.code, accountName = taxOutAcc.name, debit = BigDecimal.ZERO, credit = BigDecimal("20.0"), branchId = 2))
 
         val reconB1 = reporting.getTaxReconciliationReport(ReportFilterRequest(fromDate = "2026-03-01", toDate = "2026-03-31", branchId = 1))
-        assertTrue("Structural account 2888 must be discovered", reconB1.accountChecks.any { it.accountCode == "2888" })
-        assertEquals("20.00", reconB1.outputTaxGlBalanceDecimal) // 10 (2888) + 10 (line split B1 on 6101)
+        assertTrue("Tagged unlinked account 2888 must be discovered", reconB1.accountChecks.any { it.accountCode == "2888" })
+        assertTrue("Tagged unlinked account 2888 must emit TAX_ACCOUNT_UNLINKED warning", reconB1.discrepancies.any { it.sourceType == "TAX_ACCOUNT_UNLINKED" && it.severity == "WARNING" && it.sourceId == unlinkedTaggedTaxAccId })
+        assertFalse("Unrelated LIABILITY account 2999 matching taxAmount MUST NEVER be classified as tax account", reconB1.accountChecks.any { it.accountCode == "2999" })
+        assertEquals("20.00", reconB1.outputTaxGlBalanceDecimal) // 10 (2888) + 10 (line split B1 on 6101), NOT 2999!
 
         val reconB2 = reporting.getTaxReconciliationReport(ReportFilterRequest(fromDate = "2026-03-01", toDate = "2026-03-31", branchId = 2))
         assertEquals("20.00", reconB2.outputTaxGlBalanceDecimal) // 20 (line split B2 on 6101)
@@ -1500,9 +1524,9 @@ class Phase1TaxReconciliationRobolectricTest {
                 purchaseId = 0,
                 supplierId = sup.id,
                 taxConfigId = vat5.id,
-                taxRate = 0.05,
-                taxAmount = 5.0,
-                netAmount = 105.0,
+                taxRate = BigDecimal("0.05"),
+                taxAmount = BigDecimal("5.0"),
+                netAmount = BigDecimal("105.0"),
                 status = "draft"
             )
         )
@@ -1513,5 +1537,87 @@ class Phase1TaxReconciliationRobolectricTest {
             blocked = true
         }
         assertTrue("deleteTaxConfig must block deletion when referenced by purchase_returns", blocked)
+    }
+
+    @Test
+    fun phase1_parityContractAll15ScenariosKwdAndNoPhase2PaidAmountMutation(): Unit = runBlocking {
+        val fixtures = loadSharedParityFixtures()
+        val scenarios = fixtures.getJSONArray("scenarios")
+        assertEquals(15, scenarios.length())
+
+        // Scenario 03: KWD 3-decimal currency, 0.05555 fractional tax rate, 6-decimal FX rate exact parity
+        val kwd = fixtures.getJSONObject("kwdPrecision")
+        val lineRes = TaxMath.computeLineTax(
+            LineTaxInput(
+                quantity = kwd.getString("quantityDecimal").toDouble(),
+                price = kwd.getString("priceDecimal").toDouble(),
+                discount = kwd.getString("discountDecimal").toDouble(),
+                taxRate = kwd.getString("taxRateDecimal").toDouble(),
+                isInclusive = false,
+                isExempt = false,
+                quantityBd = BigDecimal(kwd.getString("quantityDecimal")),
+                priceBd = BigDecimal(kwd.getString("priceDecimal")),
+                discountBd = BigDecimal(kwd.getString("discountDecimal")),
+                taxRateBd = BigDecimal(kwd.getString("taxRateDecimal"))
+            ),
+            decimals = kwd.getInt("decimalPlaces")
+        )
+        assertEquals(kwd.getString("expectedEffectiveRateDecimal"), lineRes.effectiveRateBd.stripTrailingZeros().toPlainString())
+        assertEquals(kwd.getString("expectedTaxableAmountDecimal"), lineRes.taxableAmountBd.toPlainString())
+        assertEquals(kwd.getString("expectedTaxAmountDecimal"), lineRes.taxAmountBd.toPlainString())
+        assertEquals(kwd.getString("expectedNetAmountDecimal"), lineRes.netAmountBd.toPlainString())
+        val baseNet = MoneyMath.toBase(lineRes.netAmountBd, BigDecimal(kwd.getString("exchangeRateDecimal")), 2)
+        assertEquals(kwd.getString("expectedBaseNetAmountDecimal"), baseNet.toPlainString())
+
+        // Scenario 13: Sales Return parent fallback + Phase 2 invariant (original invoice paidAmount MUST remain untouched!)
+        val db = AppDatabase.getInstance(context)
+        val dao = db.dao()
+        val engine = AccountingEngine(db)
+        engine.ensureSeeded()
+        val taxEngine = TaxEngine(db)
+        taxEngine.ensureDefaultTaxConfigs()
+        val reporting = ReportingEngine(engine)
+        val vat15 = taxEngine.getTaxConfigs().first { it.code == "VAT15" }
+        val cust = dao.getCustomers().first()
+        val sup = dao.getSuppliers().first()
+        val prod = engine.getProductsDto().first()
+
+        // Ensure stock
+        engine.postPurchaseInvoice(
+            engine.savePurchaseInvoice(
+                PurchaseInvoiceDto(
+                    date = "2026-06-02", supplierId = sup.id, warehouseId = 1, branchId = 1, paymentType = "cash", taxConfigId = vat15.id,
+                    items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 10.0, price = 50.0, taxConfigId = vat15.id))
+                )
+            ).id
+        )
+        val creditSale = engine.postSalesInvoice(
+            engine.saveSalesInvoice(
+                SalesInvoiceDto(
+                    date = "2026-06-04", customerId = cust.id, warehouseId = 1, branchId = 1, paymentType = "credit", taxConfigId = vat15.id,
+                    items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 2.0, price = 100.0, taxConfigId = vat15.id))
+                )
+            ).id
+        )
+        // Simulate partial payment of 50.00 on the original credit invoice
+        val rawCredit = dao.getSalesInvoiceById(creditSale.id)!!
+        dao.updateSalesInvoice(rawCredit.copy(paidAmount = BigDecimal("50.00")))
+
+        val postedRet = engine.postSalesReturn(
+            engine.saveSalesReturn(
+                SalesReturnDto(
+                    date = "2026-06-08", saleId = creditSale.id, customerId = cust.id, warehouseId = 1, branchId = 1, paymentType = "credit", taxConfigId = vat15.id,
+                    items = listOf(InvoiceItemDto(productStockId = prod.productStockId, productId = prod.id, productName = prod.name, unitName = prod.units.first().unitName, factor = 1.0, quantity = 1.0, price = 100.0, taxConfigId = vat15.id))
+                )
+            ).id
+        )
+        assertEquals("posted", postedRet.status)
+        val afterRetInv = dao.getSalesInvoiceById(creditSale.id)!!
+        assertEquals("Phase 1 MUST NOT mutate original invoice paidAmount on return", 0, afterRetInv.paidAmount.compareTo(BigDecimal("50.00")))
+
+        // Scenario 14: glBalanceCheckStatus in Local Mode
+        val recon = reporting.getTaxReconciliationReport(ReportFilterRequest(fromDate = "2026-06-01", toDate = "2026-06-30"))
+        assertEquals("UNSUPPORTED_LOCAL_MODE", recon.glBalanceCheckStatus)
+        assertFalse(recon.glBalanceSkippedReason.isNullOrBlank())
     }
 }

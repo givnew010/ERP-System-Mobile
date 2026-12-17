@@ -20,6 +20,21 @@ export function dec(v: number | string | Prisma.Decimal | null | undefined): Pri
   return new Prisma.Decimal(num);
 }
 
+export function resolveDecInput(
+  primary: number | string | Prisma.Decimal | null | undefined,
+  decimalOverride?: string | null,
+  fallback: number | string | Prisma.Decimal = 0
+): Prisma.Decimal {
+  if (typeof decimalOverride === 'string') {
+    const trimmed = decimalOverride.trim();
+    if (trimmed && /^-?(?:\d+\.?\d*|\.\d+)$/.test(trimmed)) {
+      return new Prisma.Decimal(trimmed);
+    }
+  }
+  if (primary !== null && primary !== undefined) return dec(primary);
+  return dec(fallback);
+}
+
 export function roundMoney(
   v: number | string | Prisma.Decimal | null | undefined,
   decimals = 2
@@ -32,17 +47,25 @@ export function roundFx(v: number | string | Prisma.Decimal | null | undefined):
   return roundMoney(v, 6);
 }
 
+export function toBaseDec(
+  foreignAmount: number | string | Prisma.Decimal,
+  exchangeRate: number | string | Prisma.Decimal,
+  decimals = 2
+): Prisma.Decimal {
+  const rate = dec(exchangeRate);
+  const effRate = rate.gt(0) ? rate : new Prisma.Decimal(1);
+  const scale = Math.max(0, Math.min(6, decimals));
+  return dec(foreignAmount)
+    .mul(effRate)
+    .toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+}
+
 export function toBaseAmount(
   foreignAmount: number | string | Prisma.Decimal,
   exchangeRate: number | string | Prisma.Decimal,
   decimals = 2
 ): number {
-  const rate = dec(exchangeRate);
-  const effRate = rate.gt(0) ? rate : new Prisma.Decimal(1);
-  return dec(foreignAmount)
-    .mul(effRate)
-    .toDecimalPlaces(decimals, Prisma.Decimal.ROUND_HALF_UP)
-    .toNumber();
+  return toBaseDec(foreignAmount, exchangeRate, decimals).toNumber();
 }
 
 export function areBalanced(
@@ -152,7 +175,7 @@ export async function requireOpenPeriod(
 
 export async function resolveCurrencyAndRate(
   currencyId: number,
-  requestedRate?: number | null,
+  requestedRate?: number | string | Prisma.Decimal | null,
   db: DbClient = prisma
 ) {
   const curr =
@@ -164,24 +187,28 @@ export async function resolveCurrencyAndRate(
     throw new DomainError(400, 'لا توجد عملة معرفة في النظام');
   }
 
-  let rate: number;
-  if (requestedRate !== undefined && requestedRate !== null) {
-    if (requestedRate <= 0 || !Number.isFinite(requestedRate)) {
+  let rateDec: Prisma.Decimal;
+  if (requestedRate !== undefined && requestedRate !== null && String(requestedRate).trim() !== '') {
+    const parsed = dec(requestedRate);
+    if (!parsed.gt(0) || !parsed.isFinite()) {
       throw new DomainError(400, 'سعر الصرف يجب أن يكون أكبر من صفر');
     }
-    rate = roundFx(requestedRate);
+    rateDec = parsed.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
   } else if (curr.isDefault) {
-    rate = 1;
+    rateDec = new Prisma.Decimal(1);
   } else {
-    const rateVal = Number(curr.exchangeRate);
-    rate = roundFx(rateVal > 0 ? rateVal : 1);
+    const fallbackDec = dec(curr.exchangeRate);
+    rateDec = (fallbackDec.gt(0) ? fallbackDec : new Prisma.Decimal(1)).toDecimalPlaces(
+      6,
+      Prisma.Decimal.ROUND_HALF_UP
+    );
   }
 
-  if (curr.isDefault && Math.abs(rate - 1) > 0.0001) {
+  if (curr.isDefault && rateDec.sub(1).abs().gt(new Prisma.Decimal('0.0001'))) {
     throw new DomainError(400, 'سعر صرف العملة الأساسية يجب أن يساوي 1.0');
   }
 
-  return { currency: curr, exchangeRate: rate };
+  return { currency: curr, exchangeRate: rateDec.toNumber(), exchangeRateDec: rateDec };
 }
 
 const SENSITIVE_AUDIT_KEYS = new Set([
@@ -265,6 +292,67 @@ export interface JournalLineSpec {
   invoiceNo?: number | null;
   branchId?: number | null;
   note?: string | null;
+}
+
+async function accumulateGlBalanceRow(
+  db: DbClient,
+  accountId: number,
+  year: number,
+  month: number,
+  branchId: number | null,
+  d4: number,
+  c4: number
+) {
+  const debitDec = dec(d4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  const creditDec = dec(c4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  const rawFn = (db as unknown as { $executeRaw?: Function }).$executeRaw;
+  if (
+    branchId !== null &&
+    Boolean(process.env.DATABASE_URL?.trim()) &&
+    !(db as unknown as { __isUnitMock?: boolean }).__isUnitMock &&
+    typeof rawFn === 'function'
+  ) {
+    const debitStr = debitDec.toFixed(4);
+    const creditStr = creditDec.toFixed(4);
+    await (db as any).$executeRaw`
+      INSERT INTO "GlBalance" ("accountId", "year", "month", "branchId", "debit", "credit", "opening")
+      VALUES (${accountId}, ${year}, ${month}, ${branchId}, CAST(${debitStr} AS DECIMAL(18,4)), CAST(${creditStr} AS DECIMAL(18,4)), 0)
+      ON CONFLICT ("accountId", "year", "month", "branchId")
+      DO UPDATE SET
+        "debit" = "GlBalance"."debit" + EXCLUDED."debit",
+        "credit" = "GlBalance"."credit" + EXCLUDED."credit"
+    `;
+    return;
+  }
+
+  const existing = await db.glBalance.findFirst({
+    where: {
+      accountId,
+      year,
+      month,
+      branchId,
+    },
+  });
+  if (existing) {
+    await db.glBalance.update({
+      where: { id: existing.id },
+      data: {
+        debit: { increment: debitDec.toNumber() },
+        credit: { increment: creditDec.toNumber() },
+      },
+    });
+  } else {
+    await db.glBalance.create({
+      data: {
+        accountId,
+        year,
+        month,
+        branchId,
+        debit: debitDec.toNumber(),
+        credit: creditDec.toNumber(),
+      },
+    });
+  }
 }
 
 export async function createBalancedJournalEntry(
@@ -375,34 +463,10 @@ export async function createBalancedJournalEntry(
   });
 
   for (const line of params.lines) {
-    const existing = await db.glBalance.findFirst({
-      where: {
-        accountId: line.accountId,
-        year,
-        month,
-        branchId: params.branchId ?? null,
-      },
-    });
-    if (existing) {
-      await db.glBalance.update({
-        where: { id: existing.id },
-        data: {
-          debit: { increment: roundMoney(line.debit, 4) },
-          credit: { increment: roundMoney(line.credit, 4) },
-        },
-      });
-    } else {
-      await db.glBalance.create({
-        data: {
-          accountId: line.accountId,
-          year,
-          month,
-          branchId: params.branchId ?? null,
-          debit: roundMoney(line.debit, 4),
-          credit: roundMoney(line.credit, 4),
-        },
-      });
-    }
+    const lineBranchId = line.branchId ?? params.branchId ?? null;
+    const d4 = roundMoney(line.debit, 4);
+    const c4 = roundMoney(line.credit, 4);
+    await accumulateGlBalanceRow(db, line.accountId, year, month, lineBranchId, d4, c4);
   }
 
   return entry;
@@ -411,27 +475,21 @@ export async function createBalancedJournalEntry(
 export async function updateGlBalanceForEntry(
   entryDate: Date,
   branchId: number | null,
-  lines: Array<{ accountId: number; debit: number | Prisma.Decimal; credit: number | Prisma.Decimal }>,
+  lines: Array<{
+    accountId: number;
+    debit: number | Prisma.Decimal;
+    credit: number | Prisma.Decimal;
+    branchId?: number | null;
+  }>,
   db: DbClient
 ) {
   const year = entryDate.getUTCFullYear();
   const month = entryDate.getUTCMonth() + 1;
   for (const line of lines) {
+    const lineBranchId = line.branchId ?? branchId ?? null;
     const d = roundMoney(line.debit, 4);
     const c = roundMoney(line.credit, 4);
-    const existing = await db.glBalance.findFirst({
-      where: { accountId: line.accountId, year, month, branchId },
-    });
-    if (existing) {
-      await db.glBalance.update({
-        where: { id: existing.id },
-        data: { debit: { increment: d }, credit: { increment: c } },
-      });
-    } else {
-      await db.glBalance.create({
-        data: { accountId: line.accountId, year, month, branchId, debit: d, credit: c },
-      });
-    }
+    await accumulateGlBalanceRow(db, line.accountId, year, month, lineBranchId, d, c);
   }
 }
 
@@ -634,16 +692,30 @@ export async function postSalesInvoice(
         ? bankId
         : arId;
 
-    const invTaxableNum = Number(invoice.taxableAmount ?? 0);
-    const subtotalForeign =
-      invTaxableNum > 0 || invoice.isTaxInclusive
-        ? Math.max(0, roundMoney(invTaxableNum))
-        : Math.max(0, roundMoney(dec(invoice.totalAmount).sub(dec(invoice.discountTotal))));
-    const baseNet = toBaseAmount(invoice.netAmount, fxRate);
-    const baseTax = toBaseAmount(invoice.taxAmount, fxRate);
-    let baseSubtotal = toBaseAmount(subtotalForeign, fxRate);
-    const diff = roundMoney(baseNet - (baseSubtotal + baseTax));
-    if (diff !== 0) baseSubtotal = roundMoney(baseSubtotal + diff);
+    const foreignScale = Math.max(0, Math.min(6, currency.decimal ?? 2));
+    const invTaxableDec = dec(invoice.taxableAmount ?? 0);
+    const subtotalForeignDec =
+      invTaxableDec.gt(0) || invoice.isTaxInclusive
+        ? Prisma.Decimal.max(0, invTaxableDec.toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP))
+        : Prisma.Decimal.max(
+            0,
+            dec(invoice.totalAmount)
+              .sub(dec(invoice.discountTotal))
+              .toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP)
+          );
+    const subtotalForeign = subtotalForeignDec.toNumber();
+    const baseNetDec = toBaseDec(invoice.netAmount, fxRate, 2);
+    const baseTaxDec = toBaseDec(invoice.taxAmount, fxRate, 2);
+    let baseSubtotalDec = toBaseDec(subtotalForeignDec, fxRate, 2);
+    const diffDec = baseNetDec
+      .sub(baseSubtotalDec.add(baseTaxDec))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!diffDec.isZero()) {
+      baseSubtotalDec = baseSubtotalDec.add(diffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    }
+    const baseNet = baseNetDec.toNumber();
+    const baseTax = baseTaxDec.toNumber();
+    const baseSubtotal = baseSubtotalDec.toNumber();
 
     if (invoice.paymentType === 'credit' && invoice.customerId) {
       await tx.customer.update({
@@ -660,7 +732,7 @@ export async function postSalesInvoice(
         credit: 0,
         currencyId: currency.id,
         exchangeRate: fxRate,
-        foreignDebit: isForeign ? roundMoney(invoice.netAmount) : 0,
+        foreignDebit: isForeign ? roundMoney(invoice.netAmount, foreignScale) : 0,
         foreignCredit: 0,
         customerId: invoice.customerId,
         invoiceNo: invoice.no,
@@ -678,7 +750,7 @@ export async function postSalesInvoice(
         note: `إيراد مبيعات #${invoice.no}`,
       },
     ];
-    if (baseTax > 0) {
+    if (baseTaxDec.gt(0)) {
       const groupedTax = new Map<number, { baseAmt: Prisma.Decimal; foreignAmt: Prisma.Decimal }>();
       const resolveOutAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
@@ -690,7 +762,7 @@ export async function postSalesInvoice(
         }
         return taxOutputId;
       };
-      if (invoice.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+      if (invoice.items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
         for (const it of invoice.items) {
           const itemTaxForeign = dec(it.taxAmount ?? 0);
           if (itemTaxForeign.lte(0)) continue;
@@ -709,8 +781,8 @@ export async function postSalesInvoice(
       if (groupedTax.size === 0) {
         const accId = await resolveOutAcc(invoice.taxConfigId);
         roundedGroupedTax.set(accId, {
-          baseAmt: dec(baseTax),
-          foreignAmt: roundMoney(invoice.taxAmount),
+          baseAmt: baseTaxDec,
+          foreignAmt: roundMoney(invoice.taxAmount, foreignScale),
         });
       } else {
         let sumBaseDec = new Prisma.Decimal(0);
@@ -719,10 +791,10 @@ export async function postSalesInvoice(
           sumBaseDec = sumBaseDec.add(b);
           roundedGroupedTax.set(accId, {
             baseAmt: b,
-            foreignAmt: amt.foreignAmt.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+            foreignAmt: amt.foreignAmt.toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
           });
         }
-        const taxDiffDec = dec(baseTax).sub(sumBaseDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const taxDiffDec = baseTaxDec.sub(sumBaseDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         if (!taxDiffDec.isZero()) {
           const firstKey = roundedGroupedTax.keys().next().value as number;
           const firstVal = roundedGroupedTax.get(firstKey)!;
@@ -1011,16 +1083,29 @@ export async function postPurchaseInvoice(
         ? bankId
         : apId;
 
-    const invTaxableNum = Number(invoice.taxableAmount ?? 0);
-    const subtotalForeign =
-      invTaxableNum > 0 || invoice.isTaxInclusive
-        ? Math.max(0, roundMoney(invTaxableNum))
-        : Math.max(0, roundMoney(dec(invoice.totalAmount).sub(dec(invoice.discountTotal))));
-    const baseNet = toBaseAmount(invoice.netAmount, fxRate);
-    const baseTax = toBaseAmount(invoice.taxAmount, fxRate);
-    let baseSubtotal = toBaseAmount(subtotalForeign, fxRate);
-    const diff = roundMoney(baseNet - (baseSubtotal + baseTax));
-    if (diff !== 0) baseSubtotal = roundMoney(baseSubtotal + diff);
+    const foreignScale = Math.max(0, Math.min(6, currency.decimal ?? 2));
+    const invTaxableDec = dec(invoice.taxableAmount ?? 0);
+    const subtotalForeignDec =
+      invTaxableDec.gt(0) || invoice.isTaxInclusive
+        ? Prisma.Decimal.max(0, invTaxableDec.toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP))
+        : Prisma.Decimal.max(
+            0,
+            dec(invoice.totalAmount)
+              .sub(dec(invoice.discountTotal))
+              .toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP)
+          );
+    const subtotalForeign = subtotalForeignDec.toNumber();
+    const baseNetDec = toBaseDec(invoice.netAmount, fxRate, 2);
+    const baseTaxDec = toBaseDec(invoice.taxAmount, fxRate, 2);
+    let baseSubtotalDec = toBaseDec(subtotalForeignDec, fxRate, 2);
+    const diffDec = baseNetDec
+      .sub(baseSubtotalDec.add(baseTaxDec))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    if (!diffDec.isZero()) {
+      baseSubtotalDec = baseSubtotalDec.add(diffDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    }
+    const baseNet = baseNetDec.toNumber();
+    const baseSubtotal = baseSubtotalDec.toNumber();
 
     if (invoice.paymentType === 'credit') {
       await tx.supplier.update({
@@ -1049,13 +1134,13 @@ export async function postPurchaseInvoice(
         currencyId: currency.id,
         exchangeRate: fxRate,
         foreignDebit: 0,
-        foreignCredit: isForeign ? roundMoney(invoice.netAmount) : 0,
+        foreignCredit: isForeign ? roundMoney(invoice.netAmount, foreignScale) : 0,
         supplierId: invoice.supplierId,
         invoiceNo: invoice.invoiceNo,
         note: `مستحقات فاتورة مشتريات #${invoice.invoiceNo}`,
       },
     ];
-    if (baseTax > 0) {
+    if (baseTaxDec.gt(0)) {
       const groupedTax = new Map<number, { baseAmt: Prisma.Decimal; foreignAmt: Prisma.Decimal }>();
       const resolveInAcc = async (tcId: number | null | undefined) => {
         if (tcId) {
@@ -1067,7 +1152,7 @@ export async function postPurchaseInvoice(
         }
         return taxInputId;
       };
-      if (invoice.items.some((i) => Number(i.taxAmount ?? 0) > 0)) {
+      if (invoice.items.some((i) => dec(i.taxAmount ?? 0).gt(0))) {
         for (const it of invoice.items) {
           const itemTaxForeign = dec(it.taxAmount ?? 0);
           if (itemTaxForeign.lte(0)) continue;
@@ -1086,8 +1171,8 @@ export async function postPurchaseInvoice(
       if (groupedTax.size === 0) {
         const accId = await resolveInAcc(invoice.taxConfigId);
         roundedGroupedTax.set(accId, {
-          baseAmt: dec(baseTax),
-          foreignAmt: roundMoney(invoice.taxAmount),
+          baseAmt: baseTaxDec,
+          foreignAmt: roundMoney(invoice.taxAmount, foreignScale),
         });
       } else {
         let sumBaseDec = new Prisma.Decimal(0);
@@ -1096,10 +1181,10 @@ export async function postPurchaseInvoice(
           sumBaseDec = sumBaseDec.add(b);
           roundedGroupedTax.set(accId, {
             baseAmt: b,
-            foreignAmt: amt.foreignAmt.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+            foreignAmt: amt.foreignAmt.toDecimalPlaces(foreignScale, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
           });
         }
-        const taxDiffDec = dec(baseTax).sub(sumBaseDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        const taxDiffDec = baseTaxDec.sub(sumBaseDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         if (!taxDiffDec.isZero()) {
           const firstKey = roundedGroupedTax.keys().next().value as number;
           const firstVal = roundedGroupedTax.get(firstKey)!;

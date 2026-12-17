@@ -21,7 +21,10 @@ class JsonBackupManager(
     private val context: Context,
     private val sqliteBackupManager: SqliteBackupManager
 ) {
-    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi: Moshi = Moshi.Builder()
+        .add(BigDecimalJsonAdapter())
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
     private val envelopeAdapter = moshi.adapter(JsonBackupEnvelope::class.java).indent("  ")
     private val tablesAdapter = moshi.adapter(JsonBackupTables::class.java)
     private val legacyAdapter = moshi.adapter(FullBackupPayload::class.java)
@@ -443,10 +446,13 @@ class JsonBackupManager(
         require(t.products.all { it.name.isNotBlank() }) {
             "توجد منتجات بدون اسم في الملف"
         }
-        require(t.currencies.all { it.exchangeRate > 0.0 }) {
+        require(t.currencies.all { it.exchangeRate.compareTo(java.math.BigDecimal.ZERO) > 0 }) {
             "سعر صرف إحدى العملات غير صالح"
         }
-        require(t.journal_lines.all { it.debit >= 0.0 && it.credit >= 0.0 }) {
+        require(t.journal_lines.all {
+            it.debit.compareTo(java.math.BigDecimal.ZERO) >= 0 &&
+                it.credit.compareTo(java.math.BigDecimal.ZERO) >= 0
+        }) {
             "توجد سطور قيود محاسبية بقيم سالبة غير صالحة"
         }
 

@@ -11,8 +11,10 @@ import {
   postPurchaseInvoice,
   recordAuditLog,
   resolveCurrencyAndRate,
+  resolveDecInput,
   roundMoney,
   toBaseAmount,
+  toBaseDec,
   toUtcDateOnly,
 } from '../services/accountingService';
 import {
@@ -746,6 +748,10 @@ router.post(
     const body = parseBody(currencySchema, req, res);
     if (!body) return;
     const no = await nextSequence('currency');
+    const exRateDec = resolveDecInput(body.exchangeRate, (body as any).exchangeRateDecimal, 1).toDecimalPlaces(
+      6,
+      Prisma.Decimal.ROUND_HALF_UP
+    );
     const created = await prisma.currency.create({
       data: {
         no,
@@ -753,7 +759,7 @@ router.post(
         name: body.name,
         symbol: body.symbol ?? null,
         decimal: body.decimal,
-        exchangeRate: body.exchangeRate,
+        exchangeRate: exRateDec,
         isDefault: body.isDefault,
       },
     });
@@ -768,6 +774,10 @@ router.put(
     if (!id) return res.status(400).json({ error: 'معرف العملة غير صالح' });
     const body = parseBody(currencySchema, req, res);
     if (!body) return;
+    const exRateDec = resolveDecInput(body.exchangeRate, (body as any).exchangeRateDecimal, 1).toDecimalPlaces(
+      6,
+      Prisma.Decimal.ROUND_HALF_UP
+    );
     const updated = await prisma.currency.update({
       where: { id },
       data: {
@@ -775,7 +785,7 @@ router.put(
         name: body.name,
         symbol: body.symbol ?? null,
         decimal: body.decimal,
-        exchangeRate: body.exchangeRate,
+        exchangeRate: exRateDec,
         isDefault: body.isDefault,
       },
     });
@@ -1508,19 +1518,30 @@ router.post(
           trackBatch: body.trackBatch,
           trackExpiry: body.trackExpiry,
           allowNegativeStock: body.allowNegativeStock ?? null,
-          minStockLevel: body.minStockLevel,
+          minStockLevel: resolveDecInput(body.minStockLevel, (body as any).minStockLevelDecimal, 0),
           taxConfigId: body.taxConfigId ?? null,
           isTaxExempt: body.isTaxExempt,
         },
       });
       const baseUnit = body.units.find((u) => u.isBaseUnit) ?? body.units[0];
-      const initQty = body.currentQuantity ?? body.initialQuantity ?? 0;
+      const initQtyDec = resolveDecInput(
+        body.currentQuantity ?? body.initialQuantity,
+        (body as any).currentQuantityDecimal ?? (body as any).initialQuantityDecimal,
+        0
+      );
+      const baseCostDec = baseUnit
+        ? resolveDecInput(
+            baseUnit.costPrice ?? baseUnit.purchasePrice,
+            (baseUnit as any).costPriceDecimal ?? (baseUnit as any).purchasePriceDecimal,
+            0
+          )
+        : new Prisma.Decimal(0);
       const stock = await tx.productStock.create({
         data: {
           productId: product.id,
           warehouseId: body.warehouseId,
-          quantity: initQty,
-          avgCostBase: baseUnit?.costPrice ?? baseUnit?.purchasePrice ?? 0,
+          quantity: initQtyDec,
+          avgCostBase: baseCostDec,
         },
       });
       for (const u of body.units) {
@@ -1529,10 +1550,10 @@ router.post(
             productStockId: stock.id,
             unitId: u.unitId,
             isBaseUnit: u.isBaseUnit,
-            factor: u.factor,
-            salePrice: u.salePrice,
-            purchasePrice: u.purchasePrice,
-            costPrice: u.costPrice,
+            factor: resolveDecInput(u.factor, (u as any).factorDecimal, 1),
+            salePrice: resolveDecInput(u.salePrice, (u as any).salePriceDecimal, 0),
+            purchasePrice: resolveDecInput(u.purchasePrice, (u as any).purchasePriceDecimal, 0),
+            costPrice: resolveDecInput(u.costPrice, (u as any).costPriceDecimal, 0),
           },
         });
       }
@@ -1576,19 +1597,30 @@ router.post(
             trackBatch: row.trackBatch,
             trackExpiry: row.trackExpiry,
             allowNegativeStock: row.allowNegativeStock ?? null,
-            minStockLevel: row.minStockLevel,
+            minStockLevel: resolveDecInput(row.minStockLevel, (row as any).minStockLevelDecimal, 0),
             taxConfigId: row.taxConfigId ?? null,
             isTaxExempt: row.isTaxExempt,
           },
         });
         const baseUnit = row.units.find((u) => u.isBaseUnit) ?? row.units[0];
-        const initQty = row.currentQuantity ?? row.initialQuantity ?? 0;
+        const initQtyDec = resolveDecInput(
+          row.currentQuantity ?? row.initialQuantity,
+          (row as any).currentQuantityDecimal ?? (row as any).initialQuantityDecimal,
+          0
+        );
+        const baseCostDec = baseUnit
+          ? resolveDecInput(
+              baseUnit.costPrice ?? baseUnit.purchasePrice,
+              (baseUnit as any).costPriceDecimal ?? (baseUnit as any).purchasePriceDecimal,
+              0
+            )
+          : new Prisma.Decimal(0);
         const stock = await tx.productStock.create({
           data: {
             productId: product.id,
             warehouseId: row.warehouseId,
-            quantity: initQty,
-            avgCostBase: baseUnit?.costPrice ?? baseUnit?.purchasePrice ?? 0,
+            quantity: initQtyDec,
+            avgCostBase: baseCostDec,
           },
         });
         for (const u of row.units) {
@@ -1597,10 +1629,10 @@ router.post(
               productStockId: stock.id,
               unitId: u.unitId,
               isBaseUnit: u.isBaseUnit,
-              factor: u.factor,
-              salePrice: u.salePrice,
-              purchasePrice: u.purchasePrice,
-              costPrice: u.costPrice,
+              factor: resolveDecInput(u.factor, (u as any).factorDecimal, 1),
+              salePrice: resolveDecInput(u.salePrice, (u as any).salePriceDecimal, 0),
+              purchasePrice: resolveDecInput(u.purchasePrice, (u as any).purchasePriceDecimal, 0),
+              costPrice: resolveDecInput(u.costPrice, (u as any).costPriceDecimal, 0),
             },
           });
         }
@@ -1711,10 +1743,8 @@ router.post(
 
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
     const dateStr = formatDateIso(invDate);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
-      body.currencyId,
-      body.exchangeRate ?? null
-    );
+    const reqFx = (body as any).exchangeRateDecimal ?? body.exchangeRate ?? null;
+    const { currency, exchangeRateDec: fxRateDec } = await resolveCurrencyAndRate(body.currencyId, reqFx);
     const period = await findFinancialPeriodForDate(invDate);
     const no = await nextSequence('sales_invoice');
     const cust = body.customerId ? await prisma.customer.findUnique({ where: { id: body.customerId } }) : null;
@@ -1725,6 +1755,7 @@ router.post(
       taxConfigId: body.taxConfigId ?? null,
       taxCode: body.taxCode ?? null,
       taxRate: body.taxRate ?? null,
+      taxRateDecimal: (body as any).taxRateDecimal ?? null,
       isTaxInclusive: body.isTaxInclusive ?? null,
       isTaxExempt: body.isTaxExempt ?? null,
       partnerIsTaxExempt,
@@ -1751,34 +1782,38 @@ router.post(
       items: resolvedStocks.map(({ item, stock }) => ({
         productId: stock.productId,
         quantity: item.quantity,
+        quantityDecimal: (item as any).quantityDecimal ?? null,
         price: item.price,
+        priceDecimal: (item as any).priceDecimal ?? null,
         discount: item.discount,
+        discountDecimal: (item as any).discountDecimal ?? null,
         taxConfigId: item.taxConfigId ?? null,
         taxRate: item.taxRate ?? null,
+        taxRateDecimal: (item as any).taxRateDecimal ?? null,
         isTaxInclusive: item.isTaxInclusive ?? null,
         isTaxExempt: item.isTaxExempt ?? null,
       })),
     });
 
-    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
+    const baseNetAmountDec = toBaseDec(dec(aggregate.netAmountDecimal), fxRateDec, 2);
     const salesItemsData = resolvedStocks.map(({ item, stock }, idx) => {
       const lr = aggregate.lines[idx];
       const lp = lineProfiles[idx];
       return {
         productStockId: stock.id,
         unitName: item.unitName,
-        factor: item.factor,
-        quantity: item.quantity,
-        price: item.price,
-        discount: item.discount,
+        factor: resolveDecInput(item.factor, (item as any).factorDecimal, 1),
+        quantity: resolveDecInput(item.quantity, (item as any).quantityDecimal, 0),
+        price: resolveDecInput(item.price, (item as any).priceDecimal, 0),
+        discount: resolveDecInput(item.discount, (item as any).discountDecimal, 0),
         taxConfigId: lp.taxConfigId,
         taxCode: lp.code,
-        taxRate: lr.effectiveRate,
+        taxRate: dec(lr.effectiveRateDecimal),
         taxType: lr.taxType,
         isTaxInclusive: lr.isInclusive,
         isTaxExempt: lr.isExempt,
-        taxableAmount: lr.taxableAmount,
-        taxAmount: lr.taxAmount,
+        taxableAmount: dec(lr.taxableAmountDecimal),
+        taxAmount: dec(lr.taxAmountDecimal),
         batchId: item.batchId ?? null,
         batchNo: item.batchNo ?? null,
         expiryDate: item.expiryDate ? toUtcDateOnly(item.expiryDate) : null,
@@ -1797,22 +1832,22 @@ router.post(
         branchId: effectiveBranchId,
         userId: auth.id,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period?.id ?? null,
-        totalAmount: aggregate.totalAmount,
-        discountTotal: aggregate.discountTotal,
+        totalAmount: dec(aggregate.totalAmountDecimal),
+        discountTotal: dec(aggregate.discountTotalDecimal),
         taxConfigId: headerProfile.taxConfigId,
         taxCode: headerProfile.code,
         taxName: headerProfile.name,
-        taxRate: headerProfile.rate,
+        taxRate: dec(headerProfile.rateDecimal),
         taxType: headerProfile.taxType,
         taxCalculationMode: headerProfile.calculationMode,
         isTaxInclusive: headerProfile.isInclusive,
         isTaxExempt: headerProfile.isExempt,
-        taxableAmount: aggregate.taxableAmount,
-        taxAmount: aggregate.taxAmount,
-        netAmount: aggregate.netAmount,
-        baseNetAmount,
+        taxableAmount: dec(aggregate.taxableAmountDecimal),
+        taxAmount: dec(aggregate.taxAmountDecimal),
+        netAmount: dec(aggregate.netAmountDecimal),
+        baseNetAmount: baseNetAmountDec,
         paidAmount: 0,
         note: body.note ?? null,
         items: {
@@ -1844,10 +1879,8 @@ router.put(
     if (!body) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : existing.date ?? toUtcDateOnly(new Date());
     const dateStr = formatDateIso(invDate);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
-      body.currencyId,
-      body.exchangeRate ?? null
-    );
+    const reqFx = (body as any).exchangeRateDecimal ?? body.exchangeRate ?? null;
+    const { currency, exchangeRateDec: fxRateDec } = await resolveCurrencyAndRate(body.currencyId, reqFx);
     const period = await findFinancialPeriodForDate(invDate);
     const cust = body.customerId ? await prisma.customer.findUnique({ where: { id: body.customerId } }) : null;
     const partnerIsTaxExempt = Boolean(cust?.isTaxExempt);
@@ -1857,6 +1890,7 @@ router.put(
       taxConfigId: body.taxConfigId ?? null,
       taxCode: body.taxCode ?? null,
       taxRate: body.taxRate ?? null,
+      taxRateDecimal: (body as any).taxRateDecimal ?? null,
       isTaxInclusive: body.isTaxInclusive ?? null,
       isTaxExempt: body.isTaxExempt ?? null,
       partnerIsTaxExempt,
@@ -1883,34 +1917,38 @@ router.put(
       items: resolvedStocks.map(({ item, stock }) => ({
         productId: stock.productId,
         quantity: item.quantity,
+        quantityDecimal: (item as any).quantityDecimal ?? null,
         price: item.price,
+        priceDecimal: (item as any).priceDecimal ?? null,
         discount: item.discount,
+        discountDecimal: (item as any).discountDecimal ?? null,
         taxConfigId: item.taxConfigId ?? null,
         taxRate: item.taxRate ?? null,
+        taxRateDecimal: (item as any).taxRateDecimal ?? null,
         isTaxInclusive: item.isTaxInclusive ?? null,
         isTaxExempt: item.isTaxExempt ?? null,
       })),
     });
 
-    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
+    const baseNetAmountDec = toBaseDec(dec(aggregate.netAmountDecimal), fxRateDec, 2);
     const updatedSalesItems = resolvedStocks.map(({ item, stock }, idx) => {
       const lr = aggregate.lines[idx];
       const lp = lineProfiles[idx];
       return {
         productStockId: stock.id,
         unitName: item.unitName,
-        factor: item.factor,
-        quantity: item.quantity,
-        price: item.price,
-        discount: item.discount,
+        factor: resolveDecInput(item.factor, (item as any).factorDecimal, 1),
+        quantity: resolveDecInput(item.quantity, (item as any).quantityDecimal, 0),
+        price: resolveDecInput(item.price, (item as any).priceDecimal, 0),
+        discount: resolveDecInput(item.discount, (item as any).discountDecimal, 0),
         taxConfigId: lp.taxConfigId,
         taxCode: lp.code,
-        taxRate: lr.effectiveRate,
+        taxRate: dec(lr.effectiveRateDecimal),
         taxType: lr.taxType,
         isTaxInclusive: lr.isInclusive,
         isTaxExempt: lr.isExempt,
-        taxableAmount: lr.taxableAmount,
-        taxAmount: lr.taxAmount,
+        taxableAmount: dec(lr.taxableAmountDecimal),
+        taxAmount: dec(lr.taxAmountDecimal),
         batchId: item.batchId ?? null,
         batchNo: item.batchNo ?? null,
         expiryDate: item.expiryDate ? toUtcDateOnly(item.expiryDate) : null,
@@ -1927,22 +1965,22 @@ router.put(
         customerId: body.customerId ?? null,
         warehouseId: body.warehouseId,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period?.id ?? null,
-        totalAmount: aggregate.totalAmount,
-        discountTotal: aggregate.discountTotal,
+        totalAmount: dec(aggregate.totalAmountDecimal),
+        discountTotal: dec(aggregate.discountTotalDecimal),
         taxConfigId: headerProfile.taxConfigId,
         taxCode: headerProfile.code,
         taxName: headerProfile.name,
-        taxRate: headerProfile.rate,
+        taxRate: dec(headerProfile.rateDecimal),
         taxType: headerProfile.taxType,
         taxCalculationMode: headerProfile.calculationMode,
         isTaxInclusive: headerProfile.isInclusive,
         isTaxExempt: headerProfile.isExempt,
-        taxableAmount: aggregate.taxableAmount,
-        taxAmount: aggregate.taxAmount,
-        netAmount: aggregate.netAmount,
-        baseNetAmount,
+        taxableAmount: dec(aggregate.taxableAmountDecimal),
+        taxAmount: dec(aggregate.taxAmountDecimal),
+        netAmount: dec(aggregate.netAmountDecimal),
+        baseNetAmount: baseNetAmountDec,
         note: body.note ?? null,
         items: {
           create: updatedSalesItems,
@@ -2068,10 +2106,8 @@ router.post(
 
     const invDate = body.date ? toUtcDateOnly(body.date) : toUtcDateOnly(new Date());
     const dateStr = formatDateIso(invDate);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
-      body.currencyId,
-      body.exchangeRate ?? null
-    );
+    const reqFx = (body as any).exchangeRateDecimal ?? body.exchangeRate ?? null;
+    const { currency, exchangeRateDec: fxRateDec } = await resolveCurrencyAndRate(body.currencyId, reqFx);
     const period = await findFinancialPeriodForDate(invDate);
     const invoiceNo = await nextSequence('purchase_invoice');
     const sup = await prisma.supplier.findUnique({ where: { id: body.supplierId } });
@@ -2082,6 +2118,7 @@ router.post(
       taxConfigId: body.taxConfigId ?? null,
       taxCode: body.taxCode ?? null,
       taxRate: body.taxRate ?? null,
+      taxRateDecimal: (body as any).taxRateDecimal ?? null,
       isTaxInclusive: body.isTaxInclusive ?? null,
       isTaxExempt: body.isTaxExempt ?? null,
       partnerIsTaxExempt,
@@ -2095,16 +2132,20 @@ router.post(
       items: body.items.map((i) => ({
         productId: i.productId,
         quantity: i.quantity,
+        quantityDecimal: (i as any).quantityDecimal ?? null,
         price: i.price,
+        priceDecimal: (i as any).priceDecimal ?? null,
         discount: i.discount,
+        discountDecimal: (i as any).discountDecimal ?? null,
         taxConfigId: i.taxConfigId ?? null,
         taxRate: i.taxRate ?? null,
+        taxRateDecimal: (i as any).taxRateDecimal ?? null,
         isTaxInclusive: i.isTaxInclusive ?? null,
         isTaxExempt: i.isTaxExempt ?? null,
       })),
     });
 
-    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
+    const baseNetAmountDec = toBaseDec(dec(aggregate.netAmountDecimal), fxRateDec, 2);
 
     const created = await prisma.invoicePurchase.create({
       data: {
@@ -2115,24 +2156,24 @@ router.post(
         branchId: effectiveBranchId,
         userId: auth.id,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
-        total: aggregate.netAmount,
-        totalAmount: aggregate.totalAmount,
-        discountTotal: aggregate.discountTotal,
+        total: dec(aggregate.netAmountDecimal),
+        totalAmount: dec(aggregate.totalAmountDecimal),
+        discountTotal: dec(aggregate.discountTotalDecimal),
         taxConfigId: headerProfile.taxConfigId,
         taxCode: headerProfile.code,
         taxName: headerProfile.name,
-        taxRate: headerProfile.rate,
+        taxRate: dec(headerProfile.rateDecimal),
         taxType: headerProfile.taxType,
         taxCalculationMode: headerProfile.calculationMode,
         isTaxInclusive: headerProfile.isInclusive,
         isTaxExempt: headerProfile.isExempt,
-        taxableAmount: aggregate.taxableAmount,
-        taxAmount: aggregate.taxAmount,
-        netAmount: aggregate.netAmount,
-        baseNetAmount,
+        taxableAmount: dec(aggregate.taxableAmountDecimal),
+        taxAmount: dec(aggregate.taxAmountDecimal),
+        netAmount: dec(aggregate.netAmountDecimal),
+        baseNetAmount: baseNetAmountDec,
         paidAmount: 0,
         note: body.note ?? null,
         status: 'draft',
@@ -2144,19 +2185,19 @@ router.post(
               productId: i.productId,
               unitId: i.unitId ?? null,
               productUnitId: i.productUnitId ?? null,
-              quantity: i.quantity,
-              price: i.price,
-              discount: i.discount,
-              total: lr.taxableAmount,
-              totalLineAmount: lr.taxableAmount,
+              quantity: resolveDecInput(i.quantity, (i as any).quantityDecimal, 0),
+              price: resolveDecInput(i.price, (i as any).priceDecimal, 0),
+              discount: resolveDecInput(i.discount, (i as any).discountDecimal, 0),
+              total: dec(lr.taxableAmountDecimal),
+              totalLineAmount: dec(lr.taxableAmountDecimal),
               taxConfigId: lp.taxConfigId,
               taxCode: lp.code,
-              taxRate: lr.effectiveRate,
+              taxRate: dec(lr.effectiveRateDecimal),
               taxType: lr.taxType,
               isTaxInclusive: lr.isInclusive,
               isTaxExempt: lr.isExempt,
-              taxableAmount: lr.taxableAmount,
-              taxAmount: lr.taxAmount,
+              taxableAmount: dec(lr.taxableAmountDecimal),
+              taxAmount: dec(lr.taxAmountDecimal),
               batchNo: i.batchNo ?? null,
               manufacturingDate: i.manufacturingDate ? toUtcDateOnly(i.manufacturingDate) : null,
               expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,
@@ -2189,10 +2230,8 @@ router.put(
     if (!body) return;
     const invDate = body.date ? toUtcDateOnly(body.date) : existing.date ?? toUtcDateOnly(new Date());
     const dateStr = formatDateIso(invDate);
-    const { currency, exchangeRate: fxRate } = await resolveCurrencyAndRate(
-      body.currencyId,
-      body.exchangeRate ?? null
-    );
+    const reqFx = (body as any).exchangeRateDecimal ?? body.exchangeRate ?? null;
+    const { currency, exchangeRateDec: fxRateDec } = await resolveCurrencyAndRate(body.currencyId, reqFx);
     const period = await findFinancialPeriodForDate(invDate);
     const sup = await prisma.supplier.findUnique({ where: { id: body.supplierId } });
     const partnerIsTaxExempt = Boolean(sup?.isTaxExempt);
@@ -2202,6 +2241,7 @@ router.put(
       taxConfigId: body.taxConfigId ?? null,
       taxCode: body.taxCode ?? null,
       taxRate: body.taxRate ?? null,
+      taxRateDecimal: (body as any).taxRateDecimal ?? null,
       isTaxInclusive: body.isTaxInclusive ?? null,
       isTaxExempt: body.isTaxExempt ?? null,
       partnerIsTaxExempt,
@@ -2215,16 +2255,20 @@ router.put(
       items: body.items.map((i) => ({
         productId: i.productId,
         quantity: i.quantity,
+        quantityDecimal: (i as any).quantityDecimal ?? null,
         price: i.price,
+        priceDecimal: (i as any).priceDecimal ?? null,
         discount: i.discount,
+        discountDecimal: (i as any).discountDecimal ?? null,
         taxConfigId: i.taxConfigId ?? null,
         taxRate: i.taxRate ?? null,
+        taxRateDecimal: (i as any).taxRateDecimal ?? null,
         isTaxInclusive: i.isTaxInclusive ?? null,
         isTaxExempt: i.isTaxExempt ?? null,
       })),
     });
 
-    const baseNetAmount = toBaseAmount(aggregate.netAmount, fxRate);
+    const baseNetAmountDec = toBaseDec(dec(aggregate.netAmountDecimal), fxRateDec, 2);
 
     await prisma.invoicePurchaseItem.deleteMany({ where: { invoiceId: id } });
     const updated = await prisma.invoicePurchase.update({
@@ -2234,24 +2278,24 @@ router.put(
         supplierId: body.supplierId,
         warehouseId: body.warehouseId,
         currencyId: currency.id,
-        exchangeRate: fxRate,
+        exchangeRate: fxRateDec,
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
-        total: aggregate.netAmount,
-        totalAmount: aggregate.totalAmount,
-        discountTotal: aggregate.discountTotal,
+        total: dec(aggregate.netAmountDecimal),
+        totalAmount: dec(aggregate.totalAmountDecimal),
+        discountTotal: dec(aggregate.discountTotalDecimal),
         taxConfigId: headerProfile.taxConfigId,
         taxCode: headerProfile.code,
         taxName: headerProfile.name,
-        taxRate: headerProfile.rate,
+        taxRate: dec(headerProfile.rateDecimal),
         taxType: headerProfile.taxType,
         taxCalculationMode: headerProfile.calculationMode,
         isTaxInclusive: headerProfile.isInclusive,
         isTaxExempt: headerProfile.isExempt,
-        taxableAmount: aggregate.taxableAmount,
-        taxAmount: aggregate.taxAmount,
-        netAmount: aggregate.netAmount,
-        baseNetAmount,
+        taxableAmount: dec(aggregate.taxableAmountDecimal),
+        taxAmount: dec(aggregate.taxAmountDecimal),
+        netAmount: dec(aggregate.netAmountDecimal),
+        baseNetAmount: baseNetAmountDec,
         note: body.note ?? null,
         items: {
           create: body.items.map((i, idx) => {
@@ -2261,19 +2305,19 @@ router.put(
               productId: i.productId,
               unitId: i.unitId ?? null,
               productUnitId: i.productUnitId ?? null,
-              quantity: i.quantity,
-              price: i.price,
-              discount: i.discount,
-              total: lr.taxableAmount,
-              totalLineAmount: lr.taxableAmount,
+              quantity: resolveDecInput(i.quantity, (i as any).quantityDecimal, 0),
+              price: resolveDecInput(i.price, (i as any).priceDecimal, 0),
+              discount: resolveDecInput(i.discount, (i as any).discountDecimal, 0),
+              total: dec(lr.taxableAmountDecimal),
+              totalLineAmount: dec(lr.taxableAmountDecimal),
               taxConfigId: lp.taxConfigId,
               taxCode: lp.code,
-              taxRate: lr.effectiveRate,
+              taxRate: dec(lr.effectiveRateDecimal),
               taxType: lr.taxType,
               isTaxInclusive: lr.isInclusive,
               isTaxExempt: lr.isExempt,
-              taxableAmount: lr.taxableAmount,
-              taxAmount: lr.taxAmount,
+              taxableAmount: dec(lr.taxableAmountDecimal),
+              taxAmount: dec(lr.taxAmountDecimal),
               batchNo: i.batchNo ?? null,
               manufacturingDate: i.manufacturingDate ? toUtcDateOnly(i.manufacturingDate) : null,
               expiryDate: i.expiryDate ? toUtcDateOnly(i.expiryDate) : null,

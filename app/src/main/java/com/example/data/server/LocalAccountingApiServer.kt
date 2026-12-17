@@ -9,10 +9,12 @@ import com.example.ui.AppSection
 import com.example.ui.PermissionAction
 import com.example.ui.canView
 import com.example.ui.hasPermission
+import com.example.util.MoneyMath
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.*
+import java.math.BigDecimal
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,7 +52,10 @@ class LocalAccountingApiServer(
     internal val engine: AccountingEngine get() = AccountingEngine(dbProvider())
     private val phase2: AccountingPhase2Engine get() = AccountingPhase2Engine(engine)
     private val voucherEngine: AccountingVoucherExpenseEngine get() = AccountingVoucherExpenseEngine(engine)
-    internal val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    internal val moshi: Moshi = Moshi.Builder()
+        .add(BigDecimalJsonAdapter())
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
 
     private val fallbackEphemeralSecret: ByteArray by lazy {
         ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -774,14 +779,28 @@ class LocalAccountingApiServer(
                 AppSection.OPENING_BALANCES,
                 AppSection.SETTINGS_GENERAL
             )
-            200 to listToJson(dao.getCurrencies().map { CurrencyDto(it.id, it.no, it.code, it.name, it.symbol, it.decimalPlaces, it.exchangeRate, it.isDefault) })
+            200 to listToJson(dao.getCurrencies().map {
+                CurrencyDto(
+                    id = it.id,
+                    no = it.no,
+                    code = it.code,
+                    name = it.name,
+                    symbol = it.symbol,
+                    decimalPlaces = it.decimalPlaces,
+                    exchangeRate = it.exchangeRate.toDouble(),
+                    isDefault = it.isDefault,
+                    exchangeRateDecimal = MoneyMath.formatDecimal(it.exchangeRate, 0)
+                )
+            })
         }
         method == "POST" && path == "/currencies" -> {
             auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.ADD)
             val dto = fromJson<CurrencyDto>(body)
-            if (dto.name.isBlank() || dto.code.isBlank() || dto.exchangeRate <= 0.0) {
+            val rateBd = MoneyMath.roundFx(MoneyMath.bdOrNull(dto.exchangeRateDecimal) ?: MoneyMath.bdExact(dto.exchangeRate))
+            if (dto.name.isBlank() || dto.code.isBlank() || rateBd <= BigDecimal.ZERO) {
                 throw HttpValidationException("بيانات العملة وسعر الصرف غير صالحة")
             }
+            val decPlaces = dto.decimalPlaces.coerceIn(0, 6)
             val no = engine.nextSeq("currency")
             val id = dao.insertCurrency(
                 CurrencyEntity(
@@ -789,22 +808,35 @@ class LocalAccountingApiServer(
                     code = dto.code.trim().uppercase(Locale.US),
                     name = dto.name.trim(),
                     symbol = dto.symbol.trim(),
-                    decimalPlaces = dto.decimalPlaces.coerceIn(0, 4),
-                    exchangeRate = dto.exchangeRate,
+                    decimalPlaces = decPlaces,
+                    exchangeRate = rateBd,
                     isDefault = dto.isDefault
                 )
             ).toInt()
-            201 to toJson(dto.copy(id = id, no = no))
+            201 to toJson(
+                dto.copy(
+                    id = id,
+                    no = no,
+                    code = dto.code.trim().uppercase(Locale.US),
+                    name = dto.name.trim(),
+                    symbol = dto.symbol.trim(),
+                    decimalPlaces = decPlaces,
+                    exchangeRate = rateBd.toDouble(),
+                    exchangeRateDecimal = MoneyMath.formatDecimal(rateBd, 0)
+                )
+            )
         }
         method == "PUT" && path.startsWith("/currencies/") -> {
             auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.EDIT)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val dto = fromJson<CurrencyDto>(body)
-            if (dto.name.isBlank() || dto.code.isBlank() || dto.exchangeRate <= 0.0) {
+            val rateBd = MoneyMath.roundFx(MoneyMath.bdOrNull(dto.exchangeRateDecimal) ?: MoneyMath.bdExact(dto.exchangeRate))
+            if (dto.name.isBlank() || dto.code.isBlank() || rateBd <= BigDecimal.ZERO) {
                 throw HttpValidationException("بيانات العملة وسعر الصرف غير صالحة")
             }
             val existing = dao.getCurrencies().firstOrNull { it.id == id }
                 ?: throw HttpNotFoundException("العملة غير موجودة")
+            val decPlaces = dto.decimalPlaces.coerceIn(0, 6)
             dao.updateCurrency(
                 CurrencyEntity(
                     id = id,
@@ -812,12 +844,23 @@ class LocalAccountingApiServer(
                     code = dto.code.trim().uppercase(Locale.US),
                     name = dto.name.trim(),
                     symbol = dto.symbol.trim(),
-                    decimalPlaces = dto.decimalPlaces.coerceIn(0, 4),
-                    exchangeRate = dto.exchangeRate,
+                    decimalPlaces = decPlaces,
+                    exchangeRate = rateBd,
                     isDefault = dto.isDefault
                 )
             )
-            200 to toJson(dto.copy(id = id, no = existing.no))
+            200 to toJson(
+                dto.copy(
+                    id = id,
+                    no = existing.no,
+                    code = dto.code.trim().uppercase(Locale.US),
+                    name = dto.name.trim(),
+                    symbol = dto.symbol.trim(),
+                    decimalPlaces = decPlaces,
+                    exchangeRate = rateBd.toDouble(),
+                    exchangeRateDecimal = MoneyMath.formatDecimal(rateBd, 0)
+                )
+            )
         }
         method == "DELETE" && path.startsWith("/currencies/") -> {
             auth.requireAction(AppSection.SETTINGS_CURRENCIES, PermissionAction.DELETE)
@@ -956,9 +999,11 @@ class LocalAccountingApiServer(
                 CustomerDto(
                     id = it.id, no = it.no, name = it.name, email = it.email, phone = it.phone,
                     address = it.address, taxNumber = it.taxNumber, commercialReg = it.commercialReg,
-                    customerType = it.customerType, isActive = it.isActive, openingBalance = it.openingBalance,
-                    balanceType = it.balanceType, currentBalance = it.currentBalance,
-                    isTaxExempt = it.isTaxExempt, taxExemptionReason = it.taxExemptionReason
+                    customerType = it.customerType, isActive = it.isActive, openingBalance = it.openingBalance.toDouble(),
+                    balanceType = it.balanceType, currentBalance = it.currentBalance.toDouble(),
+                    isTaxExempt = it.isTaxExempt, taxExemptionReason = it.taxExemptionReason,
+                    openingBalanceDecimal = MoneyMath.formatDecimal(it.openingBalance),
+                    currentBalanceDecimal = MoneyMath.formatDecimal(it.currentBalance)
                 )
             })
         }
@@ -967,6 +1012,7 @@ class LocalAccountingApiServer(
             val dto = fromJson<CustomerDto>(body)
             if (dto.name.isBlank()) throw HttpValidationException("اسم العميل مطلوب")
             val no = engine.nextSeq("customer")
+            val openBd = MoneyMath.round2(MoneyMath.bdOrNull(dto.openingBalanceDecimal) ?: MoneyMath.bdExact(dto.openingBalance))
             val id = dao.insertCustomer(
                 CustomerEntity(
                     no = no,
@@ -978,15 +1024,25 @@ class LocalAccountingApiServer(
                     commercialReg = dto.commercialReg?.trim(),
                     customerType = dto.customerType?.trim(),
                     isActive = dto.isActive,
-                    openingBalance = dto.openingBalance,
+                    openingBalance = openBd,
                     balanceType = if (dto.balanceType == "credit") "credit" else "debit",
-                    currentBalance = dto.openingBalance,
+                    currentBalance = openBd,
                     isTaxExempt = dto.isTaxExempt,
                     taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             ).toInt()
             engine.audit("Customer", "CREATE", "إضافة عميل ${dto.name.trim()}", auth.entity.username)
-            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), currentBalance = dto.openingBalance))
+            201 to toJson(
+                dto.copy(
+                    id = id,
+                    no = no,
+                    name = dto.name.trim(),
+                    openingBalance = openBd.toDouble(),
+                    currentBalance = openBd.toDouble(),
+                    openingBalanceDecimal = MoneyMath.formatDecimal(openBd),
+                    currentBalanceDecimal = MoneyMath.formatDecimal(openBd)
+                )
+            )
         }
         method == "POST" && path == "/customers/import" -> {
             auth.requireAction(AppSection.CUSTOMERS, PermissionAction.ADD)
@@ -996,7 +1052,8 @@ class LocalAccountingApiServer(
             for (c in req.rows) {
                 if (c.name.isBlank()) continue
                 val no = engine.nextSeq("customer")
-                dao.insertCustomer(CustomerEntity(no = no, name = c.name.trim(), phone = c.phone?.trim(), address = c.address?.trim(), openingBalance = c.openingBalance, balanceType = c.balanceType, currentBalance = c.openingBalance, isActive = true))
+                val openBd = MoneyMath.round2(MoneyMath.bdOrNull(c.openingBalanceDecimal) ?: MoneyMath.bdExact(c.openingBalance))
+                dao.insertCustomer(CustomerEntity(no = no, name = c.name.trim(), phone = c.phone?.trim(), address = c.address?.trim(), openingBalance = openBd, balanceType = c.balanceType, currentBalance = openBd, isActive = true))
                 count++
             }
             engine.audit("Customer", "IMPORT", "استيراد $count عملاء", auth.entity.username)
@@ -1008,6 +1065,7 @@ class LocalAccountingApiServer(
             val dto = fromJson<CustomerDto>(body)
             if (dto.name.isBlank()) throw HttpValidationException("اسم العميل مطلوب")
             val existing = dao.getCustomerById(id) ?: throw HttpNotFoundException("العميل غير موجود")
+            val openBd = MoneyMath.round2(MoneyMath.bdOrNull(dto.openingBalanceDecimal) ?: MoneyMath.bdExact(dto.openingBalance))
             dao.updateCustomer(
                 CustomerEntity(
                     id = id,
@@ -1020,14 +1078,24 @@ class LocalAccountingApiServer(
                     commercialReg = dto.commercialReg?.trim(),
                     customerType = dto.customerType?.trim(),
                     isActive = dto.isActive,
-                    openingBalance = dto.openingBalance,
+                    openingBalance = openBd,
                     balanceType = if (dto.balanceType == "credit") "credit" else "debit",
                     currentBalance = existing.currentBalance,
                     isTaxExempt = dto.isTaxExempt,
                     taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             )
-            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))
+            200 to toJson(
+                dto.copy(
+                    id = id,
+                    no = existing.no,
+                    name = dto.name.trim(),
+                    openingBalance = openBd.toDouble(),
+                    currentBalance = existing.currentBalance.toDouble(),
+                    openingBalanceDecimal = MoneyMath.formatDecimal(openBd),
+                    currentBalanceDecimal = MoneyMath.formatDecimal(existing.currentBalance)
+                )
+            )
         }
         method == "DELETE" && path.startsWith("/customers/") -> {
             auth.requireAction(AppSection.CUSTOMERS, PermissionAction.DELETE)
@@ -1048,9 +1116,14 @@ class LocalAccountingApiServer(
                 .map {
                     JournalLineDto(
                         id = it.id, accountId = it.accountId, accountCode = it.accountCode, accountName = it.accountName,
-                        debit = it.debit, credit = it.credit, currencyId = it.currencyId, exchangeRate = it.exchangeRate,
-                        foreignDebit = it.foreignDebit, foreignCredit = it.foreignCredit, customerId = it.customerId,
-                        supplierId = it.supplierId, invoiceNo = it.invoiceNo, note = it.note
+                        debit = it.debit.toDouble(), credit = it.credit.toDouble(), currencyId = it.currencyId, exchangeRate = it.exchangeRate.toDouble(),
+                        foreignDebit = it.foreignDebit.toDouble(), foreignCredit = it.foreignCredit.toDouble(), customerId = it.customerId,
+                        supplierId = it.supplierId, invoiceNo = it.invoiceNo, note = it.note,
+                        debitDecimal = MoneyMath.formatDecimal(it.debit),
+                        creditDecimal = MoneyMath.formatDecimal(it.credit),
+                        exchangeRateDecimal = MoneyMath.formatDecimal(it.exchangeRate, 0),
+                        foreignDebitDecimal = MoneyMath.formatDecimal(it.foreignDebit),
+                        foreignCreditDecimal = MoneyMath.formatDecimal(it.foreignCredit)
                     )
                 }
             200 to listToJson(lines)
@@ -1071,9 +1144,11 @@ class LocalAccountingApiServer(
                 SupplierDto(
                     id = it.id, no = it.no, name = it.name, email = it.email, phone = it.phone,
                     address = it.address, commercialReg = it.commercialReg, supplierType = it.supplierType,
-                    isActive = it.isActive, openingBalance = it.openingBalance, balanceType = it.balanceType,
-                    currentBalance = it.currentBalance, isTaxExempt = it.isTaxExempt,
-                    taxExemptionReason = it.taxExemptionReason
+                    isActive = it.isActive, openingBalance = it.openingBalance.toDouble(), balanceType = it.balanceType,
+                    currentBalance = it.currentBalance.toDouble(), isTaxExempt = it.isTaxExempt,
+                    taxExemptionReason = it.taxExemptionReason,
+                    openingBalanceDecimal = MoneyMath.formatDecimal(it.openingBalance),
+                    currentBalanceDecimal = MoneyMath.formatDecimal(it.currentBalance)
                 )
             })
         }
@@ -1082,6 +1157,7 @@ class LocalAccountingApiServer(
             val dto = fromJson<SupplierDto>(body)
             if (dto.name.isBlank()) throw HttpValidationException("اسم المورد مطلوب")
             val no = engine.nextSeq("supplier")
+            val openBd = MoneyMath.round2(MoneyMath.bdOrNull(dto.openingBalanceDecimal) ?: MoneyMath.bdExact(dto.openingBalance))
             val id = dao.insertSupplier(
                 SupplierEntity(
                     no = no,
@@ -1092,15 +1168,25 @@ class LocalAccountingApiServer(
                     commercialReg = dto.commercialReg?.trim(),
                     supplierType = dto.supplierType?.trim(),
                     isActive = dto.isActive,
-                    openingBalance = dto.openingBalance,
+                    openingBalance = openBd,
                     balanceType = if (dto.balanceType == "debit") "debit" else "credit",
-                    currentBalance = dto.openingBalance,
+                    currentBalance = openBd,
                     isTaxExempt = dto.isTaxExempt,
                     taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             ).toInt()
             engine.audit("Supplier", "CREATE", "إضافة مورد ${dto.name.trim()}", auth.entity.username)
-            201 to toJson(dto.copy(id = id, no = no, name = dto.name.trim(), currentBalance = dto.openingBalance))
+            201 to toJson(
+                dto.copy(
+                    id = id,
+                    no = no,
+                    name = dto.name.trim(),
+                    openingBalance = openBd.toDouble(),
+                    currentBalance = openBd.toDouble(),
+                    openingBalanceDecimal = MoneyMath.formatDecimal(openBd),
+                    currentBalanceDecimal = MoneyMath.formatDecimal(openBd)
+                )
+            )
         }
         method == "POST" && path == "/suppliers/import" -> {
             auth.requireAction(AppSection.SUPPLIERS, PermissionAction.ADD)
@@ -1110,7 +1196,8 @@ class LocalAccountingApiServer(
             for (s in req.rows) {
                 if (s.name.isBlank()) continue
                 val no = engine.nextSeq("supplier")
-                dao.insertSupplier(SupplierEntity(no = no, name = s.name.trim(), phone = s.phone?.trim(), address = s.address?.trim(), openingBalance = s.openingBalance, balanceType = s.balanceType, currentBalance = s.openingBalance, isActive = true))
+                val openBd = MoneyMath.round2(MoneyMath.bdOrNull(s.openingBalanceDecimal) ?: MoneyMath.bdExact(s.openingBalance))
+                dao.insertSupplier(SupplierEntity(no = no, name = s.name.trim(), phone = s.phone?.trim(), address = s.address?.trim(), openingBalance = openBd, balanceType = s.balanceType, currentBalance = openBd, isActive = true))
                 count++
             }
             engine.audit("Supplier", "IMPORT", "استيراد $count موردين", auth.entity.username)
@@ -1122,6 +1209,7 @@ class LocalAccountingApiServer(
             val dto = fromJson<SupplierDto>(body)
             if (dto.name.isBlank()) throw HttpValidationException("اسم المورد مطلوب")
             val existing = dao.getSupplierById(id) ?: throw HttpNotFoundException("المورد غير موجود")
+            val openBd = MoneyMath.round2(MoneyMath.bdOrNull(dto.openingBalanceDecimal) ?: MoneyMath.bdExact(dto.openingBalance))
             dao.updateSupplier(
                 SupplierEntity(
                     id = id,
@@ -1133,14 +1221,24 @@ class LocalAccountingApiServer(
                     commercialReg = dto.commercialReg?.trim(),
                     supplierType = dto.supplierType?.trim(),
                     isActive = dto.isActive,
-                    openingBalance = dto.openingBalance,
+                    openingBalance = openBd,
                     balanceType = if (dto.balanceType == "debit") "debit" else "credit",
                     currentBalance = existing.currentBalance,
                     isTaxExempt = dto.isTaxExempt,
                     taxExemptionReason = dto.taxExemptionReason?.trim()?.takeIf { it.isNotEmpty() }
                 )
             )
-            200 to toJson(dto.copy(id = id, no = existing.no, name = dto.name.trim(), currentBalance = existing.currentBalance))
+            200 to toJson(
+                dto.copy(
+                    id = id,
+                    no = existing.no,
+                    name = dto.name.trim(),
+                    openingBalance = openBd.toDouble(),
+                    currentBalance = existing.currentBalance.toDouble(),
+                    openingBalanceDecimal = MoneyMath.formatDecimal(openBd),
+                    currentBalanceDecimal = MoneyMath.formatDecimal(existing.currentBalance)
+                )
+            )
         }
         method == "DELETE" && path.startsWith("/suppliers/") -> {
             auth.requireAction(AppSection.SUPPLIERS, PermissionAction.DELETE)
@@ -1161,9 +1259,14 @@ class LocalAccountingApiServer(
                 .map {
                     JournalLineDto(
                         id = it.id, accountId = it.accountId, accountCode = it.accountCode, accountName = it.accountName,
-                        debit = it.debit, credit = it.credit, currencyId = it.currencyId, exchangeRate = it.exchangeRate,
-                        foreignDebit = it.foreignDebit, foreignCredit = it.foreignCredit, customerId = it.customerId,
-                        supplierId = it.supplierId, invoiceNo = it.invoiceNo, note = it.note
+                        debit = it.debit.toDouble(), credit = it.credit.toDouble(), currencyId = it.currencyId, exchangeRate = it.exchangeRate.toDouble(),
+                        foreignDebit = it.foreignDebit.toDouble(), foreignCredit = it.foreignCredit.toDouble(), customerId = it.customerId,
+                        supplierId = it.supplierId, invoiceNo = it.invoiceNo, note = it.note,
+                        debitDecimal = MoneyMath.formatDecimal(it.debit),
+                        creditDecimal = MoneyMath.formatDecimal(it.credit),
+                        exchangeRateDecimal = MoneyMath.formatDecimal(it.exchangeRate, 0),
+                        foreignDebitDecimal = MoneyMath.formatDecimal(it.foreignDebit),
+                        foreignCreditDecimal = MoneyMath.formatDecimal(it.foreignCredit)
                     )
                 }
             200 to listToJson(lines)
@@ -1759,10 +1862,18 @@ class LocalAccountingApiServer(
         if (dto.name.isBlank()) throw HttpValidationException("اسم المنتج مطلوب")
         if (dto.categoryId <= 0) throw HttpValidationException("التصنيف غير صالح")
         if (dto.warehouseId <= 0) throw HttpValidationException("المستودع غير صالح")
-        if (dto.currentQuantity < 0.0) throw HttpValidationException("الكمية لا يمكن أن تكون سالبة")
+        val qtyBd = MoneyMath.bdOrNull(dto.currentQuantityDecimal) ?: MoneyMath.bdExact(dto.currentQuantity)
+        if (qtyBd < BigDecimal.ZERO) throw HttpValidationException("الكمية لا يمكن أن تكون سالبة")
         if (dto.unitPrecision !in 0..6) throw HttpValidationException("دقة الوحدات العشرية يجب أن تكون بين 0 و 6")
-        if (dto.minStockLevel < 0.0) throw HttpValidationException("الحد الأدنى للمخزون لا يمكن أن يكون سالباً")
-        if (dto.units.any { it.factor <= 0.0 || it.salePrice < 0.0 || it.purchasePrice < 0.0 }) {
+        val minBd = MoneyMath.bdOrNull(dto.minStockLevelDecimal) ?: MoneyMath.bdExact(dto.minStockLevel)
+        if (minBd < BigDecimal.ZERO) throw HttpValidationException("الحد الأدنى للمخزون لا يمكن أن يكون سالباً")
+        if (dto.units.any {
+                val fBd = MoneyMath.bdOrNull(it.factorDecimal) ?: MoneyMath.bdExact(it.factor)
+                val sBd = MoneyMath.bdOrNull(it.salePriceDecimal) ?: MoneyMath.bdExact(it.salePrice)
+                val pBd = MoneyMath.bdOrNull(it.purchasePriceDecimal) ?: MoneyMath.bdExact(it.purchasePrice)
+                fBd <= BigDecimal.ZERO || sBd < BigDecimal.ZERO || pBd < BigDecimal.ZERO
+            }
+        ) {
             throw HttpValidationException("أسعار أو معاملات تحويل الوحدات غير صالحة")
         }
     }
@@ -1774,7 +1885,14 @@ class LocalAccountingApiServer(
         if (items.isEmpty()) {
             throw HttpValidationException("يجب إضافة صنف واحد على الأقل")
         }
-        if (items.any { it.productId <= 0 || it.quantity <= 0.0 || it.price < 0.0 || it.discount < 0.0 || it.factor <= 0.0 }) {
+        if (items.any {
+                val qBd = MoneyMath.bdOrNull(it.quantityDecimal) ?: MoneyMath.bdExact(it.quantity)
+                val pBd = MoneyMath.bdOrNull(it.priceDecimal) ?: MoneyMath.bdExact(it.price)
+                val dBd = MoneyMath.bdOrNull(it.discountDecimal) ?: MoneyMath.bdExact(it.discount)
+                val fBd = MoneyMath.bdOrNull(it.factorDecimal) ?: MoneyMath.bdExact(it.factor)
+                it.productId <= 0 || qBd <= BigDecimal.ZERO || pBd < BigDecimal.ZERO || dBd < BigDecimal.ZERO || fBd <= BigDecimal.ZERO
+            }
+        ) {
             throw HttpValidationException("قيم الكمية أو السعر أو الخصم غير صالحة")
         }
     }

@@ -72,7 +72,10 @@ class BackupManager(
     private val context: Context
 ) {
     private val db: AppDatabase get() = AppDatabase.getInstance(context)
-    private val moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+    private val moshi: Moshi = Moshi.Builder()
+        .add(BigDecimalJsonAdapter())
+        .addLast(KotlinJsonAdapterFactory())
+        .build()
     private val adapter = moshi.adapter(FullBackupPayload::class.java).indent("  ")
 
     private fun nowString(): String =
