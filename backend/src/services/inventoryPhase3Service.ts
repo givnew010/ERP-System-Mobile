@@ -2291,6 +2291,23 @@ export async function postSalesReturn(
     if (!sr) throw new DomainError(404, 'مردود المبيعات غير موجود');
 
     const wh = await requireActiveWarehouse(sr.warehouseId, tx);
+    const refSale = await tx.invoiceSales.findUnique({
+      where: { id: sr.saleId },
+      select: { id: true, branchId: true, warehouseId: true },
+    });
+    if (!refSale) throw new DomainError(404, 'فاتورة المبيعات المرجعية غير موجودة');
+    const saleWh =
+      refSale.branchId == null
+        ? await tx.warehouse.findUnique({
+            where: { id: refSale.warehouseId },
+            select: { branchId: true },
+          })
+        : null;
+    const saleBranchId = refSale.branchId ?? saleWh?.branchId ?? null;
+    const retBranchId = sr.branchId ?? wh.branchId ?? null;
+    if (saleBranchId != null && retBranchId != null && saleBranchId !== retBranchId) {
+      throw new DomainError(400, 'فرع المردود لا يطابق فرع فاتورة المبيعات الأصلية');
+    }
     const invDate = sr.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const { currency, exchangeRateDec: fxRateDecResolved } = await resolveCurrencyAndRate(
@@ -2552,6 +2569,23 @@ export async function postPurchaseReturn(
     if (!pr) throw new DomainError(404, 'مردود المشتريات غير موجود');
 
     const wh = await requireActiveWarehouse(pr.warehouseId, tx);
+    const refPurchase = await tx.invoicePurchase.findUnique({
+      where: { id: pr.purchaseId },
+      select: { id: true, branchId: true, warehouseId: true },
+    });
+    if (!refPurchase) throw new DomainError(404, 'فاتورة المشتريات المرجعية غير موجودة');
+    const purchaseWh =
+      refPurchase.branchId == null
+        ? await tx.warehouse.findUnique({
+            where: { id: refPurchase.warehouseId },
+            select: { branchId: true },
+          })
+        : null;
+    const purchaseBranchId = refPurchase.branchId ?? purchaseWh?.branchId ?? null;
+    const retBranchId = pr.branchId ?? wh.branchId ?? null;
+    if (purchaseBranchId != null && retBranchId != null && purchaseBranchId !== retBranchId) {
+      throw new DomainError(400, 'فرع المردود لا يطابق فرع فاتورة المشتريات الأصلية');
+    }
     const invDate = pr.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const policy = await ensureInventoryPolicy(tx);

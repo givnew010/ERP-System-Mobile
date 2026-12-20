@@ -23,6 +23,9 @@ export interface InvoiceBalanceReturnLike {
   status?: string | null;
   paymentType?: string | null;
   currencyId?: number | null;
+  branchId?: number | null;
+  warehouseId?: number | null;
+  warehouse?: { branchId?: number | null } | null;
   exchangeRate?: DecimalLike;
   netAmount?: DecimalLike;
   baseNetAmount?: DecimalLike;
@@ -31,6 +34,7 @@ export interface InvoiceBalanceReturnLike {
 export interface InvoiceBalanceInput {
   invoiceId?: number | null;
   partnerId?: number | null;
+  expectedBranchId?: number | null;
   status?: string | null;
   paymentType?: string | null;
   currencyId?: number | null;
@@ -42,6 +46,7 @@ export interface InvoiceBalanceInput {
   postedReturnCredit?: DecimalLike;
   returns?: ReadonlyArray<InvoiceBalanceReturnLike> | null;
   asOf?: Date | string | null;
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null;
 }
 
 export interface InvoiceBalanceResult {
@@ -51,6 +56,8 @@ export interface InvoiceBalanceResult {
   rawBalanceDec: Prisma.Decimal;
   outstandingDec: Prisma.Decimal;
   creditBalanceDec: Prisma.Decimal;
+  paymentCreditDec: Prisma.Decimal;
+  returnCreditBalanceDec: Prisma.Decimal;
 }
 
 export interface InvoiceBalanceBaseResult {
@@ -60,6 +67,8 @@ export interface InvoiceBalanceBaseResult {
   rawBalanceBaseDec: Prisma.Decimal;
   outstandingBaseDec: Prisma.Decimal;
   creditBalanceBaseDec: Prisma.Decimal;
+  paymentCreditBaseDec: Prisma.Decimal;
+  returnCreditBalanceBaseDec: Prisma.Decimal;
 }
 
 function clampScale(raw: number | undefined, fallback = 2): number {
@@ -97,7 +106,9 @@ function isEligibleCreditReturn(
   ret: InvoiceBalanceReturnLike,
   expectedInvoiceId: number | null | undefined,
   expectedPartnerId: number | null | undefined,
-  asOfIso: string | null
+  asOfIso: string | null,
+  expectedBranchId?: number | null,
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null
 ): boolean {
   if (normalizeStatus(ret.status) !== 'posted') return false;
   if (normalizePaymentType(ret.paymentType) !== 'credit') return false;
@@ -111,6 +122,13 @@ function isEligibleCreditReturn(
     const retPartnerId = ret.customerId ?? ret.supplierId ?? null;
     if (retPartnerId != null && retPartnerId !== expectedPartnerId) return false;
   }
+
+  if (expectedBranchId != null) {
+    const retBranchId = ret.branchId ?? ret.warehouse?.branchId ?? null;
+    if (retBranchId != null && retBranchId !== expectedBranchId) return false;
+  }
+
+  if (allowReturn && !allowReturn(ret)) return false;
 
   if (asOfIso) {
     const retDateIso = normalizeDateIso(ret.date);
@@ -152,16 +170,29 @@ export function sumEligibleReturnCreditInInvoiceCurrencyDec(
   params: {
     invoiceId?: number | null;
     partnerId?: number | null;
+    expectedBranchId?: number | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
     asOf?: Date | string | null;
+    allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null;
   }
 ): Prisma.Decimal {
   if (!returns || returns.length === 0) return ZERO;
   const asOfIso = normalizeDateIso(params.asOf);
   let total = ZERO;
   for (const ret of returns) {
-    if (!isEligibleCreditReturn(ret, params.invoiceId, params.partnerId, asOfIso)) continue;
+    if (
+      !isEligibleCreditReturn(
+        ret,
+        params.invoiceId,
+        params.partnerId,
+        asOfIso,
+        params.expectedBranchId,
+        params.allowReturn
+      )
+    ) {
+      continue;
+    }
     total = total.add(
       returnAmountInInvoiceCurrencyDec(ret, params.currencyId, params.exchangeRate)
     );
@@ -174,14 +205,27 @@ export function sumEligibleReturnCreditInBaseDec(
   params: {
     invoiceId?: number | null;
     partnerId?: number | null;
+    expectedBranchId?: number | null;
     asOf?: Date | string | null;
+    allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null;
   }
 ): Prisma.Decimal {
   if (!returns || returns.length === 0) return ZERO;
   const asOfIso = normalizeDateIso(params.asOf);
   let total = ZERO;
   for (const ret of returns) {
-    if (!isEligibleCreditReturn(ret, params.invoiceId, params.partnerId, asOfIso)) continue;
+    if (
+      !isEligibleCreditReturn(
+        ret,
+        params.invoiceId,
+        params.partnerId,
+        asOfIso,
+        params.expectedBranchId,
+        params.allowReturn
+      )
+    ) {
+      continue;
+    }
     total = total.add(Prisma.Decimal.max(ZERO, returnAmountInBaseDec(ret)));
   }
   return total;
@@ -208,9 +252,11 @@ export function computeInvoiceBalanceDec(input: InvoiceBalanceInput): InvoiceBal
       : sumEligibleReturnCreditInInvoiceCurrencyDec(input.returns, {
           invoiceId: input.invoiceId,
           partnerId: input.partnerId,
+          expectedBranchId: input.expectedBranchId,
           currencyId: input.currencyId,
           exchangeRate: input.exchangeRate,
           asOf: input.asOf,
+          allowReturn: input.allowReturn,
         });
 
   const returnCreditDec = rawReturnCredit.toDecimalPlaces(
@@ -230,6 +276,8 @@ export function computeInvoiceBalanceDec(input: InvoiceBalanceInput): InvoiceBal
       rawBalanceDec: ZERO,
       outstandingDec: ZERO,
       creditBalanceDec: ZERO,
+      paymentCreditDec: ZERO,
+      returnCreditBalanceDec: ZERO,
     };
   }
 
@@ -239,6 +287,14 @@ export function computeInvoiceBalanceDec(input: InvoiceBalanceInput): InvoiceBal
     .toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const outstandingDec = Prisma.Decimal.max(ZERO, rawBalanceDec);
   const creditBalanceDec = Prisma.Decimal.max(ZERO, rawBalanceDec.neg());
+  const paymentCreditDec = Prisma.Decimal.max(ZERO, paidDec.sub(netDec)).toDecimalPlaces(
+    scale,
+    Prisma.Decimal.ROUND_HALF_UP
+  );
+  const returnCreditBalanceDec = Prisma.Decimal.max(
+    ZERO,
+    creditBalanceDec.sub(paymentCreditDec)
+  ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
 
   return {
     netDec,
@@ -247,6 +303,8 @@ export function computeInvoiceBalanceDec(input: InvoiceBalanceInput): InvoiceBal
     rawBalanceDec,
     outstandingDec,
     creditBalanceDec,
+    paymentCreditDec,
+    returnCreditBalanceDec,
   };
 }
 
@@ -257,6 +315,7 @@ export function computeInvoiceBalanceDec(input: InvoiceBalanceInput): InvoiceBal
 export function computeInvoiceBalanceBaseDec(input: {
   invoiceId?: number | null;
   partnerId?: number | null;
+  expectedBranchId?: number | null;
   status?: string | null;
   paymentType?: string | null;
   exchangeRate?: DecimalLike;
@@ -266,6 +325,7 @@ export function computeInvoiceBalanceBaseDec(input: {
   postedReturnCreditBase?: DecimalLike;
   returns?: ReadonlyArray<InvoiceBalanceReturnLike> | null;
   asOf?: Date | string | null;
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null;
 }): InvoiceBalanceBaseResult {
   const fxDec = safeFxDec(input.exchangeRate);
   const baseNetRaw = dec(input.baseNetAmount ?? 0);
@@ -274,7 +334,7 @@ export function computeInvoiceBalanceBaseDec(input: {
     : toBaseDecExact(input.netAmount ?? 0, fxDec);
   const isPosted = normalizeStatus(input.status) === 'posted';
   const paidBaseDec = isPosted
-    ? Prisma.Decimal.min(netBaseDec, Prisma.Decimal.max(ZERO, toBaseDecExact(input.paidAmount ?? 0, fxDec)))
+    ? Prisma.Decimal.max(ZERO, toBaseDecExact(input.paidAmount ?? 0, fxDec))
     : ZERO;
 
   const returnCreditBaseDec =
@@ -283,7 +343,9 @@ export function computeInvoiceBalanceBaseDec(input: {
       : sumEligibleReturnCreditInBaseDec(input.returns, {
           invoiceId: input.invoiceId,
           partnerId: input.partnerId,
+          expectedBranchId: input.expectedBranchId,
           asOf: input.asOf,
+          allowReturn: input.allowReturn,
         });
 
   if (!isPosted || normalizePaymentType(input.paymentType) !== 'credit') {
@@ -294,12 +356,19 @@ export function computeInvoiceBalanceBaseDec(input: {
       rawBalanceBaseDec: ZERO,
       outstandingBaseDec: ZERO,
       creditBalanceBaseDec: ZERO,
+      paymentCreditBaseDec: ZERO,
+      returnCreditBalanceBaseDec: ZERO,
     };
   }
 
   const rawBalanceBaseDec = netBaseDec.sub(paidBaseDec).sub(returnCreditBaseDec);
   const outstandingBaseDec = Prisma.Decimal.max(ZERO, rawBalanceBaseDec);
   const creditBalanceBaseDec = Prisma.Decimal.max(ZERO, rawBalanceBaseDec.neg());
+  const paymentCreditBaseDec = Prisma.Decimal.max(ZERO, paidBaseDec.sub(netBaseDec));
+  const returnCreditBalanceBaseDec = Prisma.Decimal.max(
+    ZERO,
+    creditBalanceBaseDec.sub(paymentCreditBaseDec)
+  );
 
   return {
     netBaseDec,
@@ -308,6 +377,8 @@ export function computeInvoiceBalanceBaseDec(input: {
     rawBalanceBaseDec,
     outstandingBaseDec,
     creditBalanceBaseDec,
+    paymentCreditBaseDec,
+    returnCreditBalanceBaseDec,
   };
 }
 
@@ -315,11 +386,14 @@ export async function loadPostedSalesReturnCreditMap(
   invoices: ReadonlyArray<{
     id: number;
     customerId?: number | null;
+    branchId?: number | null;
+    warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
   }>,
   db: DbClient = prisma,
-  asOf?: Date | string | null
+  asOf?: Date | string | null,
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null
 ): Promise<Map<number, Prisma.Decimal>> {
   const map = new Map<number, Prisma.Decimal>();
   const ids = Array.from(new Set(invoices.map((i) => i.id).filter((id) => id > 0)));
@@ -337,6 +411,9 @@ export async function loadPostedSalesReturnCreditMap(
       id: true,
       saleId: true,
       customerId: true,
+      branchId: true,
+      warehouseId: true,
+      warehouse: { select: { branchId: true } },
       date: true,
       status: true,
       paymentType: true,
@@ -360,14 +437,17 @@ export async function loadPostedSalesReturnCreditMap(
       map.set(inv.id, ZERO);
       continue;
     }
+    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
     map.set(
       inv.id,
       sumEligibleReturnCreditInInvoiceCurrencyDec(invRets, {
         invoiceId: inv.id,
         partnerId: inv.customerId,
+        expectedBranchId,
         currencyId: inv.currencyId,
         exchangeRate: inv.exchangeRate,
         asOf: asOfIso,
+        allowReturn,
       })
     );
   }
@@ -378,11 +458,14 @@ export async function loadPostedPurchaseReturnCreditMap(
   invoices: ReadonlyArray<{
     id: number;
     supplierId?: number | null;
+    branchId?: number | null;
+    warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
   }>,
   db: DbClient = prisma,
-  asOf?: Date | string | null
+  asOf?: Date | string | null,
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null
 ): Promise<Map<number, Prisma.Decimal>> {
   const map = new Map<number, Prisma.Decimal>();
   const ids = Array.from(new Set(invoices.map((i) => i.id).filter((id) => id > 0)));
@@ -400,6 +483,9 @@ export async function loadPostedPurchaseReturnCreditMap(
       id: true,
       purchaseId: true,
       supplierId: true,
+      branchId: true,
+      warehouseId: true,
+      warehouse: { select: { branchId: true } },
       date: true,
       status: true,
       paymentType: true,
@@ -423,14 +509,17 @@ export async function loadPostedPurchaseReturnCreditMap(
       map.set(inv.id, ZERO);
       continue;
     }
+    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
     map.set(
       inv.id,
       sumEligibleReturnCreditInInvoiceCurrencyDec(invRets, {
         invoiceId: inv.id,
         partnerId: inv.supplierId,
+        expectedBranchId,
         currencyId: inv.currencyId,
         exchangeRate: inv.exchangeRate,
         asOf: asOfIso,
+        allowReturn,
       })
     );
   }
@@ -438,9 +527,15 @@ export async function loadPostedPurchaseReturnCreditMap(
 }
 
 export async function loadPostedSalesReturnCreditBaseMap(
-  invoices: ReadonlyArray<{ id: number; customerId?: number | null }>,
+  invoices: ReadonlyArray<{
+    id: number;
+    customerId?: number | null;
+    branchId?: number | null;
+    warehouse?: { branchId?: number | null } | null;
+  }>,
   db: DbClient = prisma,
-  asOf?: Date | string | null
+  asOf?: Date | string | null,
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null
 ): Promise<Map<number, Prisma.Decimal>> {
   const map = new Map<number, Prisma.Decimal>();
   const ids = Array.from(new Set(invoices.map((i) => i.id).filter((id) => id > 0)));
@@ -458,6 +553,9 @@ export async function loadPostedSalesReturnCreditBaseMap(
       id: true,
       saleId: true,
       customerId: true,
+      branchId: true,
+      warehouseId: true,
+      warehouse: { select: { branchId: true } },
       date: true,
       status: true,
       paymentType: true,
@@ -481,12 +579,15 @@ export async function loadPostedSalesReturnCreditBaseMap(
       map.set(inv.id, ZERO);
       continue;
     }
+    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
     map.set(
       inv.id,
       sumEligibleReturnCreditInBaseDec(invRets, {
         invoiceId: inv.id,
         partnerId: inv.customerId,
+        expectedBranchId,
         asOf: asOfIso,
+        allowReturn,
       })
     );
   }
@@ -494,9 +595,15 @@ export async function loadPostedSalesReturnCreditBaseMap(
 }
 
 export async function loadPostedPurchaseReturnCreditBaseMap(
-  invoices: ReadonlyArray<{ id: number; supplierId?: number | null }>,
+  invoices: ReadonlyArray<{
+    id: number;
+    supplierId?: number | null;
+    branchId?: number | null;
+    warehouse?: { branchId?: number | null } | null;
+  }>,
   db: DbClient = prisma,
-  asOf?: Date | string | null
+  asOf?: Date | string | null,
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null
 ): Promise<Map<number, Prisma.Decimal>> {
   const map = new Map<number, Prisma.Decimal>();
   const ids = Array.from(new Set(invoices.map((i) => i.id).filter((id) => id > 0)));
@@ -514,6 +621,9 @@ export async function loadPostedPurchaseReturnCreditBaseMap(
       id: true,
       purchaseId: true,
       supplierId: true,
+      branchId: true,
+      warehouseId: true,
+      warehouse: { select: { branchId: true } },
       date: true,
       status: true,
       paymentType: true,
@@ -537,12 +647,15 @@ export async function loadPostedPurchaseReturnCreditBaseMap(
       map.set(inv.id, ZERO);
       continue;
     }
+    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
     map.set(
       inv.id,
       sumEligibleReturnCreditInBaseDec(invRets, {
         invoiceId: inv.id,
         partnerId: inv.supplierId,
+        expectedBranchId,
         asOf: asOfIso,
+        allowReturn,
       })
     );
   }
@@ -553,13 +666,16 @@ export async function getPostedSalesReturnCreditForInvoice(
   inv: {
     id: number;
     customerId?: number | null;
+    branchId?: number | null;
+    warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
   },
   db: DbClient = prisma,
-  asOf?: Date | string | null
+  asOf?: Date | string | null,
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null
 ): Promise<Prisma.Decimal> {
-  const map = await loadPostedSalesReturnCreditMap([inv], db, asOf);
+  const map = await loadPostedSalesReturnCreditMap([inv], db, asOf, allowReturn);
   return map.get(inv.id) ?? ZERO;
 }
 
@@ -567,12 +683,15 @@ export async function getPostedPurchaseReturnCreditForInvoice(
   inv: {
     id: number;
     supplierId?: number | null;
+    branchId?: number | null;
+    warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
   },
   db: DbClient = prisma,
-  asOf?: Date | string | null
+  asOf?: Date | string | null,
+  allowReturn?: ((ret: InvoiceBalanceReturnLike) => boolean) | null
 ): Promise<Prisma.Decimal> {
-  const map = await loadPostedPurchaseReturnCreditMap([inv], db, asOf);
+  const map = await loadPostedPurchaseReturnCreditMap([inv], db, asOf, allowReturn);
   return map.get(inv.id) ?? ZERO;
 }

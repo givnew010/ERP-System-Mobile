@@ -372,6 +372,8 @@ data class SalesInvoiceDto(
     val baseNetAmountDecimal: String? = null,
     val paidAmountDecimal: String? = null,
     val remainingAmountDecimal: String? = null,
+    val creditBalance: Double = 0.0,
+    val creditBalanceDecimal: String? = null,
     val taxRateDecimal: String? = null,
     val taxableAmountDecimal: String? = null
 )
@@ -458,6 +460,8 @@ data class PurchaseInvoiceDto(
     val baseNetAmountDecimal: String? = null,
     val paidAmountDecimal: String? = null,
     val remainingAmountDecimal: String? = null,
+    val creditBalance: Double = 0.0,
+    val creditBalanceDecimal: String? = null,
     val taxRateDecimal: String? = null,
     val taxableAmountDecimal: String? = null
 )
@@ -1702,7 +1706,9 @@ data class SalesReportRowDto(
     val returnsAmountDecimal: String? = null,
     val netAmountDecimal: String? = null,
     val paidAmountDecimal: String? = null,
-    val outstandingAmountDecimal: String? = null
+    val outstandingAmountDecimal: String? = null,
+    val creditBalance: Double = 0.0,
+    val creditBalanceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1761,7 +1767,9 @@ data class PurchaseReportRowDto(
     val returnsAmountDecimal: String? = null,
     val netAmountDecimal: String? = null,
     val paidAmountDecimal: String? = null,
-    val outstandingAmountDecimal: String? = null
+    val outstandingAmountDecimal: String? = null,
+    val creditBalance: Double = 0.0,
+    val creditBalanceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)

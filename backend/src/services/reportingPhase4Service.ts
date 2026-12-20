@@ -1207,10 +1207,23 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     }),
   ]);
 
-  const filteredRets = returns.filter((r) => {
-    const effBranch = resolver.resolveDocumentBranch(r.branchId, r.warehouseId) ?? resolver.getSalesBranch(r.saleId);
-    return matchesBranchDoc(filter.branchId, filter.warehouseId, effBranch, r.warehouseId, whById);
-  });
+  const matchesSalesReturnBranch = (r: {
+    saleId?: number | null;
+    branchId?: number | null;
+    warehouseId?: number | null;
+  }) => {
+    const effBranch =
+      resolver.resolveDocumentBranch(r.branchId ?? null, r.warehouseId ?? null) ??
+      (r.saleId != null ? resolver.getSalesBranch(r.saleId) : null);
+    return matchesBranchDoc(
+      filter.branchId,
+      filter.warehouseId,
+      effBranch,
+      r.warehouseId ?? null,
+      whById
+    );
+  };
+  const filteredRets = returns.filter((r) => matchesSalesReturnBranch(r));
   const retsBySale = new Map<number, typeof filteredRets>();
   for (const r of filteredRets) {
     const arr = retsBySale.get(r.saleId) ?? [];
@@ -1220,7 +1233,8 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
   const creditRetBaseBySale = await loadPostedSalesReturnCreditBaseMap(
     invoices,
     prisma,
-    filter.toDate
+    filter.toDate,
+    matchesSalesReturnBranch
   );
 
   const byDate = new Map<string, MutableGroupAcc>();
@@ -1258,6 +1272,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     const balBase = computeInvoiceBalanceBaseDec({
       invoiceId: inv.id,
       partnerId: inv.customerId,
+      expectedBranchId: resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId),
       status: inv.status,
       paymentType: inv.paymentType,
       exchangeRate: fx,
@@ -1269,6 +1284,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     const netB = balBase.netBaseDec;
     const paidB = balBase.paidBaseDec;
     const outB = balBase.outstandingBaseDec;
+    const creditBalB = balBase.creditBalanceBaseDec;
 
     const rets = retsBySale.get(inv.id) ?? [];
     const retB = rets.reduce(
@@ -1305,6 +1321,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
       netAmount: round2Dec(netAfterRet),
       paidAmount: round2Dec(paidB),
       outstandingAmount: round2Dec(outB),
+      creditBalance: round2Dec(creditBalB),
       grossAmountDecimal: formatExactDec(grossB),
       discountTotalDecimal: formatExactDec(discB),
       taxableAmountDecimal: formatExactDec(taxableB),
@@ -1313,6 +1330,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
       netAmountDecimal: formatExactDec(netAfterRet),
       paidAmountDecimal: formatExactDec(paidB),
       outstandingAmountDecimal: formatExactDec(outB),
+      creditBalanceDecimal: formatExactDec(creditBalB),
     });
 
     const getAcc = (m: Map<string, MutableGroupAcc>, k: string, label: string) => {
@@ -1458,10 +1476,23 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     }),
   ]);
 
-  const filteredRets = returns.filter((r) => {
-    const effBranch = resolver.resolveDocumentBranch(r.branchId, r.warehouseId) ?? resolver.getPurchaseBranch(r.purchaseId);
-    return matchesBranchDoc(filter.branchId, filter.warehouseId, effBranch, r.warehouseId, whById);
-  });
+  const matchesPurchaseReturnBranch = (r: {
+    purchaseId?: number | null;
+    branchId?: number | null;
+    warehouseId?: number | null;
+  }) => {
+    const effBranch =
+      resolver.resolveDocumentBranch(r.branchId ?? null, r.warehouseId ?? null) ??
+      (r.purchaseId != null ? resolver.getPurchaseBranch(r.purchaseId) : null);
+    return matchesBranchDoc(
+      filter.branchId,
+      filter.warehouseId,
+      effBranch,
+      r.warehouseId ?? null,
+      whById
+    );
+  };
+  const filteredRets = returns.filter((r) => matchesPurchaseReturnBranch(r));
   const retsByPurch = new Map<number, typeof filteredRets>();
   for (const r of filteredRets) {
     const arr = retsByPurch.get(r.purchaseId) ?? [];
@@ -1471,7 +1502,8 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
   const creditRetBaseByPurch = await loadPostedPurchaseReturnCreditBaseMap(
     invoices,
     prisma,
-    filter.toDate
+    filter.toDate,
+    matchesPurchaseReturnBranch
   );
 
   const byDate = new Map<string, MutableGroupAcc>();
@@ -1508,6 +1540,7 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     const balBase = computeInvoiceBalanceBaseDec({
       invoiceId: inv.id,
       partnerId: inv.supplierId,
+      expectedBranchId: resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId),
       status: inv.status,
       paymentType: inv.paymentType ?? 'cash',
       exchangeRate: fx,
@@ -1519,6 +1552,7 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     const netB = balBase.netBaseDec;
     const paidB = balBase.paidBaseDec;
     const outB = balBase.outstandingBaseDec;
+    const creditBalB = balBase.creditBalanceBaseDec;
 
     const rets = retsByPurch.get(inv.id) ?? [];
     const retB = rets.reduce(
@@ -1555,6 +1589,7 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
       netAmount: round2Dec(netAfterRet),
       paidAmount: round2Dec(paidB),
       outstandingAmount: round2Dec(outB),
+      creditBalance: round2Dec(creditBalB),
       grossAmountDecimal: formatExactDec(grossB),
       discountTotalDecimal: formatExactDec(discB),
       taxableAmountDecimal: formatExactDec(taxableB),
@@ -1563,6 +1598,7 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
       netAmountDecimal: formatExactDec(netAfterRet),
       paidAmountDecimal: formatExactDec(paidB),
       outstandingAmountDecimal: formatExactDec(outB),
+      creditBalanceDecimal: formatExactDec(creditBalB),
     });
 
     const getAcc = (m: Map<string, MutableGroupAcc>, k: string, label: string) => {

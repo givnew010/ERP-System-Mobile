@@ -611,8 +611,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             if (je.status != "posted") {
                 throw IllegalStateException("يمكن عكس القيود المرحلة فقط")
             }
-            if (je.sourceType in setOf("RECEIPT_VOUCHER", "PAYMENT_VOUCHER", "EXPENSE", "OPENING_BALANCE")) {
-                throw IllegalStateException("يرجى عكس هذا القيد من شاشة السند أو المصروف أو الرصيد الافتتاحي المرتبط لضمان سلامة الأرصدة")
+            if (je.sourceType in setOf("RECEIPT_VOUCHER", "PAYMENT_VOUCHER", "EXPENSE", "OPENING_BALANCE", "SALES_RETURN", "PURCHASE_RETURN")) {
+                throw IllegalStateException("لا يمكن عكس قيد المردود أو السند أو المصروف أو الرصيد الافتتاحي مباشرة من دفتر الأستاذ لضمان سلامة المخزون والأرصدة")
             }
             val revDate = req?.date?.trim()?.takeIf { it.isNotBlank() } ?: engine.today()
             val period = engine.requireOpenPeriod(revDate)

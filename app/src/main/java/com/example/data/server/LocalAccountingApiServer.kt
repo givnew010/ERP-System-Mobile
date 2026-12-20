@@ -1405,8 +1405,17 @@ class LocalAccountingApiServer(
             auth.requireAction(AppSection.SALES_RETURN, PermissionAction.ADD)
             val dto = fromJson<SalesReturnDto>(body)
             validateInvoicePayload(dto.paymentType, dto.items)
-            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-            201 to toJson(engine.saveSalesReturn(dto.copy(id = 0)))
+            val retWhBranch = resolveWarehouseBranchId(dto.warehouseId)
+            auth.requireBranchMatch(retWhBranch)
+            val refSale = dao.getSalesInvoiceById(dto.saleId)
+                ?: throw HttpNotFoundException("فاتورة المبيعات المرجعية غير موجودة")
+            val saleBranch = refSale.branchId ?: resolveWarehouseBranchId(refSale.warehouseId)
+            auth.requireBranchMatch(saleBranch)
+            if (saleBranch != null && retWhBranch != null && saleBranch != retWhBranch) {
+                400 to toJson(ApiStatusResponse(false, "فرع مستودع المردود لا يطابق فرع فاتورة المبيعات الأصلية"))
+            } else {
+                201 to toJson(engine.saveSalesReturn(dto.copy(id = 0, branchId = retWhBranch ?: saleBranch)))
+            }
         }
         method == "POST" && path.startsWith("/sales-returns/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.SALES_RETURN, PermissionAction.POST)
@@ -1488,8 +1497,17 @@ class LocalAccountingApiServer(
             auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.ADD)
             val dto = fromJson<PurchaseReturnDto>(body)
             validateInvoicePayload(dto.paymentType, dto.items)
-            auth.requireBranchMatch(resolveWarehouseBranchId(dto.warehouseId))
-            201 to toJson(engine.savePurchaseReturn(dto.copy(id = 0)))
+            val retWhBranch = resolveWarehouseBranchId(dto.warehouseId)
+            auth.requireBranchMatch(retWhBranch)
+            val refPurchase = dao.getPurchaseInvoiceById(dto.purchaseId)
+                ?: throw HttpNotFoundException("فاتورة المشتريات المرجعية غير موجودة")
+            val purchaseBranch = refPurchase.branchId ?: resolveWarehouseBranchId(refPurchase.warehouseId)
+            auth.requireBranchMatch(purchaseBranch)
+            if (purchaseBranch != null && retWhBranch != null && purchaseBranch != retWhBranch) {
+                400 to toJson(ApiStatusResponse(false, "فرع مستودع المردود لا يطابق فرع فاتورة المشتريات الأصلية"))
+            } else {
+                201 to toJson(engine.savePurchaseReturn(dto.copy(id = 0, branchId = retWhBranch ?: purchaseBranch)))
+            }
         }
         method == "POST" && path.startsWith("/purchase-returns/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.POST)

@@ -713,13 +713,18 @@ export async function reverseJournalEntry(
     });
     if (!je) throw new DomainError(404, 'القيد المحاسبي غير موجود');
     if (
-      ['RECEIPT_VOUCHER', 'PAYMENT_VOUCHER', 'EXPENSE', 'OPENING_BALANCE'].includes(
-        je.sourceType ?? ''
-      )
+      [
+        'RECEIPT_VOUCHER',
+        'PAYMENT_VOUCHER',
+        'EXPENSE',
+        'OPENING_BALANCE',
+        'SALES_RETURN',
+        'PURCHASE_RETURN',
+      ].includes(je.sourceType ?? '')
     ) {
       throw new DomainError(
         400,
-        'يرجى عكس هذا القيد من شاشة السند أو المصروف أو الرصيد الافتتاحي المرتبط لضمان سلامة الأرصدة'
+        'لا يمكن عكس قيد المردود أو السند أو المصروف أو الرصيد الافتتاحي مباشرة من دفتر الأستاذ لضمان سلامة المخزون والأرصدة'
       );
     }
     const revDate = input.date?.trim() ? input.date.trim() : new Date();

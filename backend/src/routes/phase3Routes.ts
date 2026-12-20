@@ -682,6 +682,16 @@ phase3Routes.post(
       where: { id: body.saleId },
       include: { items: { include: { productStock: true } } },
     });
+    if (!refSale) {
+      return res.status(404).json({ success: false, message: 'فاتورة المبيعات المرجعية غير موجودة' });
+    }
+    const saleBranchId = refSale.branchId ?? (await resolveWarehouseBranchId(refSale.warehouseId));
+    if (saleBranchId != null && whBranchId != null && saleBranchId !== whBranchId) {
+      return res.status(400).json({
+        success: false,
+        message: 'فرع مستودع المردود لا يطابق فرع فاتورة المبيعات الأصلية',
+      });
+    }
 
     const hasExplicitTax =
       Boolean(body.taxConfigId) ||
@@ -1004,6 +1014,17 @@ phase3Routes.post(
       where: { id: body.purchaseId },
       include: { items: true },
     });
+    if (!refPurchase) {
+      return res.status(404).json({ success: false, message: 'فاتورة المشتريات المرجعية غير موجودة' });
+    }
+    const purchaseBranchId =
+      refPurchase.branchId ?? (await resolveWarehouseBranchId(refPurchase.warehouseId));
+    if (purchaseBranchId != null && whBranchId != null && purchaseBranchId !== whBranchId) {
+      return res.status(400).json({
+        success: false,
+        message: 'فرع مستودع المردود لا يطابق فرع فاتورة المشتريات الأصلية',
+      });
+    }
 
     const hasExplicitTax =
       Boolean(body.taxConfigId) ||

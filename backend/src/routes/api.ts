@@ -1938,9 +1938,10 @@ router.post(
           resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec = computeInvoiceBalanceDec({
+      const exactBal = computeInvoiceBalanceDec({
         invoiceId: created.id,
         partnerId: created.customerId ?? null,
+        expectedBranchId: created.branchId ?? null,
         status: created.status,
         paymentType: body.paymentType,
         currencyId: created.currencyId ?? null,
@@ -1949,7 +1950,9 @@ router.post(
         paidAmount: exactPaidDec,
         scale,
         postedReturnCredit: 0,
-      }).outstandingDec;
+      });
+      const exactRemDec = exactBal.outstandingDec;
+      const exactCreditBalDec = exactBal.creditBalanceDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -1966,6 +1969,8 @@ router.post(
       dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
       dto.remainingAmount = exactRemDec.toNumber();
       dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.creditBalance = exactCreditBalDec.toNumber();
+      dto.creditBalanceDecimal = exactCreditBalDec.toFixed(scale);
       dto.items = dto.items.map((itDto: any, idx: number) => {
         const lr = aggregate.lines[idx];
         const reqItem = resolvedStocks[idx]?.item as any;
@@ -2140,9 +2145,10 @@ router.put(
             : dec(existing.paidAmount ?? 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec = computeInvoiceBalanceDec({
+      const exactBal = computeInvoiceBalanceDec({
         invoiceId: updated.id,
         partnerId: updated.customerId ?? null,
+        expectedBranchId: updated.branchId ?? null,
         status: updated.status,
         paymentType: body.paymentType,
         currencyId: updated.currencyId ?? null,
@@ -2151,7 +2157,9 @@ router.put(
         paidAmount: exactPaidDec,
         scale,
         postedReturnCredit: updatedReturnCredit,
-      }).outstandingDec;
+      });
+      const exactRemDec = exactBal.outstandingDec;
+      const exactCreditBalDec = exactBal.creditBalanceDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -2168,6 +2176,8 @@ router.put(
       dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
       dto.remainingAmount = exactRemDec.toNumber();
       dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.creditBalance = exactCreditBalDec.toNumber();
+      dto.creditBalanceDecimal = exactCreditBalDec.toFixed(scale);
       dto.items = dto.items.map((itDto: any, idx: number) => {
         const lr = aggregate.lines[idx];
         const reqItem = resolvedStocks[idx]?.item as any;
@@ -2426,9 +2436,10 @@ router.post(
           resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec = computeInvoiceBalanceDec({
+      const exactBal = computeInvoiceBalanceDec({
         invoiceId: created.id,
         partnerId: created.supplierId ?? null,
+        expectedBranchId: created.branchId ?? null,
         status: created.status,
         paymentType: body.paymentType,
         currencyId: created.currencyId ?? null,
@@ -2437,7 +2448,9 @@ router.post(
         paidAmount: exactPaidDec,
         scale,
         postedReturnCredit: 0,
-      }).outstandingDec;
+      });
+      const exactRemDec = exactBal.outstandingDec;
+      const exactCreditBalDec = exactBal.creditBalanceDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -2454,6 +2467,8 @@ router.post(
       dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
       dto.remainingAmount = exactRemDec.toNumber();
       dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.creditBalance = exactCreditBalDec.toNumber();
+      dto.creditBalanceDecimal = exactCreditBalDec.toFixed(scale);
       dto.items = dto.items.map((itDto: any, idx: number) => {
         const lr = aggregate.lines[idx];
         const reqItem = body.items[idx] as any;
@@ -2616,9 +2631,10 @@ router.put(
             : dec(existing.paidAmount ?? 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec = computeInvoiceBalanceDec({
+      const exactBal = computeInvoiceBalanceDec({
         invoiceId: updated.id,
         partnerId: updated.supplierId ?? null,
+        expectedBranchId: updated.branchId ?? null,
         status: updated.status,
         paymentType: body.paymentType,
         currencyId: updated.currencyId ?? null,
@@ -2627,7 +2643,9 @@ router.put(
         paidAmount: exactPaidDec,
         scale,
         postedReturnCredit: updatedReturnCredit,
-      }).outstandingDec;
+      });
+      const exactRemDec = exactBal.outstandingDec;
+      const exactCreditBalDec = exactBal.creditBalanceDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -2644,6 +2662,8 @@ router.put(
       dto.paidAmountDecimal = exactPaidDec.toFixed(scale);
       dto.remainingAmount = exactRemDec.toNumber();
       dto.remainingAmountDecimal = exactRemDec.toFixed(scale);
+      dto.creditBalance = exactCreditBalDec.toNumber();
+      dto.creditBalanceDecimal = exactCreditBalDec.toFixed(scale);
       dto.items = dto.items.map((itDto: any, idx: number) => {
         const lr = aggregate.lines[idx];
         const reqItem = body.items[idx] as any;

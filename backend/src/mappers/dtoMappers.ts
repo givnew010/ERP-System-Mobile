@@ -302,6 +302,7 @@ export function mapSalesInvoiceDto(
   const bal = computeInvoiceBalanceDec({
     invoiceId: inv.id,
     partnerId: inv.customerId ?? null,
+    expectedBranchId: inv.branchId ?? inv.warehouse?.branchId ?? null,
     status: inv.status,
     paymentType: inv.paymentType,
     currencyId: inv.currencyId ?? null,
@@ -313,6 +314,7 @@ export function mapSalesInvoiceDto(
     returns: inv.salesReturns ?? null,
   });
   const remDec = bal.outstandingDec;
+  const creditBalDec = bal.creditBalanceDec;
   const fxDec = dec(inv.exchangeRate ?? 1);
   const totDec = useRecoveredHeader
     ? recovered!.totalAmount
@@ -357,6 +359,8 @@ export function mapSalesInvoiceDto(
     paidAmountDecimal: fmtScale(paidDec, scale),
     remainingAmount: remDec.toNumber(),
     remainingAmountDecimal: fmtScale(remDec, scale),
+    creditBalance: creditBalDec.toNumber(),
+    creditBalanceDecimal: fmtScale(creditBalDec, scale),
     financialPeriodId: inv.financialPeriodId ?? null,
     note: inv.note ?? null,
     branchId: inv.branchId ?? null,
@@ -441,6 +445,7 @@ export function mapPurchaseInvoiceDto(
   const bal = computeInvoiceBalanceDec({
     invoiceId: inv.id,
     partnerId: inv.supplierId ?? null,
+    expectedBranchId: inv.branchId ?? inv.warehouse?.branchId ?? null,
     status: inv.status,
     paymentType,
     currencyId: inv.currencyId ?? null,
@@ -452,6 +457,7 @@ export function mapPurchaseInvoiceDto(
     returns: inv.purchaseReturns ?? null,
   });
   const remDec = bal.outstandingDec;
+  const creditBalDec = bal.creditBalanceDec;
   const fxDec = dec(inv.exchangeRate ?? 1);
   const totDec = useRecoveredHeader
     ? recovered!.totalAmount
@@ -496,6 +502,8 @@ export function mapPurchaseInvoiceDto(
     paidAmountDecimal: fmtScale(paidDec, scale),
     remainingAmount: remDec.toNumber(),
     remainingAmountDecimal: fmtScale(remDec, scale),
+    creditBalance: creditBalDec.toNumber(),
+    creditBalanceDecimal: fmtScale(creditBalDec, scale),
     financialPeriodId: inv.financialPeriodId ?? null,
     note: inv.note ?? null,
     branchId: inv.branchId ?? null,

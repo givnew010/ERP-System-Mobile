@@ -957,14 +957,16 @@ class AccountingEngine(internal val db: AppDatabase) {
         }
         val baseNetBd = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
         val retCreditBd = InvoiceBalanceHelper.postedSalesReturnCreditForInvoice(inv, dao)
-        val remainingBd = InvoiceBalanceHelper.computeInvoiceBalance(
+        val bal = InvoiceBalanceHelper.computeInvoiceBalance(
             status = inv.status,
             paymentType = inv.paymentType,
             netAmount = inv.netAmount,
             paidAmount = inv.paidAmount,
             postedReturnCredit = retCreditBd,
             scale = dec
-        ).outstanding
+        )
+        val remainingBd = bal.outstanding
+        val creditBalanceBd = bal.creditBalance
         val effectiveTaxableBd = if (inv.taxableAmount > BigDecimal.ZERO) inv.taxableAmount else inv.netAmount.subtract(inv.taxAmount).max(BigDecimal.ZERO)
         return SalesInvoiceDto(
             id = inv.id,
@@ -1006,6 +1008,8 @@ class AccountingEngine(internal val db: AppDatabase) {
             baseNetAmountDecimal = fmtDec(baseNetBd, 2),
             paidAmountDecimal = fmtDec(inv.paidAmount, dec),
             remainingAmountDecimal = fmtDec(remainingBd, dec),
+            creditBalance = creditBalanceBd.toDouble(),
+            creditBalanceDecimal = fmtDec(creditBalanceBd, dec),
             taxRateDecimal = fmtDec(inv.taxRate, 0),
             taxableAmountDecimal = fmtDec(effectiveTaxableBd, dec)
         )
@@ -1379,9 +1383,15 @@ class AccountingEngine(internal val db: AppDatabase) {
         val sumNet = MoneyMath.round(sumNetBd, dec)
         val baseNet = MoneyMath.toBase(sumNet, fxRateBd)
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+        val whBranchById = dao.getWarehouses().associate { it.id to it.branchId }
+        val refSaleNotNull = refSale ?: throw IllegalStateException("فاتورة المبيعات المرجعية غير موجودة")
+        val saleBranchId = refSaleNotNull.branchId ?: whBranchById[refSaleNotNull.warehouseId]
         val whBranchId = dto.branchId
-            ?: dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId
-            ?: refSale?.branchId
+            ?: whBranchById[dto.warehouseId]
+            ?: saleBranchId
+        if (saleBranchId != null && whBranchId != null && saleBranchId != whBranchId) {
+            throw IllegalStateException("فرع المردود لا يطابق فرع فاتورة المبيعات الأصلية")
+        }
         val id = db.withTransaction {
             val entity = SalesReturnEntity(
                 id = dto.id,
@@ -1539,6 +1549,13 @@ class AccountingEngine(internal val db: AppDatabase) {
             if (sr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
             val wh = inventory.requireActiveWarehouse(sr.warehouseId)
             val effBranchId = sr.branchId ?: wh.branchId
+            val refSale = dao.getSalesInvoiceById(sr.saleId)
+                ?: throw IllegalStateException("فاتورة المبيعات المرجعية غير موجودة")
+            val saleWhBranchId = refSale.branchId
+                ?: dao.getWarehouses().firstOrNull { it.id == refSale.warehouseId }?.branchId
+            if (saleWhBranchId != null && effBranchId != null && saleWhBranchId != effBranchId) {
+                throw IllegalStateException("فرع المردود لا يطابق فرع فاتورة المبيعات الأصلية")
+            }
             val period = requireOpenPeriod(sr.date)
             val (curr, fxRateBd) = resolveCurrencyAndRateBd(sr.currencyId, sr.exchangeRate)
             val isForeign = !curr.isDefault
@@ -1908,14 +1925,16 @@ class AccountingEngine(internal val db: AppDatabase) {
         }
         val baseNet = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
         val retCreditBd = InvoiceBalanceHelper.postedPurchaseReturnCreditForInvoice(inv, dao)
-        val remaining = InvoiceBalanceHelper.computeInvoiceBalance(
+        val bal = InvoiceBalanceHelper.computeInvoiceBalance(
             status = inv.status,
             paymentType = inv.paymentType,
             netAmount = inv.netAmount,
             paidAmount = inv.paidAmount,
             postedReturnCredit = retCreditBd,
             scale = dec
-        ).outstanding
+        )
+        val remaining = bal.outstanding
+        val creditBalanceBd = bal.creditBalance
         val effectiveTaxable = if (inv.taxableAmount > BigDecimal.ZERO) inv.taxableAmount else inv.netAmount.subtract(inv.taxAmount).max(BigDecimal.ZERO)
         return PurchaseInvoiceDto(
             id = inv.id,
@@ -1957,6 +1976,8 @@ class AccountingEngine(internal val db: AppDatabase) {
             baseNetAmountDecimal = fmtDec(baseNet, 2),
             paidAmountDecimal = fmtDec(inv.paidAmount, dec),
             remainingAmountDecimal = fmtDec(remaining, dec),
+            creditBalance = creditBalanceBd.toDouble(),
+            creditBalanceDecimal = fmtDec(creditBalanceBd, dec),
             taxRateDecimal = fmtDec(inv.taxRate, 0),
             taxableAmountDecimal = fmtDec(effectiveTaxable, dec)
         )
@@ -2286,9 +2307,15 @@ class AccountingEngine(internal val db: AppDatabase) {
         val sumNet = MoneyMath.round(sumNetBd, decimals)
         val baseNet = MoneyMath.toBase(sumNet, fxRateBd)
         val periodId = dao.findFinancialPeriodForDate(dateStr)?.id
+        val whBranchById = dao.getWarehouses().associate { it.id to it.branchId }
+        val refPurchaseNotNull = refPurchase ?: throw IllegalStateException("فاتورة المشتريات المرجعية غير موجودة")
+        val purchaseBranchId = refPurchaseNotNull.branchId ?: whBranchById[refPurchaseNotNull.warehouseId]
         val whBranchId = dto.branchId
-            ?: dao.getWarehouses().firstOrNull { it.id == dto.warehouseId }?.branchId
-            ?: refPurchase?.branchId
+            ?: whBranchById[dto.warehouseId]
+            ?: purchaseBranchId
+        if (purchaseBranchId != null && whBranchId != null && purchaseBranchId != whBranchId) {
+            throw IllegalStateException("فرع المردود لا يطابق فرع فاتورة المشتريات الأصلية")
+        }
         val id = db.withTransaction {
             val entity = PurchaseReturnEntity(
                 id = dto.id,
@@ -2447,6 +2474,13 @@ class AccountingEngine(internal val db: AppDatabase) {
             if (pr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
             val wh = inventory.requireActiveWarehouse(pr.warehouseId)
             val effBranchId = pr.branchId ?: wh.branchId
+            val refPurchase = dao.getPurchaseInvoiceById(pr.purchaseId)
+                ?: throw IllegalStateException("فاتورة المشتريات المرجعية غير موجودة")
+            val purchaseWhBranchId = refPurchase.branchId
+                ?: dao.getWarehouses().firstOrNull { it.id == refPurchase.warehouseId }?.branchId
+            if (purchaseWhBranchId != null && effBranchId != null && purchaseWhBranchId != effBranchId) {
+                throw IllegalStateException("فرع المردود لا يطابق فرع فاتورة المشتريات الأصلية")
+            }
             val period = requireOpenPeriod(pr.date)
             val (curr, fxRateBd) = resolveCurrencyAndRateBd(pr.currencyId, pr.exchangeRate)
             val isForeign = !curr.isDefault

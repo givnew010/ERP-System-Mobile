@@ -975,13 +975,16 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val allItems = dao.getAllSalesInvoiceItems().groupBy { it.invoiceId }
         val allReturnItems = dao.getAllSalesReturnItems().groupBy { it.salesReturnId }
         val allSalesReturns = dao.getSalesReturns()
+        val matchesSalesReturnBranch: (com.example.data.local.SalesReturnEntity) -> Boolean = { ret ->
+            val parentBranch = salesById[ret.saleId]?.let { s -> bCtx.resolveDocBranch(s.branchId, s.warehouseId) }
+            val retBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: parentBranch
+            bCtx.matchesBranch(retBranch, ret.warehouseId)
+        }
         val postedReturns = allSalesReturns.filter { ret ->
             if (ret.status != "posted") return@filter false
             if (filter.fromDate != null && ret.date < filter.fromDate) return@filter false
             if (filter.toDate != null && ret.date > filter.toDate) return@filter false
-            val parentBranch = salesById[ret.saleId]?.let { s -> bCtx.resolveDocBranch(s.branchId, s.warehouseId) }
-            val retBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: parentBranch
-            bCtx.matchesBranch(retBranch, ret.warehouseId)
+            matchesSalesReturnBranch(ret)
         }
         val returnsBySaleId = postedReturns.groupBy { it.saleId }
 
@@ -1006,10 +1009,13 @@ class ReportingEngine(private val engine: AccountingEngine) {
             }
             true
         }
+        val whBranchById = bCtx.warehouses.mapValues { it.value.branchId }
         val creditRetBaseBySale = InvoiceBalanceHelper.salesReturnCreditBaseMap(
             invoices = filteredInvoices,
             allReturns = allSalesReturns,
-            asOf = filter.toDate
+            asOf = filter.toDate,
+            warehouseBranchById = whBranchById,
+            branchPredicate = matchesSalesReturnBranch
         )
 
         val rows = mutableListOf<SalesReportRowDto>()
@@ -1046,6 +1052,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val netBase = balBase.netBase
             val paidBase = balBase.paidBase
             val outBase = balBase.outstandingBase
+            val creditBalBase = balBase.creditBalanceBase
             val rets = returnsBySaleId[inv.id].orEmpty()
             var retBase = BigDecimal.ZERO
             for (ret in rets) {
@@ -1090,7 +1097,9 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 returnsAmountDecimal = fmtDec(retBase),
                 netAmountDecimal = fmtDec(rowNetBase),
                 paidAmountDecimal = fmtDec(paidBase),
-                outstandingAmountDecimal = fmtDec(outBase)
+                outstandingAmountDecimal = fmtDec(outBase),
+                creditBalance = round2(creditBalBase),
+                creditBalanceDecimal = fmtDec(creditBalBase)
             )
 
             byDateMap.getOrPut(inv.date) { MutableGroupAcc(inv.date, inv.date) }
@@ -1186,13 +1195,16 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val allItems = dao.getAllPurchaseInvoiceItems().groupBy { it.invoiceId }
         val allReturnItems = dao.getAllPurchaseReturnItems().groupBy { it.purchaseReturnId }
         val allPurchaseReturns = dao.getPurchaseReturns()
+        val matchesPurchaseReturnBranch: (com.example.data.local.PurchaseReturnEntity) -> Boolean = { ret ->
+            val parentBranch = purchById[ret.purchaseId]?.let { p -> bCtx.resolveDocBranch(p.branchId, p.warehouseId) }
+            val retBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: parentBranch
+            bCtx.matchesBranch(retBranch, ret.warehouseId)
+        }
         val postedReturns = allPurchaseReturns.filter { ret ->
             if (ret.status != "posted") return@filter false
             if (filter.fromDate != null && ret.date < filter.fromDate) return@filter false
             if (filter.toDate != null && ret.date > filter.toDate) return@filter false
-            val parentBranch = purchById[ret.purchaseId]?.let { p -> bCtx.resolveDocBranch(p.branchId, p.warehouseId) }
-            val retBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: parentBranch
-            bCtx.matchesBranch(retBranch, ret.warehouseId)
+            matchesPurchaseReturnBranch(ret)
         }
         val returnsByPurchaseId = postedReturns.groupBy { it.purchaseId }
 
@@ -1217,10 +1229,13 @@ class ReportingEngine(private val engine: AccountingEngine) {
             }
             true
         }
+        val whBranchById = bCtx.warehouses.mapValues { it.value.branchId }
         val creditRetBaseByPurchase = InvoiceBalanceHelper.purchaseReturnCreditBaseMap(
             invoices = filteredInvoices,
             allReturns = allPurchaseReturns,
-            asOf = filter.toDate
+            asOf = filter.toDate,
+            warehouseBranchById = whBranchById,
+            branchPredicate = matchesPurchaseReturnBranch
         )
 
         val rows = mutableListOf<PurchaseReportRowDto>()
@@ -1256,6 +1271,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val netBase = balBase.netBase
             val paidBase = balBase.paidBase
             val outBase = balBase.outstandingBase
+            val creditBalBase = balBase.creditBalanceBase
             val rets = returnsByPurchaseId[inv.id].orEmpty()
             var retBase = BigDecimal.ZERO
             for (ret in rets) {
@@ -1300,7 +1316,9 @@ class ReportingEngine(private val engine: AccountingEngine) {
                 returnsAmountDecimal = fmtDec(retBase),
                 netAmountDecimal = fmtDec(rowNetBase),
                 paidAmountDecimal = fmtDec(paidBase),
-                outstandingAmountDecimal = fmtDec(outBase)
+                outstandingAmountDecimal = fmtDec(outBase),
+                creditBalance = round2(creditBalBase),
+                creditBalanceDecimal = fmtDec(creditBalBase)
             )
 
             byDateMap.getOrPut(inv.date) { MutableGroupAcc(inv.date, inv.date) }
