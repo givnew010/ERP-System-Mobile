@@ -19,6 +19,13 @@ import {
   toUtcDateOnly,
 } from './accountingService';
 import { formatExactDec } from './branchResolution';
+import {
+  computeInvoiceBalanceDec,
+  getPostedPurchaseReturnCreditForInvoice,
+  getPostedSalesReturnCreditForInvoice,
+  loadPostedPurchaseReturnCreditMap,
+  loadPostedSalesReturnCreditMap,
+} from './invoiceBalanceService';
 
 async function requireCashOrBankAccount(accountId: number, db: DbClient) {
   const acc = await db.account.findUnique({ where: { id: accountId } });
@@ -31,7 +38,10 @@ async function requireCashOrBankAccount(accountId: number, db: DbClient) {
 
 // ==================== CUSTOMER RECEIPT VOUCHERS ====================
 
-function mapReceiptDto(v: any) {
+function mapReceiptDto(
+  v: any,
+  salesReturnCreditMap?: Map<number, Prisma.Decimal>
+) {
   const scale = Math.max(0, Math.min(6, Number(v.currency?.decimal ?? 2)));
   const fxDec = dec(v.exchangeRate ?? 1);
   const amtDec = dec(v.amount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
@@ -68,7 +78,20 @@ function mapReceiptDto(v: any) {
       const inv = a.salesInvoice;
       const netDec = inv ? dec(inv.netAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : new Prisma.Decimal(0);
       const paidDec = inv ? dec(inv.paidAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : new Prisma.Decimal(0);
-      const remDec = Prisma.Decimal.max(0, netDec.sub(paidDec));
+      const remDec = inv
+        ? computeInvoiceBalanceDec({
+            invoiceId: inv.id,
+            partnerId: inv.customerId ?? null,
+            status: inv.status,
+            paymentType: inv.paymentType,
+            currencyId: inv.currencyId ?? null,
+            exchangeRate: inv.exchangeRate ?? 1,
+            netAmount: netDec,
+            paidAmount: paidDec,
+            scale,
+            postedReturnCredit: salesReturnCreditMap?.get(inv.id) ?? 0,
+          }).outstandingDec
+        : new Prisma.Decimal(0);
       const allocDec = dec(a.allocatedAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const allocBaseDec = dec(a.allocatedBaseAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       return {
@@ -101,7 +124,11 @@ export async function getReceiptVouchers(branchId?: number | null) {
     },
     orderBy: { id: 'desc' },
   });
-  return list.map(mapReceiptDto);
+  const invoices = list.flatMap((v) =>
+    (v.allocations ?? []).map((a) => a.salesInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  const creditMap = await loadPostedSalesReturnCreditMap(invoices);
+  return list.map((v) => mapReceiptDto(v, creditMap));
 }
 
 export async function saveReceiptVoucher(
@@ -148,7 +175,19 @@ export async function saveReceiptVoucher(
         throw new DomainError(400, `الفاتورة #${inv?.no ?? a.invoiceId} غير مؤهلة للتحصيل لهذا العميل`);
       }
       const allocA = resolveDecInput(a.allocatedAmount, a.allocatedAmountDecimal, 0);
-      const remDec = dec(inv.netAmount).sub(dec(inv.paidAmount)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const retCreditDec = await getPostedSalesReturnCreditForInvoice(inv, tx);
+      const remDec = computeInvoiceBalanceDec({
+        invoiceId: inv.id,
+        partnerId: inv.customerId ?? null,
+        status: inv.status,
+        paymentType: inv.paymentType,
+        currencyId: inv.currencyId ?? null,
+        exchangeRate: inv.exchangeRate ?? 1,
+        netAmount: inv.netAmount,
+        paidAmount: inv.paidAmount,
+        scale,
+        postedReturnCredit: retCreditDec,
+      }).outstandingDec;
       if (allocA.sub(remDec).gt(new Prisma.Decimal('0.01'))) {
         throw new DomainError(400, `المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي (${remDec.toFixed(scale)})`);
       }
@@ -234,7 +273,10 @@ export async function saveReceiptVoucher(
       allocations: { include: { salesInvoice: true } },
     },
   });
-  return mapReceiptDto(full);
+  const creditMap = await loadPostedSalesReturnCreditMap(
+    (full.allocations ?? []).map((a) => a.salesInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  return mapReceiptDto(full, creditMap);
 }
 
 export async function deleteReceiptVoucher(id: number, userId?: number | null) {
@@ -290,7 +332,19 @@ export async function postReceiptVoucher(
         throw new DomainError(400, `الفاتورة #${inv?.no ?? a.salesInvoiceId} غير صالحة للسداد`);
       }
       const allocDec = dec(a.allocatedAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const remDec = dec(inv.netAmount).sub(dec(inv.paidAmount)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+      const retCreditDec = await getPostedSalesReturnCreditForInvoice(inv, tx);
+      const remDec = computeInvoiceBalanceDec({
+        invoiceId: inv.id,
+        partnerId: inv.customerId ?? null,
+        status: inv.status,
+        paymentType: inv.paymentType,
+        currencyId: inv.currencyId ?? null,
+        exchangeRate: inv.exchangeRate ?? 1,
+        netAmount: inv.netAmount,
+        paidAmount: inv.paidAmount,
+        scale,
+        postedReturnCredit: retCreditDec,
+      }).outstandingDec;
       const tol = scale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
       if (allocDec.sub(remDec).gt(tol)) {
         throw new DomainError(400, `المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي (${remDec.toFixed(scale)})`);
@@ -414,7 +468,10 @@ export async function postReceiptVoucher(
       allocations: { include: { salesInvoice: true } },
     },
   });
-  return mapReceiptDto(full);
+  const creditMap = await loadPostedSalesReturnCreditMap(
+    (full.allocations ?? []).map((a) => a.salesInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  return mapReceiptDto(full, creditMap);
 }
 
 export async function reverseReceiptVoucher(
@@ -523,12 +580,18 @@ export async function reverseReceiptVoucher(
       allocations: { include: { salesInvoice: true } },
     },
   });
-  return mapReceiptDto(full);
+  const creditMap = await loadPostedSalesReturnCreditMap(
+    (full.allocations ?? []).map((a) => a.salesInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  return mapReceiptDto(full, creditMap);
 }
 
 // ==================== PAYMENT VOUCHERS ====================
 
-function mapPaymentDto(v: any) {
+function mapPaymentDto(
+  v: any,
+  purchaseReturnCreditMap?: Map<number, Prisma.Decimal>
+) {
   const scale = Math.max(0, Math.min(6, Number(v.currency?.decimal ?? 2)));
   const fxDec = dec(v.exchangeRate ?? 1);
   const amtDec = dec(v.amount ?? 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
@@ -570,7 +633,20 @@ function mapPaymentDto(v: any) {
       const inv = a.purchaseInvoice;
       const netDec = inv ? dec(inv.netAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : new Prisma.Decimal(0);
       const paidDec = inv ? dec(inv.paidAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP) : new Prisma.Decimal(0);
-      const remDec = Prisma.Decimal.max(0, netDec.sub(paidDec));
+      const remDec = inv
+        ? computeInvoiceBalanceDec({
+            invoiceId: inv.id,
+            partnerId: inv.supplierId ?? null,
+            status: inv.status,
+            paymentType: inv.paymentType,
+            currencyId: inv.currencyId ?? null,
+            exchangeRate: inv.exchangeRate ?? 1,
+            netAmount: netDec,
+            paidAmount: paidDec,
+            scale,
+            postedReturnCredit: purchaseReturnCreditMap?.get(inv.id) ?? 0,
+          }).outstandingDec
+        : new Prisma.Decimal(0);
       const allocDec = dec(a.allocatedAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
       const allocBaseDec = dec(a.allocatedBaseAmount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       return {
@@ -604,7 +680,11 @@ export async function getPaymentVouchers(branchId?: number | null) {
     },
     orderBy: { id: 'desc' },
   });
-  return list.map(mapPaymentDto);
+  const invoices = list.flatMap((v) =>
+    (v.allocations ?? []).map((a) => a.purchaseInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  const creditMap = await loadPostedPurchaseReturnCreditMap(invoices);
+  return list.map((v) => mapPaymentDto(v, creditMap));
 }
 
 export async function savePaymentVoucher(
@@ -656,7 +736,19 @@ export async function savePaymentVoucher(
           throw new DomainError(400, `فاتورة المشتريات #${inv?.invoiceNo ?? a.invoiceId} غير مؤهلة للسداد`);
         }
         const allocA = resolveDecInput(a.allocatedAmount, a.allocatedAmountDecimal, 0);
-        const remDec = dec(inv.netAmount).sub(dec(inv.paidAmount)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+        const retCreditDec = await getPostedPurchaseReturnCreditForInvoice(inv, tx);
+        const remDec = computeInvoiceBalanceDec({
+          invoiceId: inv.id,
+          partnerId: inv.supplierId ?? null,
+          status: inv.status,
+          paymentType: inv.paymentType,
+          currencyId: inv.currencyId ?? null,
+          exchangeRate: inv.exchangeRate ?? 1,
+          netAmount: inv.netAmount,
+          paidAmount: inv.paidAmount,
+          scale,
+          postedReturnCredit: retCreditDec,
+        }).outstandingDec;
         if (allocA.sub(remDec).gt(new Prisma.Decimal('0.01'))) {
           throw new DomainError(400, `المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo}`);
         }
@@ -778,7 +870,10 @@ export async function savePaymentVoucher(
       allocations: { include: { purchaseInvoice: true } },
     },
   });
-  return mapPaymentDto(full);
+  const creditMap = await loadPostedPurchaseReturnCreditMap(
+    (full.allocations ?? []).map((a) => a.purchaseInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  return mapPaymentDto(full, creditMap);
 }
 
 export async function deletePaymentVoucher(id: number, userId?: number | null) {
@@ -838,7 +933,19 @@ export async function postPaymentVoucher(
           throw new DomainError(400, `فاتورة المشتريات غير مؤهلة للسداد`);
         }
         const allocDec = dec(a.allocatedAmount).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-        const remDec = dec(inv.netAmount).sub(dec(inv.paidAmount)).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+        const retCreditDec = await getPostedPurchaseReturnCreditForInvoice(inv, tx);
+        const remDec = computeInvoiceBalanceDec({
+          invoiceId: inv.id,
+          partnerId: inv.supplierId ?? null,
+          status: inv.status,
+          paymentType: inv.paymentType,
+          currencyId: inv.currencyId ?? null,
+          exchangeRate: inv.exchangeRate ?? 1,
+          netAmount: inv.netAmount,
+          paidAmount: inv.paidAmount,
+          scale,
+          postedReturnCredit: retCreditDec,
+        }).outstandingDec;
         const tol = scale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
         if (allocDec.sub(remDec).gt(tol)) {
           throw new DomainError(400, `المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo}`);
@@ -989,7 +1096,10 @@ export async function postPaymentVoucher(
       allocations: { include: { purchaseInvoice: true } },
     },
   });
-  return mapPaymentDto(full);
+  const creditMap = await loadPostedPurchaseReturnCreditMap(
+    (full.allocations ?? []).map((a) => a.purchaseInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  return mapPaymentDto(full, creditMap);
 }
 
 export async function reversePaymentVoucher(
@@ -1100,7 +1210,10 @@ export async function reversePaymentVoucher(
       allocations: { include: { purchaseInvoice: true } },
     },
   });
-  return mapPaymentDto(full);
+  const creditMap = await loadPostedPurchaseReturnCreditMap(
+    (full.allocations ?? []).map((a) => a.purchaseInvoice).filter((inv): inv is NonNullable<typeof inv> => Boolean(inv))
+  );
+  return mapPaymentDto(full, creditMap);
 }
 
 // ==================== EXPENSES ====================

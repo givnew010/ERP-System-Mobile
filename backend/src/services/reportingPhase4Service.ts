@@ -25,6 +25,11 @@ import {
   round2Dec,
   toBaseDecExact,
 } from './branchResolution';
+import {
+  computeInvoiceBalanceBaseDec,
+  loadPostedPurchaseReturnCreditBaseMap,
+  loadPostedSalesReturnCreditBaseMap,
+} from './invoiceBalanceService';
 
 export interface ReportFilterInput {
   fromDate?: string | null;
@@ -1212,6 +1217,11 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     arr.push(r);
     retsBySale.set(r.saleId, arr);
   }
+  const creditRetBaseBySale = await loadPostedSalesReturnCreditBaseMap(
+    invoices,
+    prisma,
+    filter.toDate
+  );
 
   const byDate = new Map<string, MutableGroupAcc>();
   const byCustomer = new Map<string, MutableGroupAcc>();
@@ -1245,9 +1255,20 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     const discB = toBaseDecExact(inv.discountTotal, fx);
     const taxableB = toBaseDecExact(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
     const taxB = toBaseDecExact(inv.taxAmount, fx);
-    const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
-    const paidB = inv.status === 'posted' ? Prisma.Decimal.min(netB, toBaseDecExact(inv.paidAmount ?? 0, fx)) : ZERO;
-    const outB = inv.status === 'posted' && inv.paymentType === 'credit' ? Prisma.Decimal.max(ZERO, netB.sub(paidB)) : ZERO;
+    const balBase = computeInvoiceBalanceBaseDec({
+      invoiceId: inv.id,
+      partnerId: inv.customerId,
+      status: inv.status,
+      paymentType: inv.paymentType,
+      exchangeRate: fx,
+      netAmount: inv.netAmount,
+      baseNetAmount: inv.baseNetAmount,
+      paidAmount: inv.paidAmount ?? 0,
+      postedReturnCreditBase: creditRetBaseBySale.get(inv.id) ?? ZERO,
+    });
+    const netB = balBase.netBaseDec;
+    const paidB = balBase.paidBaseDec;
+    const outB = balBase.outstandingBaseDec;
 
     const rets = retsBySale.get(inv.id) ?? [];
     const retB = rets.reduce(
@@ -1447,6 +1468,11 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     arr.push(r);
     retsByPurch.set(r.purchaseId, arr);
   }
+  const creditRetBaseByPurch = await loadPostedPurchaseReturnCreditBaseMap(
+    invoices,
+    prisma,
+    filter.toDate
+  );
 
   const byDate = new Map<string, MutableGroupAcc>();
   const bySupplier = new Map<string, MutableGroupAcc>();
@@ -1479,9 +1505,20 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     const discB = toBaseDecExact(inv.discountTotal, fx);
     const taxableB = toBaseDecExact(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
     const taxB = toBaseDecExact(inv.taxAmount, fx);
-    const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
-    const paidB = inv.status === 'posted' ? Prisma.Decimal.min(netB, toBaseDecExact(inv.paidAmount ?? 0, fx)) : ZERO;
-    const outB = inv.status === 'posted' && (inv.paymentType ?? 'cash') === 'credit' ? Prisma.Decimal.max(ZERO, netB.sub(paidB)) : ZERO;
+    const balBase = computeInvoiceBalanceBaseDec({
+      invoiceId: inv.id,
+      partnerId: inv.supplierId,
+      status: inv.status,
+      paymentType: inv.paymentType ?? 'cash',
+      exchangeRate: fx,
+      netAmount: inv.netAmount,
+      baseNetAmount: inv.baseNetAmount,
+      paidAmount: inv.paidAmount ?? 0,
+      postedReturnCreditBase: creditRetBaseByPurch.get(inv.id) ?? ZERO,
+    });
+    const netB = balBase.netBaseDec;
+    const paidB = balBase.paidBaseDec;
+    const outB = balBase.outstandingBaseDec;
 
     const rets = retsByPurch.get(inv.id) ?? [];
     const retB = rets.reduce(

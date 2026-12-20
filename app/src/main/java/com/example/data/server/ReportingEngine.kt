@@ -974,7 +974,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val salesById = allSalesInvoices.associateBy { it.id }
         val allItems = dao.getAllSalesInvoiceItems().groupBy { it.invoiceId }
         val allReturnItems = dao.getAllSalesReturnItems().groupBy { it.salesReturnId }
-        val postedReturns = dao.getSalesReturns().filter { ret ->
+        val allSalesReturns = dao.getSalesReturns()
+        val postedReturns = allSalesReturns.filter { ret ->
             if (ret.status != "posted") return@filter false
             if (filter.fromDate != null && ret.date < filter.fromDate) return@filter false
             if (filter.toDate != null && ret.date > filter.toDate) return@filter false
@@ -1005,6 +1006,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
             }
             true
         }
+        val creditRetBaseBySale = InvoiceBalanceHelper.salesReturnCreditBaseMap(
+            invoices = filteredInvoices,
+            allReturns = allSalesReturns,
+            asOf = filter.toDate
+        )
 
         val rows = mutableListOf<SalesReportRowDto>()
         val byDateMap = linkedMapOf<String, MutableGroupAcc>()
@@ -1028,9 +1034,18 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableForeign = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableBase = toBaseBdExact(taxableForeign, fx)
             val taxBase = toBaseBdExact(inv.taxAmount, fx)
-            val netBase = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, fx)
-            val paidBase = if (inv.status == "posted") toBaseBdExact(inv.paidAmount, fx).min(netBase) else BigDecimal.ZERO
-            val outBase = if (inv.status == "posted" && inv.paymentType == "credit") netBase.subtract(paidBase).max(BigDecimal.ZERO) else BigDecimal.ZERO
+            val balBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
+                status = inv.status,
+                paymentType = inv.paymentType,
+                exchangeRate = fx,
+                netAmount = inv.netAmount,
+                baseNetAmount = inv.baseNetAmount,
+                paidAmount = inv.paidAmount,
+                postedReturnCreditBase = creditRetBaseBySale[inv.id] ?: BigDecimal.ZERO
+            )
+            val netBase = balBase.netBase
+            val paidBase = balBase.paidBase
+            val outBase = balBase.outstandingBase
             val rets = returnsBySaleId[inv.id].orEmpty()
             var retBase = BigDecimal.ZERO
             for (ret in rets) {
@@ -1170,7 +1185,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val purchById = allPurchaseInvoices.associateBy { it.id }
         val allItems = dao.getAllPurchaseInvoiceItems().groupBy { it.invoiceId }
         val allReturnItems = dao.getAllPurchaseReturnItems().groupBy { it.purchaseReturnId }
-        val postedReturns = dao.getPurchaseReturns().filter { ret ->
+        val allPurchaseReturns = dao.getPurchaseReturns()
+        val postedReturns = allPurchaseReturns.filter { ret ->
             if (ret.status != "posted") return@filter false
             if (filter.fromDate != null && ret.date < filter.fromDate) return@filter false
             if (filter.toDate != null && ret.date > filter.toDate) return@filter false
@@ -1201,6 +1217,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
             }
             true
         }
+        val creditRetBaseByPurchase = InvoiceBalanceHelper.purchaseReturnCreditBaseMap(
+            invoices = filteredInvoices,
+            allReturns = allPurchaseReturns,
+            asOf = filter.toDate
+        )
 
         val rows = mutableListOf<PurchaseReportRowDto>()
         val byDateMap = linkedMapOf<String, MutableGroupAcc>()
@@ -1223,9 +1244,18 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableForeign = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableBase = toBaseBdExact(taxableForeign, fx)
             val taxBase = toBaseBdExact(inv.taxAmount, fx)
-            val netBase = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else toBaseBdExact(inv.netAmount, fx)
-            val paidBase = if (inv.status == "posted") toBaseBdExact(inv.paidAmount, fx).min(netBase) else BigDecimal.ZERO
-            val outBase = if (inv.status == "posted" && inv.paymentType == "credit") netBase.subtract(paidBase).max(BigDecimal.ZERO) else BigDecimal.ZERO
+            val balBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
+                status = inv.status,
+                paymentType = inv.paymentType,
+                exchangeRate = fx,
+                netAmount = inv.netAmount,
+                baseNetAmount = inv.baseNetAmount,
+                paidAmount = inv.paidAmount,
+                postedReturnCreditBase = creditRetBaseByPurchase[inv.id] ?: BigDecimal.ZERO
+            )
+            val netBase = balBase.netBase
+            val paidBase = balBase.paidBase
+            val outBase = balBase.outstandingBase
             val rets = returnsByPurchaseId[inv.id].orEmpty()
             var retBase = BigDecimal.ZERO
             for (ret in rets) {

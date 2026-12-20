@@ -956,9 +956,15 @@ class AccountingEngine(internal val db: AppDatabase) {
             )
         }
         val baseNetBd = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
-        val remainingBd = if (inv.paymentType == "credit" && inv.status == "posted") {
-            inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
-        } else BigDecimal.ZERO
+        val retCreditBd = InvoiceBalanceHelper.postedSalesReturnCreditForInvoice(inv, dao)
+        val remainingBd = InvoiceBalanceHelper.computeInvoiceBalance(
+            status = inv.status,
+            paymentType = inv.paymentType,
+            netAmount = inv.netAmount,
+            paidAmount = inv.paidAmount,
+            postedReturnCredit = retCreditBd,
+            scale = dec
+        ).outstanding
         val effectiveTaxableBd = if (inv.taxableAmount > BigDecimal.ZERO) inv.taxableAmount else inv.netAmount.subtract(inv.taxAmount).max(BigDecimal.ZERO)
         return SalesInvoiceDto(
             id = inv.id,
@@ -1901,9 +1907,15 @@ class AccountingEngine(internal val db: AppDatabase) {
             )
         }
         val baseNet = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount else MoneyMath.toBase(inv.netAmount, inv.exchangeRate)
-        val remaining = if (inv.paymentType == "credit" && inv.status == "posted") {
-            inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
-        } else BigDecimal.ZERO
+        val retCreditBd = InvoiceBalanceHelper.postedPurchaseReturnCreditForInvoice(inv, dao)
+        val remaining = InvoiceBalanceHelper.computeInvoiceBalance(
+            status = inv.status,
+            paymentType = inv.paymentType,
+            netAmount = inv.netAmount,
+            paidAmount = inv.paidAmount,
+            postedReturnCredit = retCreditBd,
+            scale = dec
+        ).outstanding
         val effectiveTaxable = if (inv.taxableAmount > BigDecimal.ZERO) inv.taxableAmount else inv.netAmount.subtract(inv.taxAmount).max(BigDecimal.ZERO)
         return PurchaseInvoiceDto(
             id = inv.id,

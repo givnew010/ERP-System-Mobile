@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { dec, formatDateIso, roundMoney } from '../services/accountingService';
 import { formatExactDec } from '../services/branchResolution';
+import { computeInvoiceBalanceDec } from '../services/invoiceBalanceService';
 
 export function num(v: unknown, fallback = 0): number {
   if (v === null || v === undefined) return fallback;
@@ -280,7 +281,10 @@ export function mapProductDto(p: any) {
   };
 }
 
-export function mapSalesInvoiceDto(inv: any) {
+export function mapSalesInvoiceDto(
+  inv: any,
+  postedReturnCredit?: Prisma.Decimal | number | string | null
+) {
   const scale = clampScale(inv.currency?.decimal ?? inv.currency?.decimalPlaces, 2);
   const recovered = recoverHighScaleInvoice(inv, scale, true);
   const useRecoveredHeader = Boolean(recovered?.headerMatches);
@@ -295,10 +299,20 @@ export function mapSalesInvoiceDto(inv: any) {
   const paidDec = paidMatchesNet
     ? netDec
     : rawPaid.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-  const remDec =
-    inv.paymentType === 'credit'
-      ? Prisma.Decimal.max(0, netDec.sub(paidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
-      : new Prisma.Decimal(0);
+  const bal = computeInvoiceBalanceDec({
+    invoiceId: inv.id,
+    partnerId: inv.customerId ?? null,
+    status: inv.status,
+    paymentType: inv.paymentType,
+    currencyId: inv.currencyId ?? null,
+    exchangeRate: inv.exchangeRate ?? 1,
+    netAmount: netDec,
+    paidAmount: paidDec,
+    scale,
+    postedReturnCredit,
+    returns: inv.salesReturns ?? null,
+  });
+  const remDec = bal.outstandingDec;
   const fxDec = dec(inv.exchangeRate ?? 1);
   const totDec = useRecoveredHeader
     ? recovered!.totalAmount
@@ -405,7 +419,10 @@ export function mapSalesInvoiceDto(inv: any) {
   };
 }
 
-export function mapPurchaseInvoiceDto(inv: any) {
+export function mapPurchaseInvoiceDto(
+  inv: any,
+  postedReturnCredit?: Prisma.Decimal | number | string | null
+) {
   const scale = clampScale(inv.currency?.decimal ?? inv.currency?.decimalPlaces, 2);
   const recovered = recoverHighScaleInvoice(inv, scale, true);
   const useRecoveredHeader = Boolean(recovered?.headerMatches);
@@ -421,10 +438,20 @@ export function mapPurchaseInvoiceDto(inv: any) {
     ? netDec
     : rawPaid.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
   const paymentType = inv.paymentType ?? 'cash';
-  const remDec =
-    paymentType === 'credit'
-      ? Prisma.Decimal.max(0, netDec.sub(paidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
-      : new Prisma.Decimal(0);
+  const bal = computeInvoiceBalanceDec({
+    invoiceId: inv.id,
+    partnerId: inv.supplierId ?? null,
+    status: inv.status,
+    paymentType,
+    currencyId: inv.currencyId ?? null,
+    exchangeRate: inv.exchangeRate ?? 1,
+    netAmount: netDec,
+    paidAmount: paidDec,
+    scale,
+    postedReturnCredit,
+    returns: inv.purchaseReturns ?? null,
+  });
+  const remDec = bal.outstandingDec;
   const fxDec = dec(inv.exchangeRate ?? 1);
   const totDec = useRecoveredHeader
     ? recovered!.totalAmount

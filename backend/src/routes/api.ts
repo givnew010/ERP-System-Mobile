@@ -62,6 +62,13 @@ import {
   num,
 } from '../mappers/dtoMappers';
 import {
+  computeInvoiceBalanceDec,
+  getPostedPurchaseReturnCreditForInvoice,
+  getPostedSalesReturnCreditForInvoice,
+  loadPostedPurchaseReturnCreditMap,
+  loadPostedSalesReturnCreditMap,
+} from '../services/invoiceBalanceService';
+import {
   hashPassword,
   validateNewPassword,
   verifyPasswordWithMigration,
@@ -1749,7 +1756,8 @@ router.get(
       },
       orderBy: { id: q.sortDir },
     });
-    const mapped = list.map(mapSalesInvoiceDto);
+    const returnCreditMap = await loadPostedSalesReturnCreditMap(list);
+    const mapped = list.map((inv) => mapSalesInvoiceDto(inv, returnCreditMap.get(inv.id)));
     res.json(
       applyListFilterAndPage(
         mapped,
@@ -1778,7 +1786,8 @@ router.get(
     });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
     if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
-    res.json(mapSalesInvoiceDto(inv));
+    const returnCredit = await getPostedSalesReturnCreditForInvoice(inv);
+    res.json(mapSalesInvoiceDto(inv, returnCredit));
   })
 );
 router.post(
@@ -1929,10 +1938,18 @@ router.post(
           resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec =
-        body.paymentType === 'credit'
-          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
-          : new Prisma.Decimal(0);
+      const exactRemDec = computeInvoiceBalanceDec({
+        invoiceId: created.id,
+        partnerId: created.customerId ?? null,
+        status: created.status,
+        paymentType: body.paymentType,
+        currencyId: created.currencyId ?? null,
+        exchangeRate: created.exchangeRate ?? 1,
+        netAmount: aggregate.netAmountDecimal,
+        paidAmount: exactPaidDec,
+        scale,
+        postedReturnCredit: 0,
+      }).outstandingDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -2110,7 +2127,8 @@ router.put(
         currency: true,
       },
     });
-    const dto = mapSalesInvoiceDto(updated);
+    const updatedReturnCredit = await getPostedSalesReturnCreditForInvoice(updated);
+    const dto = mapSalesInvoiceDto(updated, updatedReturnCredit);
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     if (scale > 2) {
       const exactPaidDec = Prisma.Decimal.max(
@@ -2122,10 +2140,18 @@ router.put(
             : dec(existing.paidAmount ?? 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec =
-        body.paymentType === 'credit'
-          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
-          : new Prisma.Decimal(0);
+      const exactRemDec = computeInvoiceBalanceDec({
+        invoiceId: updated.id,
+        partnerId: updated.customerId ?? null,
+        status: updated.status,
+        paymentType: body.paymentType,
+        currencyId: updated.currencyId ?? null,
+        exchangeRate: updated.exchangeRate ?? 1,
+        netAmount: aggregate.netAmountDecimal,
+        paidAmount: exactPaidDec,
+        scale,
+        postedReturnCredit: updatedReturnCredit,
+      }).outstandingDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -2184,7 +2210,8 @@ router.post(
         items: { include: { productStock: { include: { product: true } } } },
       },
     });
-    res.json(mapSalesInvoiceDto(full));
+    const postedReturnCredit = await getPostedSalesReturnCreditForInvoice(full);
+    res.json(mapSalesInvoiceDto(full, postedReturnCredit));
   })
 );
 router.delete(
@@ -2229,7 +2256,8 @@ router.get(
       },
       orderBy: { id: q.sortDir },
     });
-    const mapped = list.map(mapPurchaseInvoiceDto);
+    const returnCreditMap = await loadPostedPurchaseReturnCreditMap(list);
+    const mapped = list.map((inv) => mapPurchaseInvoiceDto(inv, returnCreditMap.get(inv.id)));
     res.json(
       applyListFilterAndPage(
         mapped,
@@ -2258,7 +2286,8 @@ router.get(
     });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
     if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
-    res.json(mapPurchaseInvoiceDto(inv));
+    const returnCredit = await getPostedPurchaseReturnCreditForInvoice(inv);
+    res.json(mapPurchaseInvoiceDto(inv, returnCredit));
   })
 );
 router.post(
@@ -2397,10 +2426,18 @@ router.post(
           resolveDecInput(body.paidAmount ?? 0, (body as any).paidAmountDecimal, 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec =
-        body.paymentType === 'credit'
-          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
-          : new Prisma.Decimal(0);
+      const exactRemDec = computeInvoiceBalanceDec({
+        invoiceId: created.id,
+        partnerId: created.supplierId ?? null,
+        status: created.status,
+        paymentType: body.paymentType,
+        currencyId: created.currencyId ?? null,
+        exchangeRate: created.exchangeRate ?? 1,
+        netAmount: aggregate.netAmountDecimal,
+        paidAmount: exactPaidDec,
+        scale,
+        postedReturnCredit: 0,
+      }).outstandingDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -2566,7 +2603,8 @@ router.put(
         currency: true,
       },
     });
-    const dto = mapPurchaseInvoiceDto(updated);
+    const updatedReturnCredit = await getPostedPurchaseReturnCreditForInvoice(updated);
+    const dto = mapPurchaseInvoiceDto(updated, updatedReturnCredit);
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     if (scale > 2) {
       const exactPaidDec = Prisma.Decimal.max(
@@ -2578,10 +2616,18 @@ router.put(
             : dec(existing.paidAmount ?? 0)
         )
       ).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const exactRemDec =
-        body.paymentType === 'credit'
-          ? Prisma.Decimal.max(0, dec(aggregate.netAmountDecimal).sub(exactPaidDec).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP))
-          : new Prisma.Decimal(0);
+      const exactRemDec = computeInvoiceBalanceDec({
+        invoiceId: updated.id,
+        partnerId: updated.supplierId ?? null,
+        status: updated.status,
+        paymentType: body.paymentType,
+        currencyId: updated.currencyId ?? null,
+        exchangeRate: updated.exchangeRate ?? 1,
+        netAmount: aggregate.netAmountDecimal,
+        paidAmount: exactPaidDec,
+        scale,
+        postedReturnCredit: updatedReturnCredit,
+      }).outstandingDec;
       dto.totalAmount = dec(aggregate.totalAmountDecimal).toNumber();
       dto.totalAmountDecimal = aggregate.totalAmountDecimal;
       dto.discountTotal = dec(aggregate.discountTotalDecimal).toNumber();
@@ -2640,7 +2686,8 @@ router.post(
         items: { include: { product: true, productUnit: { include: { unit: true } } } },
       },
     });
-    res.json(mapPurchaseInvoiceDto(full));
+    const postedReturnCredit = await getPostedPurchaseReturnCreditForInvoice(full);
+    res.json(mapPurchaseInvoiceDto(full, postedReturnCredit));
   })
 );
 router.delete(

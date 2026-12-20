@@ -42,7 +42,17 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             val inv = dao.getSalesInvoiceById(a.salesInvoiceId)
             val netBd = inv?.netAmount ?: BigDecimal.ZERO
             val paidBd = inv?.paidAmount ?: BigDecimal.ZERO
-            val remainingBd = netBd.subtract(paidBd).max(BigDecimal.ZERO)
+            val remainingBd = if (inv != null) {
+                val retCreditBd = InvoiceBalanceHelper.postedSalesReturnCreditForInvoice(inv, dao)
+                InvoiceBalanceHelper.computeInvoiceBalance(
+                    status = inv.status,
+                    paymentType = inv.paymentType,
+                    netAmount = netBd,
+                    paidAmount = paidBd,
+                    postedReturnCredit = retCreditBd,
+                    scale = dec
+                ).outstanding
+            } else BigDecimal.ZERO
             VoucherAllocationDto(
                 invoiceId = a.salesInvoiceId,
                 invoiceNo = inv?.no ?: 0,
@@ -128,7 +138,15 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             if (inv.customerId != cust.id || inv.status != "posted" || inv.paymentType != "credit") {
                 throw IllegalStateException("الفاتورة #${inv.no} غير مؤهلة للتحصيل لهذا العميل")
             }
-            val remBd = inv.netAmount.subtract(inv.paidAmount)
+            val retCreditBd = InvoiceBalanceHelper.postedSalesReturnCreditForInvoice(inv, dao)
+            val remBd = InvoiceBalanceHelper.computeInvoiceBalance(
+                status = inv.status,
+                paymentType = inv.paymentType,
+                netAmount = inv.netAmount,
+                paidAmount = inv.paidAmount,
+                postedReturnCredit = retCreditBd,
+                scale = dec
+            ).outstanding
             if (allocAmtBd.subtract(remBd) > BigDecimal("0.000001")) {
                 throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي ($remBd)")
             }
@@ -218,7 +236,15 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 if (inv.status != "posted" || inv.paymentType != "credit" || inv.customerId != cust.id) {
                     throw IllegalStateException("الفاتورة #${inv.no} غير صالحة للسداد")
                 }
-                val remBd = inv.netAmount.subtract(inv.paidAmount)
+                val retCreditBd = InvoiceBalanceHelper.postedSalesReturnCreditForInvoice(inv, dao)
+                val remBd = InvoiceBalanceHelper.computeInvoiceBalance(
+                    status = inv.status,
+                    paymentType = inv.paymentType,
+                    netAmount = inv.netAmount,
+                    paidAmount = inv.paidAmount,
+                    postedReturnCredit = retCreditBd,
+                    scale = dec
+                ).outstanding
                 if (a.allocatedAmount.subtract(remBd) > BigDecimal("0.000001")) {
                     throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز الرصيد المتبقي ($remBd)")
                 }
@@ -391,7 +417,17 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             val inv = dao.getPurchaseInvoiceById(a.purchaseInvoiceId)
             val netBd = inv?.netAmount ?: BigDecimal.ZERO
             val paidBd = inv?.paidAmount ?: BigDecimal.ZERO
-            val remainingBd = netBd.subtract(paidBd).max(BigDecimal.ZERO)
+            val remainingBd = if (inv != null) {
+                val retCreditBd = InvoiceBalanceHelper.postedPurchaseReturnCreditForInvoice(inv, dao)
+                InvoiceBalanceHelper.computeInvoiceBalance(
+                    status = inv.status,
+                    paymentType = inv.paymentType,
+                    netAmount = netBd,
+                    paidAmount = paidBd,
+                    postedReturnCredit = retCreditBd,
+                    scale = dec
+                ).outstanding
+            } else BigDecimal.ZERO
             VoucherAllocationDto(
                 invoiceId = a.purchaseInvoiceId,
                 invoiceNo = inv?.invoiceNo ?: 0,
@@ -492,7 +528,15 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 if (inv.supplierId != supId || inv.status != "posted" || inv.paymentType != "credit") {
                     throw IllegalStateException("فاتورة المشتريات #${inv.invoiceNo} غير مؤهلة للسداد لهذا المورد")
                 }
-                val remBd = inv.netAmount.subtract(inv.paidAmount)
+                val retCreditBd = InvoiceBalanceHelper.postedPurchaseReturnCreditForInvoice(inv, dao)
+                val remBd = InvoiceBalanceHelper.computeInvoiceBalance(
+                    status = inv.status,
+                    paymentType = inv.paymentType,
+                    netAmount = inv.netAmount,
+                    paidAmount = inv.paidAmount,
+                    postedReturnCredit = retCreditBd,
+                    scale = dec
+                ).outstanding
                 if (allocAmtBd.subtract(remBd) > BigDecimal("0.000001")) {
                     throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.invoiceNo} يتجاوز المتبقي ($remBd)")
                 }
@@ -637,7 +681,15 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     if (inv.status != "posted" || inv.paymentType != "credit" || inv.supplierId != sup.id) {
                         throw IllegalStateException("فاتورة المشتريات #${inv.invoiceNo} غير مؤهلة للسداد")
                     }
-                    val remBd = inv.netAmount.subtract(inv.paidAmount)
+                    val retCreditBd = InvoiceBalanceHelper.postedPurchaseReturnCreditForInvoice(inv, dao)
+                    val remBd = InvoiceBalanceHelper.computeInvoiceBalance(
+                        status = inv.status,
+                        paymentType = inv.paymentType,
+                        netAmount = inv.netAmount,
+                        paidAmount = inv.paidAmount,
+                        postedReturnCredit = retCreditBd,
+                        scale = dec
+                    ).outstanding
                     if (a.allocatedAmount.subtract(remBd) > BigDecimal("0.000001")) {
                         throw IllegalStateException("المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo}")
                     }
