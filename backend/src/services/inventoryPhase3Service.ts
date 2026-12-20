@@ -21,23 +21,31 @@ import { formatExactDec } from './branchResolution';
 // ==================== Inventory Math Helpers ====================
 
 export function validateQuantityPrecision(
-  qty: number,
+  qty: number | string | Prisma.Decimal,
   unitPrecision: number,
   fieldLabel = 'الكمية'
-): number {
-  if (!Number.isFinite(qty) || qty < 0) {
+): Prisma.Decimal {
+  const d = dec(qty);
+
+  if (!d.isFinite() || d.lt(0)) {
     throw new DomainError(400, `${fieldLabel} يجب أن تكون رقماً غير سالب`);
   }
+
   const scale = Math.max(0, Math.min(6, unitPrecision));
-  const d = dec(qty);
-  const rounded = d.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+
+  const rounded = d.toDecimalPlaces(
+    scale,
+    Prisma.Decimal.ROUND_HALF_UP
+  );
+
   if (!d.eq(rounded) && d.sub(rounded).abs().gt(new Prisma.Decimal('0.000001'))) {
     throw new DomainError(
       400,
-      `${fieldLabel} (${qty}) تتجاوز الدقة العشرية المسموحة للصنف (${scale} خانات)`
+      `${fieldLabel} (${d.toString()}) تتجاوز الدقة العشرية المسموحة للصنف (${scale} خانات)`
     );
   }
-  return rounded.toNumber();
+
+  return rounded;
 }
 
 export function computeWacDec(
@@ -77,18 +85,21 @@ export function resolveAllowNegative(
 export function assertStockAvailable(params: {
   productName: string;
   warehouseName: string;
-  availableBase: number;
-  requestedBase: number;
+  availableBase: Prisma.Decimal;
+  requestedBase: Prisma.Decimal;
   allowNegative: boolean;
 }) {
   if (params.allowNegative) return;
-  if (dec(params.requestedBase).gt(dec(params.availableBase).add(new Prisma.Decimal('0.000001')))) {
+
+  const availableDec = params.availableBase;
+  const requestedDec = params.requestedBase;
+
+  const epsilon = new Prisma.Decimal('0.000001');
+
+  if (requestedDec.gt(availableDec.add(epsilon))) {
     throw new DomainError(
       400,
-      `الرصيد غير كافٍ للصنف (${params.productName}) في مستودع (${params.warehouseName}): المتاح ${roundMoney(
-        params.availableBase,
-        4
-      )} والمطلوب ${roundMoney(params.requestedBase, 4)}`
+      `الرصيد غير كافٍ للصنف (${params.productName}) في مستودع (${params.warehouseName}): المتاح ${availableDec.toFixed(4)} والمطلوب ${requestedDec.toFixed(4)}`
     );
   }
 }
@@ -411,7 +422,7 @@ export async function receiveIntoBatch(
 export interface BatchConsumeChunk {
   batchId: number | null;
   batchNo: string | null;
-  qtyBase: number;
+  qtyBase: Prisma.Decimal;
   expiryDate: Date | null;
 }
 
@@ -422,19 +433,32 @@ export async function consumeFromBatches(
     trackBatch: boolean;
     trackExpiry: boolean;
     warehouseId: number;
-    requestedQtyBase: number;
+    requestedQtyBase: Prisma.Decimal;
     preferredBatchId?: number | null;
     preferredBatchNo?: string | null;
   },
   db: DbClient = prisma
 ): Promise<BatchConsumeChunk[]> {
+  const requestedQtyDec = params.requestedQtyBase.toDecimalPlaces(
+    6,
+    Prisma.Decimal.ROUND_HALF_UP
+  );
+
   if (!params.trackBatch && !params.trackExpiry && !params.preferredBatchId && !params.preferredBatchNo) {
-    return [{ batchId: null, batchNo: null, qtyBase: params.requestedQtyBase, expiryDate: null }];
+    return [{
+      batchId: null,
+      batchNo: null,
+      qtyBase: requestedQtyDec,
+      expiryDate: null,
+    }];
   }
 
   const policy = await ensureInventoryPolicy(db);
   const batches = await db.productBatch.findMany({
-    where: { productId: params.productId, warehouseId: params.warehouseId },
+    where: {
+      productId: params.productId,
+      warehouseId: params.warehouseId,
+    },
   });
 
   if (batches.length === 0) {
@@ -444,67 +468,113 @@ export async function consumeFromBatches(
         `الصنف (${params.productName}) يتتبع التشغيلات/الصلاحية ولا توجد تشغيلات متاحة في المستودع`
       );
     }
-    return [{ batchId: null, batchNo: null, qtyBase: params.requestedQtyBase, expiryDate: null }];
+
+    return [{
+      batchId: null,
+      batchNo: null,
+      qtyBase: requestedQtyDec,
+      expiryDate: null,
+    }];
   }
 
   const todayIso = formatDateIso(new Date());
+  const quantityEpsilon = new Prisma.Decimal('0.000001');
+
   const candidates = batches.filter((b) => {
     if (b.status === 'BLOCKED') return false;
-    if (Number(b.remainingQtyBase) <= 0.000001) return false;
+
+    if (dec(b.remainingQtyBase).lte(quantityEpsilon)) return false;
+
     if (policy.blockExpiredIssue && b.expiryDate) {
-      const cls = classifyExpiry(b.expiryDate, policy.expiryWarningDays, todayIso);
+      const cls = classifyExpiry(
+        b.expiryDate,
+        policy.expiryWarningDays,
+        todayIso
+      );
+
       if (cls.level === 'EXPIRED') return false;
     }
+
     return true;
   });
 
   const ordered = [...candidates].sort((a, b) => {
     const aPref =
       (params.preferredBatchId && a.id === params.preferredBatchId) ||
-      (params.preferredBatchNo && a.batchNo.toLowerCase() === params.preferredBatchNo.trim().toLowerCase());
+      (params.preferredBatchNo &&
+        a.batchNo.toLowerCase() === params.preferredBatchNo.trim().toLowerCase());
+
     const bPref =
       (params.preferredBatchId && b.id === params.preferredBatchId) ||
-      (params.preferredBatchNo && b.batchNo.toLowerCase() === params.preferredBatchNo.trim().toLowerCase());
+      (params.preferredBatchNo &&
+        b.batchNo.toLowerCase() === params.preferredBatchNo.trim().toLowerCase());
+
     if (aPref !== bPref) return aPref ? -1 : 1;
 
     if (policy.allocationPolicy === 'FIFO') {
       return a.id - b.id;
     }
+
     const ae = a.expiryDate ? a.expiryDate.getTime() : Number.MAX_SAFE_INTEGER;
     const be = b.expiryDate ? b.expiryDate.getTime() : Number.MAX_SAFE_INTEGER;
+
     if (ae !== be) return ae - be;
+
     return a.id - b.id;
   });
 
-  let remainingNeeded = dec(params.requestedQtyBase);
+  let remainingNeeded = requestedQtyDec;
   const chunks: BatchConsumeChunk[] = [];
 
   for (const b of ordered) {
-    if (remainingNeeded.lte(new Prisma.Decimal('0.000001'))) break;
-    const avail = dec(b.remainingQtyBase);
-    if (avail.lte(0)) continue;
-    const take = avail.gte(remainingNeeded) ? remainingNeeded : avail;
-    const newRemDec = avail.sub(take).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+    if (remainingNeeded.lte(quantityEpsilon)) break;
+
+    const availableDec = dec(b.remainingQtyBase);
+    if (availableDec.lte(0)) continue;
+
+    const takeDec = availableDec.gte(remainingNeeded)
+      ? remainingNeeded
+      : availableDec;
+
+    const newRemainingDec = availableDec
+      .sub(takeDec)
+      .toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+
     await db.productBatch.update({
       where: { id: b.id },
       data: {
-        remainingQtyBase: newRemDec,
-        status: newRemDec.lte(new Prisma.Decimal('0.000001')) ? 'DEPLETED' : 'ACTIVE',
+        remainingQtyBase: newRemainingDec,
+        status: newRemainingDec.lte(quantityEpsilon)
+          ? 'DEPLETED'
+          : 'ACTIVE',
       },
     });
+
     chunks.push({
       batchId: b.id,
       batchNo: b.batchNo,
-      qtyBase: take.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+      qtyBase: takeDec.toDecimalPlaces(
+        6,
+        Prisma.Decimal.ROUND_HALF_UP
+      ),
       expiryDate: b.expiryDate,
     });
-    remainingNeeded = remainingNeeded.sub(take);
+
+    remainingNeeded = remainingNeeded.sub(takeDec);
   }
 
-  if (remainingNeeded.gt(new Prisma.Decimal('0.000001'))) {
+  if (remainingNeeded.gt(quantityEpsilon)) {
     const anyExpired = batches.some(
-      (b) => dec(b.remainingQtyBase).gt(0) && b.expiryDate && classifyExpiry(b.expiryDate, policy.expiryWarningDays, todayIso).level === 'EXPIRED'
+      (b) =>
+        dec(b.remainingQtyBase).gt(0) &&
+        b.expiryDate &&
+        classifyExpiry(
+          b.expiryDate,
+          policy.expiryWarningDays,
+          todayIso
+        ).level === 'EXPIRED'
     );
+
     if ((params.trackBatch || params.trackExpiry) && policy.enforceBatchOnTracked) {
       throw new DomainError(
         400,
@@ -513,10 +583,14 @@ export async function consumeFromBatches(
           : `الكمية المتاحة في تشغيلات (${params.productName}) غير كافية`
       );
     }
+
     chunks.push({
       batchId: null,
       batchNo: null,
-      qtyBase: remainingNeeded.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber(),
+      qtyBase: remainingNeeded.toDecimalPlaces(
+        6,
+        Prisma.Decimal.ROUND_HALF_UP
+      ),
       expiryDate: null,
     });
   }
@@ -1166,8 +1240,8 @@ export async function postTransfer(transferId: number, userId: number, actorName
       assertStockAvailable({
         productName: product.name,
         warehouseName: fromWh.name,
-        availableBase: Number(srcStock.quantity),
-        requestedBase: baseQtyDec.toNumber(),
+        availableBase: dec(srcStock.quantity),
+        requestedBase: baseQtyDec,
         allowNegative: allowNeg,
       });
 
@@ -1179,7 +1253,7 @@ export async function postTransfer(transferId: number, userId: number, actorName
           trackBatch: product.trackBatch,
           trackExpiry: product.trackExpiry,
           warehouseId: transfer.fromWarehouseId,
-          requestedQtyBase: baseQtyDec.toNumber(),
+          requestedQtyBase: baseQtyDec,
           preferredBatchId: item.batchId,
           preferredBatchNo: item.batchNo,
         },
@@ -1190,7 +1264,7 @@ export async function postTransfer(transferId: number, userId: number, actorName
       let runningDstDec = dec(dstStock.quantity);
 
       for (const ch of chunks) {
-        const chQtyDec = dec(ch.qtyBase);
+        const chQtyDec = ch.qtyBase;
         const lineCostDec = chQtyDec.mul(unitCostDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
         const beforeSrcDec = runningSrcDec;
         runningSrcDec = runningSrcDec.sub(chQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
@@ -1322,8 +1396,8 @@ export async function reverseTransfer(transferId: number, userId: number, actorN
       assertStockAvailable({
         productName: product.name,
         warehouseName: transfer.toWarehouse.name,
-        availableBase: Number(dstStock.quantity),
-        requestedBase: baseQtyDec.toNumber(),
+        availableBase: dec(dstStock.quantity),
+        requestedBase: baseQtyDec,
         allowNegative: allowNeg,
       });
 
@@ -1612,8 +1686,8 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
         assertStockAvailable({
           productName: product.name,
           warehouseName: wh.name,
-          availableBase: beforeQtyDec.toNumber(),
-          requestedBase: diffDec.abs().toNumber(),
+          availableBase: beforeQtyDec,
+          requestedBase: diffDec.abs(),
           allowNegative: allowNeg,
         });
         if (product.trackBatch || product.trackExpiry || item.batchId || item.batchNo) {
@@ -1624,7 +1698,7 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
               trackBatch: product.trackBatch,
               trackExpiry: product.trackExpiry,
               warehouseId: adj.warehouseId,
-              requestedQtyBase: diffDec.abs().toNumber(),
+              requestedQtyBase: diffDec.abs(),
               preferredBatchId: item.batchId,
               preferredBatchNo: item.batchNo,
             },
@@ -1756,8 +1830,8 @@ export async function reverseAdjustment(adjustmentId: number, userId: number, ac
         assertStockAvailable({
           productName: item.product.name,
           warehouseName: adj.warehouse.name,
-          availableBase: beforeQtyDec.toNumber(),
-          requestedBase: reverseDeltaDec.abs().toNumber(),
+          availableBase: beforeQtyDec,
+          requestedBase: reverseDeltaDec.abs(),
           allowNegative: allowNeg,
         });
       }
@@ -2052,7 +2126,7 @@ export async function scanBarcodeInCountSession(
   const newCountedDec = req.setExactQty != null
     ? dec(req.setExactQty).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
     : currentCountedDec.add(dec(req.incrementBy)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
-  validateQuantityPrecision(newCountedDec.toNumber(), product.unitPrecision, 'الكمية الممسوحة');
+  validateQuantityPrecision(newCountedDec, product.unitPrecision, 'الكمية الممسوحة');
   const varianceDec = newCountedDec.sub(dec(item.snapshotQtyBase)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
 
   await prisma.stockCountItem.update({
@@ -2254,7 +2328,7 @@ export async function postSalesReturn(
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
-      validateQuantityPrecision(Number(item.quantity), item.product.unitPrecision);
+      validateQuantityPrecision(dec(item.quantity), item.product.unitPrecision);
       const qtyDec = dec(item.quantity);
       const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const stock = await ensureStockWithUnits(item.productId, sr.warehouseId, tx);
@@ -2512,7 +2586,7 @@ export async function postPurchaseReturn(
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
-      validateQuantityPrecision(Number(item.quantity), item.product.unitPrecision);
+      validateQuantityPrecision(dec(item.quantity), item.product.unitPrecision);
       const qtyDec = dec(item.quantity);
       const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const stock = await ensureStockWithUnits(item.productId, pr.warehouseId, tx);
@@ -2521,8 +2595,8 @@ export async function postPurchaseReturn(
       assertStockAvailable({
         productName: item.product.name,
         warehouseName: wh.name,
-        availableBase: Number(stock.quantity),
-        requestedBase: baseQtyDec.toNumber(),
+        availableBase: dec(stock.quantity),
+        requestedBase: baseQtyDec,
         allowNegative: allowNeg,
       });
 
@@ -2533,7 +2607,7 @@ export async function postPurchaseReturn(
           trackBatch: item.product.trackBatch,
           trackExpiry: item.product.trackExpiry,
           warehouseId: pr.warehouseId,
-          requestedQtyBase: baseQtyDec.toNumber(),
+          requestedQtyBase: baseQtyDec,
           preferredBatchId: item.batchId,
           preferredBatchNo: item.batchNo,
         },
