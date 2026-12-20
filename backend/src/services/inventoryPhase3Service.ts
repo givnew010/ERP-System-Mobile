@@ -1152,8 +1152,7 @@ export async function saveTransfer(
     for (const it of body.items) {
       const product = await tx.product.findUnique({ where: { id: it.productId } });
       if (!product) throw new DomainError(404, `الصنف #${it.productId} غير موجود`);
-      validateQuantityPrecision(it.quantity, product.unitPrecision);
-      const qtyDec = dec(it.quantity);
+      const qtyDec = validateQuantityPrecision(it.quantity, product.unitPrecision);
       const factorDec = dec(it.factor).gt(0) ? dec(it.factor) : new Prisma.Decimal(1);
       const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const srcStock = await ensureStockWithUnits(product.id, body.fromWarehouseId, tx);
@@ -1572,11 +1571,11 @@ export async function saveAdjustmentDraft(
   for (const it of body.items) {
     const product = await prisma.product.findUnique({ where: { id: it.productId } });
     if (!product) throw new DomainError(404, `الصنف #${it.productId} غير موجود`);
-    validateQuantityPrecision(it.actualQty, product.unitPrecision, 'الكمية الفعلية');
+    const actualQtyDec = validateQuantityPrecision(it.actualQty, product.unitPrecision, 'الكمية الفعلية');
     const factorDec = dec(it.factor ?? 1).gt(0) ? dec(it.factor ?? 1) : new Prisma.Decimal(1);
     const stock = await ensureStockWithUnits(product.id, body.warehouseId);
     const sysBaseDec = dec(stock.quantity);
-    const actualBaseDec = dec(it.actualQty).mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+    const actualBaseDec = actualQtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
     const diffBaseDec = actualBaseDec.sub(sysBaseDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
     const costDec = it.unitCost && it.unitCost > 0
       ? dec(it.unitCost).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
@@ -2056,11 +2055,10 @@ export async function updateCountSessionItems(
 
     const product = await prisma.product.findUnique({ where: { id: existingItem.productId } });
     const counted = upd.countedQtyBase;
-    if (counted !== null && counted !== undefined && product) {
-      validateQuantityPrecision(counted, product.unitPrecision, 'الكمية المعدودة');
-    }
     const countedDec = counted !== null && counted !== undefined
-      ? dec(counted).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
+      ? product
+        ? validateQuantityPrecision(counted, product.unitPrecision, 'الكمية المعدودة')
+        : dec(counted).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
       : null;
     const varianceDec = countedDec !== null
       ? countedDec.sub(dec(existingItem.snapshotQtyBase)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
@@ -2123,10 +2121,10 @@ export async function scanBarcodeInCountSession(
   }
 
   const currentCountedDec = item.countedQtyBase != null ? dec(item.countedQtyBase) : new Prisma.Decimal(0);
-  const newCountedDec = req.setExactQty != null
+  const rawNewCountedDec = req.setExactQty != null
     ? dec(req.setExactQty).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
     : currentCountedDec.add(dec(req.incrementBy)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
-  validateQuantityPrecision(newCountedDec, product.unitPrecision, 'الكمية الممسوحة');
+  const newCountedDec = validateQuantityPrecision(rawNewCountedDec, product.unitPrecision, 'الكمية الممسوحة');
   const varianceDec = newCountedDec.sub(dec(item.snapshotQtyBase)).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
 
   await prisma.stockCountItem.update({
@@ -2328,8 +2326,7 @@ export async function postSalesReturn(
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
-      validateQuantityPrecision(dec(item.quantity), item.product.unitPrecision);
-      const qtyDec = dec(item.quantity);
+      const qtyDec = validateQuantityPrecision(dec(item.quantity), item.product.unitPrecision);
       const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const stock = await ensureStockWithUnits(item.productId, sr.warehouseId, tx);
 
@@ -2586,8 +2583,7 @@ export async function postPurchaseReturn(
           unitName = pu.unit?.name ?? 'حبة';
         }
       }
-      validateQuantityPrecision(dec(item.quantity), item.product.unitPrecision);
-      const qtyDec = dec(item.quantity);
+      const qtyDec = validateQuantityPrecision(dec(item.quantity), item.product.unitPrecision);
       const baseQtyDec = qtyDec.mul(factorDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
       const stock = await ensureStockWithUnits(item.productId, pr.warehouseId, tx);
 
