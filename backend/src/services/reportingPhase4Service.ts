@@ -128,9 +128,7 @@ function effectiveTaxableForeign(
   taxableAmount: any,
   isTaxInclusive: boolean
 ): number {
-  const t = Number(taxableAmount ?? 0);
-  if (t > 0 || isTaxInclusive) return Math.max(0, t);
-  return Math.max(0, roundMoney(dec(totalAmount).sub(dec(discountTotal))));
+  return effectiveTaxableForeignDec(totalAmount, discountTotal, taxableAmount, isTaxInclusive).toNumber();
 }
 
 function effectiveTaxableForeignDec(
@@ -1241,13 +1239,13 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     const discB = toBaseDecExact(inv.discountTotal, fx);
     const taxableB = toBaseDecExact(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
     const taxB = toBaseDecExact(inv.taxAmount, fx);
-    const netB = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
+    const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
     const paidB = inv.status === 'posted' ? Prisma.Decimal.min(netB, toBaseDecExact(inv.paidAmount ?? 0, fx)) : ZERO;
     const outB = inv.status === 'posted' && inv.paymentType === 'credit' ? Prisma.Decimal.max(ZERO, netB.sub(paidB)) : ZERO;
 
     const rets = retsBySale.get(inv.id) ?? [];
     const retB = rets.reduce(
-      (s, r) => s.add(Number(r.baseNetAmount ?? 0) > 0 ? dec(r.baseNetAmount) : toBaseDecExact(r.netAmount, r.exchangeRate ?? 1)),
+      (s, r) => s.add(dec(r.baseNetAmount ?? 0).gt(0) ? dec(r.baseNetAmount) : toBaseDecExact(r.netAmount, r.exchangeRate ?? 1)),
       ZERO
     );
     const netAfterRet = netB.sub(retB);
@@ -1314,7 +1312,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
       const iDisc = toBaseDecExact(discDec, fx);
       const iTax = toBaseDecExact(item.taxAmount ?? 0, fx);
       const iTaxable = toBaseDecExact(
-        Number(item.taxableAmount ?? 0) > 0 || item.isTaxInclusive
+        dec(item.taxableAmount ?? 0).gt(0) || item.isTaxInclusive
           ? dec(item.taxableAmount)
           : Prisma.Decimal.max(ZERO, qtyDec.mul(priceDec).sub(discDec)),
         fx
@@ -1337,7 +1335,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
       const rfx = r.exchangeRate ?? 1;
       for (const ri of r.items) {
         if (filter.productId && ri.productId !== filter.productId) continue;
-        const rTaxable = toBaseDecExact(Number(ri.taxableAmount ?? 0) > 0 ? dec(ri.taxableAmount) : dec(ri.total), rfx);
+        const rTaxable = toBaseDecExact(dec(ri.taxableAmount ?? 0).gt(0) ? dec(ri.taxableAmount) : dec(ri.total), rfx);
         const rTax = toBaseDecExact(ri.taxAmount ?? 0, rfx);
         const rNet = rTaxable.add(rTax);
         getAcc(byProduct, String(ri.productId), ri.product.name).add(
@@ -1475,13 +1473,13 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     const discB = toBaseDecExact(inv.discountTotal, fx);
     const taxableB = toBaseDecExact(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
     const taxB = toBaseDecExact(inv.taxAmount, fx);
-    const netB = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
+    const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
     const paidB = inv.status === 'posted' ? Prisma.Decimal.min(netB, toBaseDecExact(inv.paidAmount ?? 0, fx)) : ZERO;
     const outB = inv.status === 'posted' && (inv.paymentType ?? 'cash') === 'credit' ? Prisma.Decimal.max(ZERO, netB.sub(paidB)) : ZERO;
 
     const rets = retsByPurch.get(inv.id) ?? [];
     const retB = rets.reduce(
-      (s, r) => s.add(Number(r.baseNetAmount ?? 0) > 0 ? dec(r.baseNetAmount) : toBaseDecExact(r.netAmount, r.exchangeRate ?? 1)),
+      (s, r) => s.add(dec(r.baseNetAmount ?? 0).gt(0) ? dec(r.baseNetAmount) : toBaseDecExact(r.netAmount, r.exchangeRate ?? 1)),
       ZERO
     );
     const netAfterRet = netB.sub(retB);
@@ -1547,7 +1545,7 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
       const iDisc = toBaseDecExact(discDec, fx);
       const iTax = toBaseDecExact(item.taxAmount ?? 0, fx);
       const iTaxable = toBaseDecExact(
-        Number(item.taxableAmount ?? 0) > 0 || item.isTaxInclusive
+        dec(item.taxableAmount ?? 0).gt(0) || item.isTaxInclusive
           ? dec(item.taxableAmount)
           : Prisma.Decimal.max(ZERO, qtyDec.mul(priceDec).sub(discDec)),
         fx
@@ -1570,7 +1568,7 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
       const rfx = r.exchangeRate ?? 1;
       for (const ri of r.items) {
         if (filter.productId && ri.productId !== filter.productId) continue;
-        const rTaxable = toBaseDecExact(Number(ri.taxableAmount ?? 0) > 0 ? dec(ri.taxableAmount) : dec(ri.total), rfx);
+        const rTaxable = toBaseDecExact(dec(ri.taxableAmount ?? 0).gt(0) ? dec(ri.taxableAmount) : dec(ri.total), rfx);
         const rTax = toBaseDecExact(ri.taxAmount ?? 0, rfx);
         const rNet = rTaxable.add(rTax);
         getAcc(byProduct, String(ri.productId), ri.product.name).add(
@@ -1694,7 +1692,7 @@ export async function getPartnerStatementReport(
 
     for (const inv of sales) {
       if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
-      const baseNet = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, inv.exchangeRate ?? 1);
+      const baseNet = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, inv.exchangeRate ?? 1);
       const dt = formatDateIso(inv.date);
       if (inv.paymentType === 'credit') {
         allLines.push({ date: dt, order: 1, sourceType: 'SALES_INVOICE', sourceId: inv.id, documentNo: inv.no ?? inv.id, referenceNo: null, description: `فاتورة مبيعات آجلة #${inv.no ?? inv.id}`, debit: baseNet, credit: ZERO });
@@ -1705,7 +1703,7 @@ export async function getPartnerStatementReport(
     for (const ret of rets) {
       const effBranch = resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?? resolver.getSalesBranch(ret.saleId);
       if (!matchesBranchDoc(filter.branchId, null, effBranch, ret.warehouseId, whById)) continue;
-      const baseNet = Number(ret.baseNetAmount ?? 0) > 0 ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, ret.exchangeRate ?? 1);
+      const baseNet = dec(ret.baseNetAmount ?? 0).gt(0) ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, ret.exchangeRate ?? 1);
       const dt = formatDateIso(ret.date);
       if (ret.paymentType === 'credit') {
         allLines.push({ date: dt, order: 2, sourceType: 'SALES_RETURN', sourceId: ret.id, documentNo: ret.invoiceNo ?? ret.id, referenceNo: null, description: `مردود مبيعات آجل #${ret.invoiceNo ?? ret.id}`, debit: ZERO, credit: baseNet });
@@ -1758,7 +1756,7 @@ export async function getPartnerStatementReport(
 
     for (const inv of purchases) {
       if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
-      const baseNet = Number(inv.baseNetAmount ?? 0) > 0 ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, inv.exchangeRate ?? 1);
+      const baseNet = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, inv.exchangeRate ?? 1);
       const dt = formatDateIso(inv.date);
       if ((inv.paymentType ?? 'cash') === 'credit') {
         allLines.push({ date: dt, order: 1, sourceType: 'PURCHASE_INVOICE', sourceId: inv.id, documentNo: inv.invoiceNo ?? inv.id, referenceNo: null, description: `فاتورة مشتريات آجلة #${inv.invoiceNo ?? inv.id}`, debit: ZERO, credit: baseNet });
@@ -1769,7 +1767,7 @@ export async function getPartnerStatementReport(
     for (const ret of rets) {
       const effBranch = resolver.resolveDocumentBranch(ret.branchId, ret.warehouseId) ?? resolver.getPurchaseBranch(ret.purchaseId);
       if (!matchesBranchDoc(filter.branchId, null, effBranch, ret.warehouseId, whById)) continue;
-      const baseNet = Number(ret.baseNetAmount ?? 0) > 0 ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, ret.exchangeRate ?? 1);
+      const baseNet = dec(ret.baseNetAmount ?? 0).gt(0) ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, ret.exchangeRate ?? 1);
       const dt = formatDateIso(ret.date);
       if (ret.paymentType === 'credit') {
         allLines.push({ date: dt, order: 2, sourceType: 'PURCHASE_RETURN', sourceId: ret.id, documentNo: ret.invoiceNo ?? ret.id, referenceNo: null, description: `مردود مشتريات آجل #${ret.invoiceNo ?? ret.id}`, debit: baseNet, credit: ZERO });
@@ -1912,10 +1910,10 @@ export async function getExpenseReport(rawFilter: ReportFilterInput) {
 
     const dt = formatDateIso(e.date);
     const fx = e.exchangeRate ?? 1;
-    const taxableF = Number(e.taxableAmount ?? 0) > 0 || e.isTaxInclusive ? dec(e.taxableAmount) : dec(e.amount);
+    const taxableF = dec(e.taxableAmount ?? 0).gt(0) || e.isTaxInclusive ? dec(e.taxableAmount) : dec(e.amount);
     const taxableB = toBaseDecExact(taxableF, fx);
     const taxB = toBaseDecExact(e.taxAmount, fx);
-    const netB = Number(e.baseNetAmount ?? 0) > 0 ? dec(e.baseNetAmount) : toBaseDecExact(e.netAmount, fx);
+    const netB = dec(e.baseNetAmount ?? 0).gt(0) ? dec(e.baseNetAmount) : toBaseDecExact(e.netAmount, fx);
 
     totTaxable = totTaxable.add(taxableB);
     totTax = totTax.add(taxB);
@@ -1963,7 +1961,7 @@ export async function getExpenseReport(rawFilter: ReportFilterInput) {
   if (filter.compareFromDate || filter.compareToDate) {
     const prevList = await fetchWindow(filter.compareFromDate, filter.compareToDate);
     const prevTot = prevList.reduce(
-      (s, e) => s.add(Number(e.baseNetAmount ?? 0) > 0 ? dec(e.baseNetAmount) : toBaseDecExact(e.netAmount, e.exchangeRate ?? 1)),
+      (s, e) => s.add(dec(e.baseNetAmount ?? 0).gt(0) ? dec(e.baseNetAmount) : toBaseDecExact(e.netAmount, e.exchangeRate ?? 1)),
       ZERO
     );
     const cmp = compareDecimalAmounts(totNet, prevTot);
@@ -2030,21 +2028,27 @@ export async function getInventoryReport(rawFilter: ReportFilterInput) {
     include: { product: true, warehouse: true, productUnits: true },
   });
 
+  const ZERO = new Prisma.Decimal(0);
   const lowStockItems = (
     await Promise.all(
       stocks
-        .filter((st) => Number(st.quantity) <= Number(st.product.minStockLevel ?? 5))
-        .map(async (st) => ({
-          productId: st.productId,
-          productNo: st.product.no ?? st.productId,
-          productName: st.product.name,
-          warehouseId: st.warehouseId,
-          warehouseName: st.warehouse.name,
-          currentQty: Number(st.quantity),
-          minStockLevel: Number(st.product.minStockLevel ?? 5),
-          deficitQty: Math.max(0, roundMoney(Number(st.product.minStockLevel ?? 5) - Number(st.quantity), 4)),
-          avgCostBase: await effectiveAvgCostForStock(st),
-        }))
+        .filter((st) => dec(st.quantity).lte(dec(st.product.minStockLevel ?? 5)))
+        .map(async (st) => {
+          const qtyDec = dec(st.quantity);
+          const minDec = dec(st.product.minStockLevel ?? 5);
+          const deficitDec = Prisma.Decimal.max(ZERO, minDec.sub(qtyDec)).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+          return {
+            productId: st.productId,
+            productNo: st.product.no ?? st.productId,
+            productName: st.product.name,
+            warehouseId: st.warehouseId,
+            warehouseName: st.warehouse.name,
+            currentQty: qtyDec.toNumber(),
+            minStockLevel: minDec.toNumber(),
+            deficitQty: deficitDec.toNumber(),
+            avgCostBase: await effectiveAvgCostForStock(st),
+          };
+        })
     )
   ).sort((a, b) => b.deficitQty - a.deficitQty);
 
@@ -2077,8 +2081,13 @@ export async function getInventoryReport(rawFilter: ReportFilterInput) {
     (t: any) => inRange(t.date) && (!allowedIds || allowedIds.has(t.fromWarehouseId) || allowedIds.has(t.toWarehouseId))
   );
 
-  const totalValuation = roundMoney(stockBalances.reduce((s: number, r: any) => s + r.totalValue, 0));
-  const totalQuantityBase = roundMoney(stockBalances.reduce((s: number, r: any) => s + r.quantityBase, 0), 4);
+  const totalValuation = round2Dec(
+    stockBalances.reduce((s: Prisma.Decimal, r: any) => s.add(dec(r.totalValueDecimal ?? r.totalValue)), ZERO)
+  );
+  const totalQuantityBase = stockBalances
+    .reduce((s: Prisma.Decimal, r: any) => s.add(dec(r.quantityBaseDecimal ?? r.quantityBase)), ZERO)
+    .toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)
+    .toNumber();
 
   return {
     fromDate: filter.fromDate,
@@ -2494,7 +2503,7 @@ async function computeTaxReportInternal(
       taxCode: string;
       taxName: string;
       taxType: string;
-      taxRate: number;
+      taxRate: Prisma.Decimal;
       count: number;
       salesTaxable: Prisma.Decimal;
       outputTax: Prisma.Decimal;
@@ -2557,14 +2566,14 @@ async function computeTaxReportInternal(
     code: string,
     name: string,
     type: string,
-    rate: number,
+    rate: Prisma.Decimal,
     sTaxable: Prisma.Decimal,
     outTax: Prisma.Decimal,
     pTaxable: Prisma.Decimal,
     inTax: Prisma.Decimal,
     incDoc: boolean
   ) => {
-    const rk = `${code}|${roundMoney(rate, 4)}|${type}`;
+    const rk = `${code}|${rate.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP).toString()}|${type}`;
     const r = byRate.get(rk) ?? {
       taxCode: code,
       taxName: name,
@@ -2624,9 +2633,9 @@ async function computeTaxReportInternal(
     );
     const taxB = toBaseDecExact(inv.taxAmount, fx);
     const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
-    const rate = Number(inv.taxRate ?? 0.15);
-    const tCode = inv.taxCode || (inv.isTaxExempt ? 'EXEMPT' : rate === 0 ? 'ZERO' : 'VAT15');
-    const tType = inv.taxType || (inv.isTaxExempt ? 'EXEMPT' : rate === 0 ? 'ZERO_RATED' : 'VAT');
+    const rate = dec(inv.taxRate ?? '0.15');
+    const tCode = inv.taxCode || (inv.isTaxExempt ? 'EXEMPT' : rate.eq(0) ? 'ZERO' : 'VAT15');
+    const tType = inv.taxType || (inv.isTaxExempt ? 'EXEMPT' : rate.eq(0) ? 'ZERO_RATED' : 'VAT');
 
     salesTaxableTot = salesTaxableTot.add(taxableB);
     taxCollectedGross = taxCollectedGross.add(taxB);
@@ -2654,12 +2663,12 @@ async function computeTaxReportInternal(
         const lt = toBaseDecExact(lineForeignTaxable, fx);
         const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
-        const lRate = Number(it.taxRate ?? rate);
+        const lRate = it.taxRate != null ? dec(it.taxRate) : rate;
         const lCode = it.taxCode || tCode;
         const lType = it.taxType || tType;
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? inv.taxName ?? lCode;
         if (it.isTaxExempt || lType === 'EXEMPT') exemptSalesTot = exemptSalesTot.add(lt);
-        else if (lType === 'ZERO_RATED' || lRate === 0) zeroSalesTot = zeroSalesTot.add(lt);
+        else if (lType === 'ZERO_RATED' || lRate.eq(0)) zeroSalesTot = zeroSalesTot.add(lt);
         addBreakdown(
           dt,
           lCode,
@@ -2689,7 +2698,7 @@ async function computeTaxReportInternal(
       }
     } else {
       if (inv.isTaxExempt || tType === 'EXEMPT') exemptSalesTot = exemptSalesTot.add(taxableB);
-      else if (tType === 'ZERO_RATED' || rate === 0) zeroSalesTot = zeroSalesTot.add(taxableB);
+      else if (tType === 'ZERO_RATED' || rate.eq(0)) zeroSalesTot = zeroSalesTot.add(taxableB);
       addBreakdown(
         dt,
         tCode,
@@ -2713,7 +2722,7 @@ async function computeTaxReportInternal(
       partnerOrPayee: inv.customer?.name ?? 'عميل نقدي',
       taxCode: tCode,
       taxType: tType,
-      taxRate: rate,
+      taxRate: rate.toNumber(),
       isTaxInclusive: inv.isTaxInclusive,
       isTaxExempt: inv.isTaxExempt,
       taxableAmount: round2Dec(taxableB),
@@ -2738,7 +2747,7 @@ async function computeTaxReportInternal(
     );
     const taxB = toBaseDecExact(ret.taxAmount, fx);
     const netB = dec(ret.baseNetAmount ?? 0).gt(0) ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
-    const rate = Number(ret.taxRate ?? 0.15);
+    const rate = dec(ret.taxRate ?? '0.15');
     const tCode = ret.taxCode || 'VAT15';
     const tType = ret.taxType || 'VAT';
 
@@ -2764,12 +2773,12 @@ async function computeTaxReportInternal(
         );
         const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
-        const lRate = Number(it.taxRate ?? rate);
+        const lRate = it.taxRate != null ? dec(it.taxRate) : rate;
         const lCode = it.taxCode || tCode;
         const lType = it.taxType || tType;
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? ret.taxName ?? lCode;
         if (it.isTaxExempt || lType === 'EXEMPT') exemptSalesTot = exemptSalesTot.sub(lt);
-        else if (lType === 'ZERO_RATED' || lRate === 0) zeroSalesTot = zeroSalesTot.sub(lt);
+        else if (lType === 'ZERO_RATED' || lRate.eq(0)) zeroSalesTot = zeroSalesTot.sub(lt);
         addBreakdown(
           dt,
           lCode,
@@ -2824,7 +2833,7 @@ async function computeTaxReportInternal(
       partnerOrPayee: ret.customer?.name ?? '',
       taxCode: tCode,
       taxType: tType,
-      taxRate: rate,
+      taxRate: rate.toNumber(),
       isTaxInclusive: ret.isTaxInclusive,
       isTaxExempt: ret.isTaxExempt,
       taxableAmount: round2Dec(negTaxable),
@@ -2848,7 +2857,7 @@ async function computeTaxReportInternal(
     );
     const taxB = toBaseDecExact(inv.taxAmount, fx);
     const netB = dec(inv.baseNetAmount ?? 0).gt(0) ? dec(inv.baseNetAmount) : toBaseDecExact(inv.netAmount, fx);
-    const rate = Number(inv.taxRate ?? 0.15);
+    const rate = dec(inv.taxRate ?? '0.15');
     const tCode = inv.taxCode || 'VAT15';
     const tType = inv.taxType || 'VAT';
 
@@ -2878,12 +2887,12 @@ async function computeTaxReportInternal(
         const lt = toBaseDecExact(lineForeignTaxable, fx);
         const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
-        const lRate = Number(it.taxRate ?? rate);
+        const lRate = it.taxRate != null ? dec(it.taxRate) : rate;
         const lCode = it.taxCode || tCode;
         const lType = it.taxType || tType;
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? inv.taxName ?? lCode;
         if (it.isTaxExempt || lType === 'EXEMPT') exemptPurchTot = exemptPurchTot.add(lt);
-        else if (lType === 'ZERO_RATED' || lRate === 0) zeroPurchTot = zeroPurchTot.add(lt);
+        else if (lType === 'ZERO_RATED' || lRate.eq(0)) zeroPurchTot = zeroPurchTot.add(lt);
         addBreakdown(
           dt,
           lCode,
@@ -2913,7 +2922,7 @@ async function computeTaxReportInternal(
       }
     } else {
       if (inv.isTaxExempt || tType === 'EXEMPT') exemptPurchTot = exemptPurchTot.add(taxableB);
-      else if (tType === 'ZERO_RATED' || rate === 0) zeroPurchTot = zeroPurchTot.add(taxableB);
+      else if (tType === 'ZERO_RATED' || rate.eq(0)) zeroPurchTot = zeroPurchTot.add(taxableB);
       addBreakdown(
         dt,
         tCode,
@@ -2937,7 +2946,7 @@ async function computeTaxReportInternal(
       partnerOrPayee: inv.supplier?.name ?? '',
       taxCode: tCode,
       taxType: tType,
-      taxRate: rate,
+      taxRate: rate.toNumber(),
       isTaxInclusive: inv.isTaxInclusive,
       isTaxExempt: inv.isTaxExempt,
       taxableAmount: round2Dec(taxableB),
@@ -2962,7 +2971,7 @@ async function computeTaxReportInternal(
     );
     const taxB = toBaseDecExact(ret.taxAmount, fx);
     const netB = dec(ret.baseNetAmount ?? 0).gt(0) ? dec(ret.baseNetAmount) : toBaseDecExact(ret.netAmount, fx);
-    const rate = Number(ret.taxRate ?? 0.15);
+    const rate = dec(ret.taxRate ?? '0.15');
     const tCode = ret.taxCode || 'VAT15';
     const tType = ret.taxType || 'VAT';
 
@@ -2988,7 +2997,7 @@ async function computeTaxReportInternal(
         );
         const lTax = toBaseDecExact(it.taxAmount ?? 0, fx);
         sumItemTax = sumItemTax.add(lTax);
-        const lRate = Number(it.taxRate ?? rate);
+        const lRate = it.taxRate != null ? dec(it.taxRate) : rate;
         const lCode = it.taxCode || tCode;
         const lType = it.taxType || tType;
         const lName = (it.taxConfigId ? tcById.get(it.taxConfigId)?.name : null) ?? ret.taxName ?? lCode;
@@ -3046,7 +3055,7 @@ async function computeTaxReportInternal(
       partnerOrPayee: ret.supplier?.name ?? '',
       taxCode: tCode,
       taxType: tType,
-      taxRate: rate,
+      taxRate: rate.toNumber(),
       isTaxInclusive: ret.isTaxInclusive,
       isTaxExempt: ret.isTaxExempt,
       taxableAmount: round2Dec(negTaxable),
@@ -3069,14 +3078,14 @@ async function computeTaxReportInternal(
     );
     const taxB = toBaseDecExact(exp.taxAmount, fx);
     const netB = dec(exp.baseNetAmount ?? 0).gt(0) ? dec(exp.baseNetAmount) : toBaseDecExact(exp.netAmount, fx);
-    const rate = Number(exp.taxRate ?? 0);
+    const rate = dec(exp.taxRate ?? 0);
     const tCode = exp.taxCode || (!isExactZeroDec(taxB) ? 'VAT15' : 'ZERO');
     const tType = exp.taxType || (!isExactZeroDec(taxB) ? 'VAT' : 'ZERO_RATED');
 
     expenseTaxableTot = expenseTaxableTot.add(taxableB);
     expenseInputTax = expenseInputTax.add(taxB);
     if (exp.isTaxExempt || tType === 'EXEMPT') exemptPurchTot = exemptPurchTot.add(taxableB);
-    else if (tType === 'ZERO_RATED' || rate === 0) zeroPurchTot = zeroPurchTot.add(taxableB);
+    else if (tType === 'ZERO_RATED' || rate.eq(0)) zeroPurchTot = zeroPurchTot.add(taxableB);
 
     addBreakdown(
       dt,
@@ -3110,7 +3119,7 @@ async function computeTaxReportInternal(
       partnerOrPayee: exp.payeeName || exp.categoryName,
       taxCode: tCode,
       taxType: tType,
-      taxRate: rate,
+      taxRate: rate.toNumber(),
       isTaxInclusive: exp.isTaxInclusive,
       isTaxExempt: exp.isTaxExempt,
       taxableAmount: round2Dec(taxableB),
@@ -3185,8 +3194,11 @@ async function computeTaxReportInternal(
   const netTaxPayable = netOutputTax.sub(netRecoverableInputTax).add(manualTaxAdjustments);
 
   const netSubledgerTaxByAccount = new Map<number, Prisma.Decimal>();
+  const netAccountTaxByAccount = new Map<number, Prisma.Decimal>();
   for (const [accId, accVal] of byAccount.entries()) {
-    netSubledgerTaxByAccount.set(accId, accVal.grossTax.sub(accVal.returnReduction));
+    const netSub = accVal.grossTax.sub(accVal.returnReduction);
+    netSubledgerTaxByAccount.set(accId, netSub);
+    netAccountTaxByAccount.set(accId, netSub.add(accVal.manualAdj));
   }
 
   const filteredDocs = docRows
@@ -3256,7 +3268,7 @@ async function computeTaxReportInternal(
           taxCode: r.taxCode,
           taxName: r.taxName,
           taxType: r.taxType,
-          taxRate: r.taxRate,
+          taxRate: r.taxRate.toNumber(),
           documentCount: r.count,
           salesTaxableAmount: round2Dec(r.salesTaxable),
           outputTaxAmount: round2Dec(r.outputTax),
@@ -3324,6 +3336,7 @@ async function computeTaxReportInternal(
     netTaxPayableExact: netTaxPayable,
     manualTaxAdjExact: manualTaxAdjustments,
     netSubledgerTaxByAccount,
+    netAccountTaxByAccount,
   };
 }
 
@@ -4434,8 +4447,8 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     }
   }
 
-  // 4. Independent Tax Report exact per-account totals (no snapVal fallback!)
-  const reportExactByAccId = taxInternal.netSubledgerTaxByAccount;
+  // 4. Independent Tax Report exact per-account totals including approved manual adjustments (no snapVal fallback!)
+  const reportExactByAccId = taxInternal.netAccountTaxByAccount;
 
   const accountChecks: any[] = [];
   let outSnapTot = new Prisma.Decimal(0);
@@ -4709,7 +4722,7 @@ export async function getDashboardSummary(rawFilter: ReportFilterInput) {
   });
 
   const docNetDec = (r: { netAmount: any; baseNetAmount: any; exchangeRate: any }) =>
-    Number(r.baseNetAmount ?? 0) > 0 ? dec(r.baseNetAmount) : toBaseDecExact(r.netAmount, r.exchangeRate ?? 1);
+    dec(r.baseNetAmount ?? 0).gt(0) ? dec(r.baseNetAmount) : toBaseDecExact(r.netAmount, r.exchangeRate ?? 1);
   const sumDocDec = (arr: Array<{ netAmount: any; baseNetAmount: any; exchangeRate: any }>) =>
     arr.reduce((s, r) => s.add(docNetDec(r)), new Prisma.Decimal(0));
 
@@ -4840,7 +4853,7 @@ export async function getDashboardSummary(rawFilter: ReportFilterInput) {
         partnerName: g.label,
         invoiceCount: g.count,
         netTotal: g.netAmount,
-        outstandingBalance: Number(c?.currentBalance ?? g.outstandingAmount),
+        outstandingBalance: round2Dec(outDec),
         netTotalDecimal: formatExactDec(netDec),
         outstandingBalanceDecimal: formatExactDec(outDec),
       };

@@ -35,16 +35,23 @@ export function resolveDecInput(
   return dec(fallback);
 }
 
+export function roundMoneyDec(
+  v: number | string | Prisma.Decimal | null | undefined,
+  decimals = 2
+): Prisma.Decimal {
+  const scale = Math.max(0, Math.min(6, decimals));
+  return dec(v).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+}
+
 export function roundMoney(
   v: number | string | Prisma.Decimal | null | undefined,
   decimals = 2
 ): number {
-  const scale = Math.max(0, Math.min(6, decimals));
-  return dec(v).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+  return roundMoneyDec(v, decimals).toNumber();
 }
 
 export function roundFx(v: number | string | Prisma.Decimal | null | undefined): number {
-  return roundMoney(v, 6);
+  return roundMoneyDec(v, 6).toNumber();
 }
 
 export function toBaseDec(
@@ -92,7 +99,7 @@ export function computeTaxAndNetDec(
 
 export function computeTaxAndNet(
   taxableAmount: number | string | Prisma.Decimal,
-  taxRate: number | string | Prisma.Decimal = 0.15,
+  taxRate: number | string | Prisma.Decimal = '0.15',
   decimals = 2
 ): { taxAmount: number; netAmount: number } {
   const { taxAmountDec, netAmountDec } = computeTaxAndNetDec(taxableAmount, taxRate, decimals);
@@ -351,11 +358,12 @@ async function accumulateGlBalanceRow(
   year: number,
   month: number,
   branchId: number | null,
-  d4: number | Prisma.Decimal,
-  c4: number | Prisma.Decimal
+  d4: number | string | Prisma.Decimal,
+  c4: number | string | Prisma.Decimal
 ) {
   const debitDec = dec(d4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
   const creditDec = dec(c4).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+  if (debitDec.eq(0) && creditDec.eq(0)) return;
   const isUnitMock = Boolean((db as unknown as { __isUnitMock?: boolean }).__isUnitMock);
   const rawFn = (db as unknown as { $executeRaw?: Function }).$executeRaw;
   if (
@@ -423,16 +431,27 @@ async function accumulateGlBalanceRow(
         },
       });
       if (updated.count === 0) {
-        await db.glBalance.create({
-          data: {
-            accountId,
-            year,
-            month,
-            branchId,
-            debit: debitDec,
-            credit: creditDec,
-          },
-        });
+        try {
+          await db.glBalance.create({
+            data: {
+              accountId,
+              year,
+              month,
+              branchId,
+              debit: debitDec,
+              credit: creditDec,
+            },
+          });
+        } catch (err: any) {
+          if (err?.code !== 'P2002') throw err;
+          await db.glBalance.updateMany({
+            where: { accountId, year, month, branchId },
+            data: {
+              debit: { increment: debitDec },
+              credit: { increment: creditDec },
+            },
+          });
+        }
       }
       return;
     }
@@ -736,7 +755,7 @@ export async function postSalesInvoice(
       if (!allowNeg && baseQtyDec.gt(stockQtyDec.add(new Prisma.Decimal('0.000001')))) {
         throw new DomainError(
           400,
-          `الرصيد غير كافٍ للصنف (${product.name}) في مستودع (${wh.name}): المتاح ${roundMoney(stock.quantity, 4)} والمطلوب ${roundMoney(baseQtyDec, 4)}`
+          `الرصيد غير كافٍ للصنف (${product.name}) في مستودع (${wh.name}): المتاح ${roundMoneyDec(stock.quantity, 4).toString()} والمطلوب ${roundMoneyDec(baseQtyDec, 4).toString()}`
         );
       }
 

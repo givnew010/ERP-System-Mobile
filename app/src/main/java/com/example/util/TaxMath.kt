@@ -260,10 +260,10 @@ object TaxMath {
     ): Triple<BigDecimal, BigDecimal, BigDecimal> {
         val res = computeLineTax(
             LineTaxInput(
-                quantity = 1.0,
-                price = amount.toDouble(),
+                quantity = 0.0,
+                price = 0.0,
                 discount = 0.0,
-                taxRate = taxRate.toDouble(),
+                taxRate = 0.0,
                 isInclusive = isInclusive,
                 isExempt = isExempt,
                 taxType = taxType,
@@ -375,10 +375,10 @@ object TaxMath {
 
         return computeLineTax(
             LineTaxInput(
-                quantity = retQty.toDouble(),
-                price = returnUnitPrice.toDouble(),
+                quantity = 0.0,
+                price = 0.0,
                 discount = 0.0,
-                taxRate = originalTaxRate.toDouble(),
+                taxRate = 0.0,
                 isInclusive = isInclusive,
                 isExempt = isExempt,
                 taxType = taxType,

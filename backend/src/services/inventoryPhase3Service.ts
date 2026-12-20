@@ -484,12 +484,12 @@ export async function consumeFromBatches(
     const avail = dec(b.remainingQtyBase);
     if (avail.lte(0)) continue;
     const take = avail.gte(remainingNeeded) ? remainingNeeded : avail;
-    const newRem = avail.sub(take).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toNumber();
+    const newRemDec = avail.sub(take).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
     await db.productBatch.update({
       where: { id: b.id },
       data: {
-        remainingQtyBase: newRem,
-        status: newRem <= 0.000001 ? 'DEPLETED' : 'ACTIVE',
+        remainingQtyBase: newRemDec,
+        status: newRemDec.lte(new Prisma.Decimal('0.000001')) ? 'DEPLETED' : 'ACTIVE',
       },
     });
     chunks.push({
@@ -503,7 +503,7 @@ export async function consumeFromBatches(
 
   if (remainingNeeded.gt(new Prisma.Decimal('0.000001'))) {
     const anyExpired = batches.some(
-      (b) => Number(b.remainingQtyBase) > 0 && b.expiryDate && classifyExpiry(b.expiryDate, policy.expiryWarningDays, todayIso).level === 'EXPIRED'
+      (b) => dec(b.remainingQtyBase).gt(0) && b.expiryDate && classifyExpiry(b.expiryDate, policy.expiryWarningDays, todayIso).level === 'EXPIRED'
     );
     if ((params.trackBatch || params.trackExpiry) && policy.enforceBatchOnTracked) {
       throw new DomainError(
@@ -538,19 +538,16 @@ export async function getWarehousesDto(allowedBranchId: number | null) {
     orderBy: { id: 'desc' },
   });
 
+  const ZERO = new Prisma.Decimal(0);
+  const MIN_NON_ZERO = new Prisma.Decimal('0.0001');
   return warehouses.map((w) => {
-    const totalQuantity = roundMoney(
-      w.stock.reduce((s, st) => s + Number(st.quantity), 0),
-      4
-    );
-    const totalValuation = roundMoney(
-      w.stock.reduce((s, st) => {
-        const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
-        const avg = Number(st.avgCostBase) > 0 ? Number(st.avgCostBase) : Number(base?.costPrice ?? 0);
-        return s + Number(st.quantity) * avg;
-      }, 0),
-      2
-    );
+    const totalQuantityDec = w.stock.reduce((s, st) => s.add(dec(st.quantity)), ZERO);
+    const totalValuationDec = w.stock.reduce((s, st) => {
+      const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
+      const avgRaw = dec(st.avgCostBase ?? 0);
+      const avgDec = avgRaw.gt(0) ? avgRaw : dec(base?.costPrice ?? 0);
+      return s.add(dec(st.quantity).mul(avgDec));
+    }, ZERO);
     return {
       id: w.id,
       no: w.no,
@@ -562,9 +559,9 @@ export async function getWarehousesDto(allowedBranchId: number | null) {
       isActive: w.isActive,
       branchId: w.branchId,
       branchName: w.branch?.name ?? null,
-      totalProducts: w.stock.filter((st) => Math.abs(Number(st.quantity)) > 0.0001).length,
-      totalQuantity,
-      totalValuation,
+      totalProducts: w.stock.filter((st) => dec(st.quantity).abs().gt(MIN_NON_ZERO)).length,
+      totalQuantity: roundMoney(totalQuantityDec, 4),
+      totalValuation: roundMoney(totalValuationDec, 2),
     };
   });
 }
@@ -584,22 +581,33 @@ export async function getWarehouseDetails(warehouseId: number) {
     },
   });
 
+  const ZERO = new Prisma.Decimal(0);
+  const MIN_NON_ZERO = new Prisma.Decimal('0.0001');
+  let totalQuantityDec = ZERO;
+  let totalValuationDec = ZERO;
+  let totalProducts = 0;
+
   const items = stocks.map((st) => {
     const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
-    const avg = Number(st.avgCostBase) > 0 ? Number(st.avgCostBase) : Number(base?.costPrice ?? 0);
-    const totalValue = roundMoney(Number(st.quantity) * avg, 2);
-    const minLevel = Number(st.product.minStockLevel);
+    const qtyDec = dec(st.quantity);
+    const avgRaw = dec(st.avgCostBase ?? 0);
+    const avgDec = avgRaw.gt(0) ? avgRaw : dec(base?.costPrice ?? 0);
+    const totalValueDec = qtyDec.mul(avgDec);
+    const minLevelDec = dec(st.product.minStockLevel ?? 0);
+    totalQuantityDec = totalQuantityDec.add(qtyDec);
+    totalValuationDec = totalValuationDec.add(totalValueDec);
+    if (qtyDec.abs().gt(MIN_NON_ZERO)) totalProducts++;
     return {
       productId: st.productId,
       productNo: st.product.no,
       productName: st.product.name,
       barcode: st.product.barcode,
       baseUnitName: base?.unit?.name ?? 'حبة',
-      quantityBase: roundMoney(Number(st.quantity), st.product.unitPrecision),
-      avgCostBase: roundMoney(avg, 4),
-      totalValue,
-      minStockLevel: minLevel,
-      isLowStock: Number(st.quantity) <= minLevel,
+      quantityBase: roundMoney(qtyDec, st.product.unitPrecision),
+      avgCostBase: roundMoney(avgDec, 4),
+      totalValue: roundMoney(totalValueDec, 2),
+      minStockLevel: minLevelDec.toNumber(),
+      isLowStock: qtyDec.lte(minLevelDec),
     };
   });
 
@@ -617,9 +625,9 @@ export async function getWarehouseDetails(warehouseId: number) {
       isActive: wh.isActive,
       branchId: wh.branchId,
       branchName: wh.branch?.name ?? null,
-      totalProducts: items.filter((i) => Math.abs(i.quantityBase) > 0.0001).length,
-      totalQuantity: roundMoney(items.reduce((s, i) => s + i.quantityBase, 0), 4),
-      totalValuation: roundMoney(items.reduce((s, i) => s + i.totalValue, 0), 2),
+      totalProducts,
+      totalQuantity: roundMoney(totalQuantityDec, 4),
+      totalValuation: roundMoney(totalValuationDec, 2),
     },
     items,
     recentMovements: movements.slice(0, 50),
@@ -755,14 +763,17 @@ export async function getProductStockDetails(productId: number) {
 
   const warehouseStocks = product.productStock.map((st) => {
     const base = st.productUnits.find((u) => u.isBaseUnit) ?? st.productUnits[0];
-    const avg = Number(st.avgCostBase) > 0 ? Number(st.avgCostBase) : Number(base?.costPrice ?? 0);
+    const qtyDec = dec(st.quantity);
+    const avgRaw = dec(st.avgCostBase ?? 0);
+    const avgDec = avgRaw.gt(0) ? avgRaw : dec(base?.costPrice ?? 0);
+    const totalValueDec = qtyDec.mul(avgDec);
     return {
       stockId: st.id,
       warehouseId: st.warehouseId,
       warehouseName: st.warehouse.name,
-      quantity: roundMoney(Number(st.quantity), product.unitPrecision),
-      avgCostBase: roundMoney(avg, 4),
-      totalValue: roundMoney(Number(st.quantity) * avg, 2),
+      quantity: roundMoney(qtyDec, product.unitPrecision),
+      avgCostBase: roundMoney(avgDec, 4),
+      totalValue: roundMoney(totalValueDec, 2),
       isActiveWarehouse: st.warehouse.isActive,
     };
   });

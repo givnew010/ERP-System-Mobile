@@ -2080,7 +2080,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val netRecoverableInputTaxExact: BigDecimal,
         val netTaxPayableExact: BigDecimal,
         val manualTaxAdjExact: BigDecimal,
-        val netSubledgerTaxByAccount: Map<Int, BigDecimal>
+        val netSubledgerTaxByAccount: Map<Int, BigDecimal>,
+        val netAccountTaxByAccount: Map<Int, BigDecimal>
     )
 
     suspend fun getTaxReport(rawFilter: ReportFilterRequest): TaxReportDto =
@@ -2593,8 +2594,11 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val netTaxPayable = netOutputTax.subtract(netRecoverableInputTax).add(manualTaxAdj)
 
         val netSubledgerByAcc = HashMap<Int, BigDecimal>()
+        val netAccountTaxByAcc = HashMap<Int, BigDecimal>()
         for ((accId, accVal) in byAccountMap) {
-            netSubledgerByAcc[accId] = accVal.grossTax.subtract(accVal.returnReduction)
+            val netSub = accVal.grossTax.subtract(accVal.returnReduction)
+            netSubledgerByAcc[accId] = netSub
+            netAccountTaxByAcc[accId] = netSub.add(accVal.manualAdj)
         }
 
         val filteredDocRows = docRows.filter { r ->
@@ -2715,7 +2719,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
             netRecoverableInputTaxExact = netRecoverableInputTax,
             netTaxPayableExact = netTaxPayable,
             manualTaxAdjExact = manualTaxAdj,
-            netSubledgerTaxByAccount = netSubledgerByAcc
+            netSubledgerTaxByAccount = netSubledgerByAcc,
+            netAccountTaxByAccount = netAccountTaxByAcc
         )
     }
 
@@ -3650,8 +3655,8 @@ class ReportingEngine(private val engine: AccountingEngine) {
         )
         val tbExactByAccId = tbInternal.exactByAccountId
 
-        // 4. Independent Tax Report exact per-account totals (no snapVal fallback!)
-        val reportExactByAccId = taxInternal.netSubledgerTaxByAccount
+        // 4. Independent Tax Report exact per-account totals including approved manual adjustments once (no snapVal fallback!)
+        val reportExactByAccId = taxInternal.netAccountTaxByAccount
 
         val accountChecks = mutableListOf<TaxReconciliationAccountCheckDto>()
         var outSnapTot = BigDecimal.ZERO

@@ -11,6 +11,14 @@ data class PrecisionInvoiceTotals(
     val netAmount: Double
 )
 
+data class PrecisionInvoiceTotalsBd(
+    val totalAmount: BigDecimal,
+    val discountTotal: BigDecimal,
+    val taxableAmount: BigDecimal,
+    val taxAmount: BigDecimal,
+    val netAmount: BigDecimal
+)
+
 object MoneyMath {
     private val ZERO = BigDecimal.ZERO
     private val DEFAULT_TAX_RATE = BigDecimal("0.15")
@@ -144,8 +152,8 @@ object MoneyMath {
     }
 
     fun toBase(foreignAmount: Double, exchangeRate: Double, baseDecimals: Int = 2): Double {
-        val rate = if (exchangeRate <= 0.0 || exchangeRate.isNaN() || exchangeRate.isInfinite()) 1.0 else exchangeRate
-        return multiply(foreignAmount, rate, baseDecimals)
+        val rateBd = if (exchangeRate <= 0.0 || exchangeRate.isNaN() || exchangeRate.isInfinite()) BigDecimal.ONE else bdExact(exchangeRate)
+        return toBase(bdExact(foreignAmount), rateBd, baseDecimals).toDouble()
     }
 
     fun sum(values: Iterable<Double>, decimals: Int = 2): Double {
@@ -173,31 +181,62 @@ object MoneyMath {
         return bdExact(value).setScale(scale, RoundingMode.HALF_UP).compareTo(ZERO.setScale(scale, RoundingMode.HALF_UP)) > 0
     }
 
+    fun computeInvoiceTotalsBd(
+        lines: List<Triple<BigDecimal, BigDecimal, BigDecimal>>, // quantity, price, discount
+        taxRate: BigDecimal = DEFAULT_TAX_RATE,
+        decimals: Int = 2
+    ): PrecisionInvoiceTotalsBd {
+        val scale = decimals.coerceIn(0, 6)
+        var gross = ZERO
+        var disc = ZERO
+        for ((qty, price, d) in lines) {
+            gross = gross.add(qty.multiply(price))
+            disc = disc.add(d)
+        }
+        val roundedGross = gross.setScale(scale, RoundingMode.HALF_UP)
+        val roundedDisc = disc.setScale(scale, RoundingMode.HALF_UP)
+        val taxable = roundedGross.subtract(roundedDisc).max(ZERO)
+        val tax = taxable.multiply(taxRate).setScale(scale, RoundingMode.HALF_UP)
+        val net = taxable.add(tax).setScale(scale, RoundingMode.HALF_UP)
+        return PrecisionInvoiceTotalsBd(
+            totalAmount = roundedGross,
+            discountTotal = roundedDisc,
+            taxableAmount = taxable,
+            taxAmount = tax,
+            netAmount = net
+        )
+    }
+
     fun computeInvoiceTotals(
         lines: List<Triple<Double, Double, Double>>, // quantity, price, discount
         taxRate: Double = 0.15,
         decimals: Int = 2
     ): PrecisionInvoiceTotals {
-        val scale = decimals.coerceIn(0, 6)
-        var gross = ZERO
-        var disc = ZERO
-        for ((qty, price, d) in lines) {
-            gross = gross.add(bd(qty).multiply(bd(price)))
-            disc = disc.add(bd(d))
-        }
-        val roundedGross = gross.setScale(scale, RoundingMode.HALF_UP)
-        val roundedDisc = disc.setScale(scale, RoundingMode.HALF_UP)
-        val taxable = roundedGross.subtract(roundedDisc).max(ZERO)
         val rateBd = if (taxRate == 0.15) DEFAULT_TAX_RATE else bd(taxRate)
-        val tax = taxable.multiply(rateBd).setScale(scale, RoundingMode.HALF_UP)
-        val net = taxable.add(tax).setScale(scale, RoundingMode.HALF_UP)
-        return PrecisionInvoiceTotals(
-            totalAmount = roundedGross.toDouble(),
-            discountTotal = roundedDisc.toDouble(),
-            taxableAmount = taxable.toDouble(),
-            taxAmount = tax.toDouble(),
-            netAmount = net.toDouble()
+        val bdTotals = computeInvoiceTotalsBd(
+            lines = lines.map { (qty, price, d) -> Triple(bd(qty), bd(price), bd(d)) },
+            taxRate = rateBd,
+            decimals = decimals
         )
+        return PrecisionInvoiceTotals(
+            totalAmount = bdTotals.totalAmount.toDouble(),
+            discountTotal = bdTotals.discountTotal.toDouble(),
+            taxableAmount = bdTotals.taxableAmount.toDouble(),
+            taxAmount = bdTotals.taxAmount.toDouble(),
+            netAmount = bdTotals.netAmount.toDouble()
+        )
+    }
+
+    fun computeTaxAndNetBd(
+        taxableAmount: BigDecimal,
+        taxRate: BigDecimal = DEFAULT_TAX_RATE,
+        decimals: Int = 2
+    ): Pair<BigDecimal, BigDecimal> {
+        val scale = decimals.coerceIn(0, 6)
+        val taxable = taxableAmount.max(ZERO).setScale(scale, RoundingMode.HALF_UP)
+        val tax = taxable.multiply(taxRate).setScale(scale, RoundingMode.HALF_UP)
+        val net = taxable.add(tax).setScale(scale, RoundingMode.HALF_UP)
+        return tax to net
     }
 
     fun computeTaxAndNet(
@@ -205,11 +244,8 @@ object MoneyMath {
         taxRate: Double = 0.15,
         decimals: Int = 2
     ): Pair<Double, Double> {
-        val scale = decimals.coerceIn(0, 6)
-        val taxable = bd(taxableAmount).max(ZERO).setScale(scale, RoundingMode.HALF_UP)
         val rateBd = if (taxRate == 0.15) DEFAULT_TAX_RATE else bd(taxRate)
-        val tax = taxable.multiply(rateBd).setScale(scale, RoundingMode.HALF_UP)
-        val net = taxable.add(tax).setScale(scale, RoundingMode.HALF_UP)
+        val (tax, net) = computeTaxAndNetBd(bd(taxableAmount), rateBd, decimals)
         return tax.toDouble() to net.toDouble()
     }
 }
