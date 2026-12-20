@@ -203,9 +203,18 @@ class BranchResolver(
                                 issueCode = origRes.issueCode
                             )
                         } else {
-                            val docBranch = origRes.effectiveBranchId
+                            val isOrigMultiBranchSplit = orig.id in multiBranchJeIds &&
+                                origRes.docBranchId == null &&
+                                !origRes.hasBranchConflict
+                            val isMultiBranchPair = isOrigMultiBranchSplit && je.id in multiBranchJeIds
+                            val docBranch = if (isMultiBranchPair) null else origRes.effectiveBranchId
                             val headerBranch = je.branchId
-                            val conflict = headerBranch != null && docBranch != null && headerBranch != docBranch
+                            val headerMismatch = isMultiBranchPair &&
+                                headerBranch != null &&
+                                origRes.headerBranchId != null &&
+                                headerBranch != origRes.headerBranchId
+                            val conflict = headerMismatch ||
+                                (headerBranch != null && docBranch != null && headerBranch != docBranch)
                             val effective = if (conflict) null else (headerBranch ?: docBranch)
                             val issue = when {
                                 conflict -> BranchIssueCode.BRANCH_CONFLICT

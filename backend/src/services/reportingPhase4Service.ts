@@ -41,6 +41,7 @@ export interface ReportFilterInput {
   paymentMethod?: string | null;
   status?: string | null;
   taxConfigId?: number | null;
+  currencyId?: number | null;
   includeZeroBalances?: boolean;
   search?: string | null;
   sortBy?: string | null;
@@ -97,6 +98,7 @@ async function normalizeFilter(raw: ReportFilterInput) {
     paymentMethod: raw.paymentMethod?.trim() || null,
     status: raw.status?.trim() || null,
     taxConfigId: raw.taxConfigId ?? null,
+    currencyId: raw.currencyId ?? null,
     includeZeroBalances: Boolean(raw.includeZeroBalances),
     search: raw.search?.trim() || null,
     sortBy: raw.sortBy?.trim() || null,
@@ -211,6 +213,7 @@ async function computeTrialBalanceInternal(
           sourceId: true,
           branchId: true,
           reversalOfId: true,
+          currencyId: true,
         },
       },
     },
@@ -222,6 +225,9 @@ async function computeTrialBalanceInternal(
   const perC = new Map<number, Prisma.Decimal>();
 
   for (const l of lines) {
+    if (filter.currencyId != null && (l.currencyId ?? l.journalEntry.currencyId) !== filter.currencyId) {
+      continue;
+    }
     if (filter.branchId && resolver) {
       const lineRes = resolver.resolveJournalLine(l, l.journalEntry);
       if (lineRes.effectiveBranchId !== filter.branchId) continue;
@@ -2445,6 +2451,7 @@ async function computeTaxReportInternal(
           status: 'posted',
           ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
           ...(filter.customerId ? { customerId: filter.customerId } : {}),
+          ...(filter.currencyId ? { currencyId: filter.currencyId } : {}),
         },
         include: { customer: true, items: true },
       }),
@@ -2453,6 +2460,7 @@ async function computeTaxReportInternal(
           status: 'posted',
           ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
           ...(filter.customerId ? { customerId: filter.customerId } : {}),
+          ...(filter.currencyId ? { currencyId: filter.currencyId } : {}),
         },
         include: { customer: true, items: true },
       }),
@@ -2461,6 +2469,7 @@ async function computeTaxReportInternal(
           status: 'posted',
           ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
           ...(filter.supplierId ? { supplierId: filter.supplierId } : {}),
+          ...(filter.currencyId ? { currencyId: filter.currencyId } : {}),
         },
         include: { supplier: true, items: true },
       }),
@@ -2469,6 +2478,7 @@ async function computeTaxReportInternal(
           status: 'posted',
           ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
           ...(filter.supplierId ? { supplierId: filter.supplierId } : {}),
+          ...(filter.currencyId ? { currencyId: filter.currencyId } : {}),
         },
         include: { supplier: true, items: true },
       }),
@@ -2478,6 +2488,7 @@ async function computeTaxReportInternal(
             where: {
               status: 'posted',
               ...(filter.fromDate || filter.toDate ? { date: dateFilter } : {}),
+              ...(filter.currencyId ? { currencyId: filter.currencyId } : {}),
             },
           }),
       prisma.journalEntry.findMany({
@@ -3153,6 +3164,7 @@ async function computeTaxReportInternal(
     }
     for (const ml of je.lines ?? []) {
       if (!allTaxSet.has(ml.accountId)) continue;
+      if (filter.currencyId != null && (ml.currencyId ?? je.currencyId) !== filter.currencyId) continue;
       if (filter.branchId != null) {
         const lineRes = resolver.resolveJournalLine(ml, je);
         if (lineRes.effectiveBranchId !== filter.branchId) continue;
@@ -3346,7 +3358,18 @@ export async function getTaxReport(rawFilter: ReportFilterInput) {
 }
 
 export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
-  const filter = await normalizeFilter(rawFilter);
+  const normalizedFilter = await normalizeFilter(rawFilter);
+  const filter = {
+    ...normalizedFilter,
+    customerId: null,
+    supplierId: null,
+    accountId: null,
+    productId: null,
+    paymentMethod: null,
+    status: null,
+    taxConfigId: null,
+    search: null,
+  };
   const { whById, resolver } = await resolveAllowedWarehouses(filter.branchId, filter.warehouseId);
   const taxInternal = await computeTaxReportInternal({ ...filter, page: 1, pageSize: 500 }, resolver);
   const taxReport = taxInternal.dto;
@@ -3355,6 +3378,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   if (filter.fromDate) dateFilter.gte = toUtcDateOnly(filter.fromDate);
   if (filter.toDate) dateFilter.lte = toUtcDateOnly(filter.toDate);
   const hasDateFilter = Boolean(filter.fromDate || filter.toDate);
+  const currencyWhere = filter.currencyId ? { currencyId: filter.currencyId } : {};
 
   const [taxConfigs, sysOutMap, sysInMap, allAccounts, sales, sRets, purchs, pRets, exps, allNonDraftJes, financialPeriods] =
     await Promise.all([
@@ -3363,23 +3387,23 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
       prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.TAX_INPUT } }),
       prisma.account.findMany({ include: { systemAccountMap: true } }),
       prisma.invoiceSales.findMany({
-        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}) },
+        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}), ...currencyWhere },
         include: { items: true },
       }),
       prisma.salesReturn.findMany({
-        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}) },
+        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}), ...currencyWhere },
         include: { items: true },
       }),
       prisma.invoicePurchase.findMany({
-        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}) },
+        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}), ...currencyWhere },
         include: { items: true },
       }),
       prisma.purchaseReturn.findMany({
-        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}) },
+        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}), ...currencyWhere },
         include: { items: true },
       }),
       prisma.expense.findMany({
-        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}) },
+        where: { status: 'posted', ...(hasDateFilter ? { date: dateFilter } : {}), ...currencyWhere },
       }),
       prisma.journalEntry.findMany({
         where: { status: { in: ['posted', 'reversed'] } },
@@ -3532,12 +3556,16 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   for (const je of periodJes) {
     const dt = formatDateIso(je.date);
     const lines = je.lines ?? [];
-    const taxTouchLines = lines.filter((l) => allTaxIdSet.has(l.accountId));
+    const taxTouchLines = lines.filter(
+      (l) =>
+        allTaxIdSet.has(l.accountId) &&
+        (filter.currencyId == null || (l.currencyId ?? je.currencyId) === filter.currencyId)
+    );
     const jeRes = jeBranchResAll.get(je.id);
     const isBrokenTaxReversal =
       jeRes?.issueCode != null &&
       brokenIssueCodes.has(jeRes.issueCode) &&
-      (taxTouchLines.length > 0 || chainTouchesTax(je));
+      (taxTouchLines.length > 0 || (filter.currencyId == null && chainTouchesTax(je)));
     if (taxTouchLines.length === 0 && !isBrokenTaxReversal) continue;
 
     const lineResPairs = taxTouchLines.map((l) => ({
@@ -4266,6 +4294,7 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     const jeRes = jeBranchResAll.get(je.id) ?? resolver.resolveJournalEntry(je);
     const scopedTaxLines = (je.lines ?? []).filter((l) => {
       if (!allTaxIdSet.has(l.accountId)) return false;
+      if (filter.currencyId != null && (l.currencyId ?? je.currencyId) !== filter.currencyId) return false;
       if (filter.branchId != null) {
         const lineRes = resolver.resolveJournalLine(l, je);
         if (lineRes.effectiveBranchId !== filter.branchId) return false;
@@ -4413,11 +4442,39 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
   const glBalanceByAcc = new Map<number, Prisma.Decimal>();
   const monthRanges = isFullMonthRange(filter.fromDate, filter.toDate);
   const glBalanceCheckSupported = true;
+  let branchGlBucketMismatch = false;
+  if (
+    filter.branchId != null &&
+    monthRanges &&
+    monthRanges.length > 0 &&
+    !filter.warehouseId &&
+    !filter.currencyId
+  ) {
+    const monthKeySetCheck = new Set(monthRanges.map((m) => `${m.year}-${m.month}`));
+    for (const je of periodJes) {
+      const jeDate = formatDateIso(je.date);
+      const [jy, jm] = jeDate.split('-').map(Number);
+      if (!jy || !jm || !monthKeySetCheck.has(`${jy}-${jm}`)) continue;
+      for (const l of je.lines ?? []) {
+        if (!allTaxIdSet.has(l.accountId)) continue;
+        const rawBucketBranch = l.branchId ?? je.branchId ?? null;
+        const lineRes = resolver.resolveJournalLine(l, je);
+        const rawInBranch = rawBucketBranch === filter.branchId;
+        const resolvedInBranch = lineRes.effectiveBranchId === filter.branchId;
+        if (rawInBranch !== resolvedInBranch || lineRes.hasAnyConflict) {
+          branchGlBucketMismatch = true;
+          break;
+        }
+      }
+      if (branchGlBucketMismatch) break;
+    }
+  }
   const glBalanceCheckApplied = Boolean(
     monthRanges &&
       monthRanges.length > 0 &&
-      !filter.branchId &&
       !filter.warehouseId &&
+      !filter.currencyId &&
+      !(filter.branchId != null && (branchGlBucketMismatch || branchConflictCount > 0 || brokenReversalCount > 0)) &&
       typeof (prisma as any).glBalance?.findMany === 'function'
   );
   const glBalanceCheckStatus: 'APPLIED' | 'SKIPPED_PARTIAL_OR_BRANCH_FILTER' = glBalanceCheckApplied
@@ -4425,18 +4482,25 @@ export async function getTaxReconciliationReport(rawFilter: ReportFilterInput) {
     : 'SKIPPED_PARTIAL_OR_BRANCH_FILTER';
   const glBalanceSkippedReason: string | null = glBalanceCheckApplied
     ? null
-    : filter.branchId || filter.warehouseId
-    ? 'جدول الأرصدة الشهرية GlBalance غير مفعل عند التصفية بفرع أو مستودع محدد لتفادي خلط أرصدة السطور متعددة الفروع'
-    : 'جدول الأرصدة الشهرية GlBalance ينطبق فقط على فترات الأشهر الميلادية الكاملة';
-  if (glBalanceCheckApplied && monthRanges) {
+    : filter.currencyId != null
+    ? 'جدول الأرصدة الشهرية GlBalance يخزن القيم بالعملة الأساسية فقط ولا يدعم التصفية بعملة محددة'
+    : filter.warehouseId != null
+    ? 'جدول الأرصدة الشهرية GlBalance غير مفعل عند التصفية بمستودع محدد'
+    : !monthRanges || monthRanges.length === 0
+    ? 'جدول الأرصدة الشهرية GlBalance ينطبق فقط على فترات الأشهر الميلادية الكاملة'
+    : 'تعذر التحقق من جدول الأرصدة الشهرية GlBalance لهذا الفرع لوجود قيود ضريبية لا يطابق فرعها الخام فرعها المحلول أو تتضمن تعارضاً/سلسلة عكس معطوبة';
+  if (glBalanceCheckApplied && monthRanges && allTaxAccIds.length > 0) {
     const monthKeySet = new Set(monthRanges.map((m) => `${m.year}-${m.month}`));
     const glTableRows = await prisma.glBalance.findMany({
       where: {
         accountId: { in: allTaxAccIds },
+        ...(filter.branchId != null ? { branchId: filter.branchId } : {}),
+        OR: monthRanges.map((m) => ({ year: m.year, month: m.month })),
       },
     });
     for (const row of glTableRows) {
       if (!monthKeySet.has(`${row.year}-${row.month}`)) continue;
+      if (filter.branchId != null && row.branchId !== filter.branchId) continue;
       const acc = accById.get(row.accountId);
       if (!acc) continue;
       const mov =

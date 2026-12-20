@@ -328,8 +328,21 @@ export class BackendBranchResolver {
                 issueCode: origRes.issueCode,
               };
             } else {
-              const docBranch = origRes.effectiveBranchId;
-              const conflict = headerBranch != null && docBranch != null && headerBranch !== docBranch;
+              const isOrigMultiBranchSplit =
+                this.multiBranchJeIds.has(orig.id) &&
+                origRes.docBranchId == null &&
+                !origRes.hasBranchConflict;
+              const isMultiBranchPair =
+                isOrigMultiBranchSplit && this.multiBranchJeIds.has(je.id);
+              const docBranch = isMultiBranchPair ? null : origRes.effectiveBranchId;
+              const headerMismatch =
+                isMultiBranchPair &&
+                headerBranch != null &&
+                origRes.headerBranchId != null &&
+                headerBranch !== origRes.headerBranchId;
+              const conflict =
+                headerMismatch ||
+                (headerBranch != null && docBranch != null && headerBranch !== docBranch);
               const effective = conflict ? null : headerBranch ?? docBranch;
               const issue: BranchIssueCodeType | null = conflict
                 ? BranchIssueCode.BRANCH_CONFLICT

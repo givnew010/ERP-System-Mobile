@@ -78,6 +78,7 @@ async function buildFilterFromQuery(req: Request, res: Response): Promise<Report
     paymentMethod: typeof req.query.paymentMethod === 'string' ? req.query.paymentMethod : null,
     status: typeof req.query.status === 'string' ? req.query.status : null,
     taxConfigId: optInt(req.query.taxConfigId, 'إعداد الضريبة'),
+    currencyId: optInt(req.query.currencyId, 'العملة'),
     includeZeroBalances: String(req.query.includeZeroBalances ?? '').toLowerCase() === 'true',
     search: typeof req.query.search === 'string' ? req.query.search : null,
     sortBy: typeof req.query.sortBy === 'string' ? req.query.sortBy : null,

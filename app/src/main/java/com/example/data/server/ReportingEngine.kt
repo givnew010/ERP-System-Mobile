@@ -182,6 +182,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
         for (line in allLines) {
             val je = jesById[line.journalEntryId] ?: continue
+            if (filter.currencyId != null && line.currencyId != filter.currencyId) continue
             if (filter.branchId != null && resolver!!.resolveJournalLine(line, je).effectiveBranchId != filter.branchId) continue
             val d = MoneyMath.bdExact(line.debit)
             val c = MoneyMath.bdExact(line.credit)
@@ -2198,6 +2199,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (filter.toDate != null && inv.date > filter.toDate) continue
             if (!bCtx.matchesBranch(inv.branchId, inv.warehouseId)) continue
             if (filter.customerId != null && inv.customerId != filter.customerId) continue
+            if (filter.currencyId != null && inv.currencyId != filter.currencyId) continue
 
             val fx = inv.exchangeRate
             val taxableF = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
@@ -2277,6 +2279,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val retBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: fallbackSaleBranch
             if (!bCtx.matchesBranch(retBranch, ret.warehouseId)) continue
             if (filter.customerId != null && ret.customerId != filter.customerId) continue
+            if (filter.currencyId != null && ret.currencyId != filter.currencyId) continue
 
             val fx = ret.exchangeRate
             val taxableB = toBaseBdExact(if (ret.taxableAmount > BigDecimal.ZERO || ret.isTaxInclusive) ret.taxableAmount else ret.totalAmount, fx)
@@ -2348,6 +2351,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (filter.toDate != null && inv.date > filter.toDate) continue
             if (!bCtx.matchesBranch(inv.branchId, inv.warehouseId)) continue
             if (filter.supplierId != null && inv.supplierId != filter.supplierId) continue
+            if (filter.currencyId != null && inv.currencyId != filter.currencyId) continue
 
             val fx = inv.exchangeRate
             val taxableF = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
@@ -2427,6 +2431,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val retBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: fallbackPurchBranch
             if (!bCtx.matchesBranch(retBranch, ret.warehouseId)) continue
             if (filter.supplierId != null && ret.supplierId != filter.supplierId) continue
+            if (filter.currencyId != null && ret.currencyId != filter.currencyId) continue
 
             val fx = ret.exchangeRate
             val taxableB = toBaseBdExact(if (ret.taxableAmount > BigDecimal.ZERO || ret.isTaxInclusive) ret.taxableAmount else ret.totalAmount, fx)
@@ -2496,6 +2501,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (filter.toDate != null && exp.date > filter.toDate) continue
             if (filter.branchId != null && exp.branchId != filter.branchId) continue
             if (filter.customerId != null || filter.supplierId != null) continue
+            if (filter.currencyId != null && exp.currencyId != filter.currencyId) continue
 
             val fx = exp.exchangeRate
             val taxableB = toBaseBdExact(if (exp.taxableAmount > BigDecimal.ZERO || exp.isTaxInclusive) exp.taxableAmount else exp.amount, fx)
@@ -2556,6 +2562,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         var manualTaxAdj = BigDecimal.ZERO
         for (jl in allLines) {
             val je = manualJesById[jl.journalEntryId] ?: continue
+            if (filter.currencyId != null && jl.currencyId != filter.currencyId) continue
             if (filter.branchId != null && bCtx.resolver.resolveJournalLine(jl, je).effectiveBranchId != filter.branchId) {
                 continue
             }
@@ -2725,7 +2732,16 @@ class ReportingEngine(private val engine: AccountingEngine) {
     }
 
     suspend fun getTaxReconciliationReport(rawFilter: ReportFilterRequest): TaxReconciliationReportDto {
-        val filter = normalizeFilter(rawFilter)
+        val filter = normalizeFilter(rawFilter).copy(
+            customerId = null,
+            supplierId = null,
+            accountId = null,
+            productId = null,
+            paymentMethod = null,
+            status = null,
+            taxConfigId = null,
+            search = null
+        )
         val bCtx = buildBranchContext(filter.branchId, filter.warehouseId)
         val taxInternal = computeTaxReportInternal(filter.copy(page = 1, pageSize = 500), bCtx)
         val taxReport = taxInternal.dto
@@ -2875,10 +2891,13 @@ class ReportingEngine(private val engine: AccountingEngine) {
 
         for (je in allPeriodNonDraftJes) {
             val lines = allJeLines[je.id].orEmpty()
-            val taxTouchLines = lines.filter { it.accountId in allTaxAccountSet }
+            val taxTouchLines = lines.filter {
+                it.accountId in allTaxAccountSet &&
+                    (filter.currencyId == null || it.currencyId == filter.currencyId)
+            }
             val jeRes = jeBranchResAll[je.id]
             val isBrokenTaxReversal = jeRes?.issueCode in brokenIssueCodes &&
-                (taxTouchLines.isNotEmpty() || chainTouchesTax(je))
+                (taxTouchLines.isNotEmpty() || (filter.currencyId == null && chainTouchesTax(je)))
             if (taxTouchLines.isEmpty() && !isBrokenTaxReversal) continue
 
             val lineResPairs = taxTouchLines.map { l -> l to bCtx.resolver.resolveJournalLine(l, je) }
@@ -3134,6 +3153,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (inv.status != "posted") continue
             if (filter.fromDate != null && inv.date < filter.fromDate) continue
             if (filter.toDate != null && inv.date > filter.toDate) continue
+            if (filter.currencyId != null && inv.currencyId != filter.currencyId) continue
             val docBranch = bCtx.resolveDocBranch(inv.branchId, inv.warehouseId)
             val fx = inv.exchangeRate
             val baseTax = toBaseBdExact(inv.taxAmount, fx)
@@ -3197,6 +3217,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (ret.status != "posted") continue
             if (filter.fromDate != null && ret.date < filter.fromDate) continue
             if (filter.toDate != null && ret.date > filter.toDate) continue
+            if (filter.currencyId != null && ret.currencyId != filter.currencyId) continue
             val fallbackSaleBranch = salesById[ret.saleId]?.let { s -> bCtx.resolveDocBranch(s.branchId, s.warehouseId) }
             val docBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: fallbackSaleBranch
             val fx = ret.exchangeRate
@@ -3260,6 +3281,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (inv.status != "posted") continue
             if (filter.fromDate != null && inv.date < filter.fromDate) continue
             if (filter.toDate != null && inv.date > filter.toDate) continue
+            if (filter.currencyId != null && inv.currencyId != filter.currencyId) continue
             val docBranch = bCtx.resolveDocBranch(inv.branchId, inv.warehouseId)
             val fx = inv.exchangeRate
             val baseTax = toBaseBdExact(inv.taxAmount, fx)
@@ -3323,6 +3345,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (ret.status != "posted") continue
             if (filter.fromDate != null && ret.date < filter.fromDate) continue
             if (filter.toDate != null && ret.date > filter.toDate) continue
+            if (filter.currencyId != null && ret.currencyId != filter.currencyId) continue
             val fallbackPurchBranch = purchById[ret.purchaseId]?.let { p -> bCtx.resolveDocBranch(p.branchId, p.warehouseId) }
             val docBranch = bCtx.resolveDocBranch(ret.branchId, ret.warehouseId) ?: fallbackPurchBranch
             val fx = ret.exchangeRate
@@ -3386,6 +3409,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             if (exp.status != "posted") continue
             if (filter.fromDate != null && exp.date < filter.fromDate) continue
             if (filter.toDate != null && exp.date > filter.toDate) continue
+            if (filter.currencyId != null && exp.currencyId != filter.currencyId) continue
             val docBranch = exp.branchId
             val baseTax = toBaseBdExact(exp.taxAmount, exp.exchangeRate)
             if (filter.branchId != null && exp.branchId != filter.branchId) {
@@ -3509,6 +3533,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         for (je in allPeriodNonDraftJes) {
             val jeTaxLines = allJeLines[je.id].orEmpty().filter { l ->
                 l.accountId in allTaxAccountSet &&
+                    (filter.currencyId == null || l.currencyId == filter.currencyId) &&
                     (filter.branchId == null || bCtx.resolver.resolveJournalLine(l, je).effectiveBranchId == filter.branchId)
             }
             if (jeTaxLines.isEmpty()) continue
@@ -3687,6 +3712,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             for (l in allLines) {
                 if (l.accountId != accId) continue
                 val je = periodJesById[l.journalEntryId] ?: continue
+                if (filter.currencyId != null && l.currencyId != filter.currencyId) continue
                 if (filter.branchId != null && bCtx.resolver.resolveJournalLine(l, je).effectiveBranchId != filter.branchId) {
                     continue
                 }

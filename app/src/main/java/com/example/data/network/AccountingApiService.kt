@@ -495,6 +495,7 @@ interface AccountingApiService {
         @Query("periodId") periodId: Int? = null,
         @Query("branchId") branchId: Int? = null,
         @Query("taxConfigId") taxConfigId: Int? = null,
+        @Query("currencyId") currencyId: Int? = null,
         @Query("page") page: Int = 1,
         @Query("pageSize") pageSize: Int = 100
     ): TaxReportDto
@@ -504,7 +505,8 @@ interface AccountingApiService {
         @Query("fromDate") fromDate: String? = null,
         @Query("toDate") toDate: String? = null,
         @Query("periodId") periodId: Int? = null,
-        @Query("branchId") branchId: Int? = null
+        @Query("branchId") branchId: Int? = null,
+        @Query("currencyId") currencyId: Int? = null
     ): TaxReconciliationReportDto
 
     @GET("audit-logs")

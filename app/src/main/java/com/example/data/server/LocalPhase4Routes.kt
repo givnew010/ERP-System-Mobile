@@ -41,6 +41,7 @@ internal suspend fun LocalAccountingApiServer.dispatchPhase4Routes(
             paymentMethod = queryParams["paymentMethod"]?.trim()?.takeIf { it.isNotEmpty() },
             status = queryParams["status"]?.trim()?.takeIf { it.isNotEmpty() },
             taxConfigId = parseStrictOptionalPositiveId(queryParams["taxConfigId"], "إعداد الضريبة"),
+            currencyId = parseStrictOptionalPositiveId(queryParams["currencyId"], "العملة"),
             includeZeroBalances = queryParams["includeZeroBalances"]?.trim()?.equals("true", ignoreCase = true) == true,
             search = queryParams["search"]?.trim()?.takeIf { it.isNotEmpty() },
             sortBy = queryParams["sortBy"]?.trim()?.takeIf { it.isNotEmpty() },

@@ -1424,6 +1424,7 @@ data class ReportFilterRequest(
     val paymentMethod: String? = null,
     val status: String? = null,
     val taxConfigId: Int? = null,
+    val currencyId: Int? = null,
     val includeZeroBalances: Boolean = false,
     val search: String? = null,
     val sortBy: String? = null,

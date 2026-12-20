@@ -1523,6 +1523,7 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 periodId = filter.periodId,
                 branchId = filter.branchId,
                 taxConfigId = filter.taxConfigId,
+                currencyId = filter.currencyId,
                 page = filter.page,
                 pageSize = filter.pageSize
             )
@@ -1537,7 +1538,8 @@ class AccountingViewModel(application: Application) : AndroidViewModel(applicati
                 fromDate = filter.fromDate?.takeIf { it.isNotBlank() },
                 toDate = filter.toDate?.takeIf { it.isNotBlank() },
                 periodId = filter.periodId,
-                branchId = filter.branchId
+                branchId = filter.branchId,
+                currencyId = filter.currencyId
             )
             _uiState.update { it.copy(taxReconciliationReport = r) }
         }
