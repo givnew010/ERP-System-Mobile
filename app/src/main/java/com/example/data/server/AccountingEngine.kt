@@ -1258,8 +1258,11 @@ class AccountingEngine(internal val db: AppDatabase) {
     suspend fun saveSalesReturn(dto: SalesReturnDto): SalesReturnDto {
         if (dto.id > 0) {
             val existing = dao.getSalesReturnById(dto.id)
-            if (existing?.status == "posted" || existing?.status == "reversed") {
-                throw IllegalStateException("لا يمكن تعديل مردود مبيعات مرحل")
+            if (existing != null && existing.status != "draft") {
+                if (existing.status == "posted") {
+                    throw IllegalStateException("لا يمكن تعديل مردود مبيعات مرحل")
+                }
+                throw IllegalStateException("لا يمكن تعديل مردود مبيعات إلا في حالة المسودة (الحالة الحالية: ${existing.status})")
             }
         }
         val dateStr = dto.date.ifBlank { today() }
@@ -1546,7 +1549,10 @@ class AccountingEngine(internal val db: AppDatabase) {
     suspend fun postSalesReturn(id: Int): SalesReturnDto {
         db.withTransaction {
             val sr = dao.getSalesReturnById(id) ?: throw IllegalStateException("مردود المبيعات غير موجود")
-            if (sr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+            if (sr.status != "draft") {
+                if (sr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+                throw IllegalStateException("لا يمكن ترحيل مردود المبيعات إلا من حالة المسودة (الحالة الحالية: ${sr.status})")
+            }
             val wh = inventory.requireActiveWarehouse(sr.warehouseId)
             val effBranchId = sr.branchId ?: wh.branchId
             val refSale = dao.getSalesInvoiceById(sr.saleId)
@@ -2184,8 +2190,11 @@ class AccountingEngine(internal val db: AppDatabase) {
     suspend fun savePurchaseReturn(dto: PurchaseReturnDto): PurchaseReturnDto {
         if (dto.id > 0) {
             val existing = dao.getPurchaseReturnById(dto.id)
-            if (existing?.status == "posted" || existing?.status == "reversed") {
-                throw IllegalStateException("لا يمكن تعديل مردود مشتريات مرحل")
+            if (existing != null && existing.status != "draft") {
+                if (existing.status == "posted") {
+                    throw IllegalStateException("لا يمكن تعديل مردود مشتريات مرحل")
+                }
+                throw IllegalStateException("لا يمكن تعديل مردود مشتريات إلا في حالة المسودة (الحالة الحالية: ${existing.status})")
             }
         }
         val dateStr = dto.date.ifBlank { today() }
@@ -2471,7 +2480,10 @@ class AccountingEngine(internal val db: AppDatabase) {
         val policy = inventory.ensurePolicy()
         db.withTransaction {
             val pr = dao.getPurchaseReturnById(id) ?: throw IllegalStateException("مردود المشتريات غير موجود")
-            if (pr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+            if (pr.status != "draft") {
+                if (pr.status == "posted") throw IllegalStateException("المردود مرحل مسبقاً")
+                throw IllegalStateException("لا يمكن ترحيل مردود المشتريات إلا من حالة المسودة (الحالة الحالية: ${pr.status})")
+            }
             val wh = inventory.requireActiveWarehouse(pr.warehouseId)
             val effBranchId = pr.branchId ?: wh.branchId
             val refPurchase = dao.getPurchaseInvoiceById(pr.purchaseId)

@@ -944,7 +944,13 @@ phase3Routes.delete(
     const existing = await prisma.salesReturn.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ error: 'مردود المبيعات غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
-    if (existing.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف مردود مرحل' });
+    if (existing.status !== 'draft') {
+      const msg =
+        existing.status === 'posted'
+          ? 'لا يمكن حذف مردود مرحل'
+          : `لا يمكن حذف مردود المبيعات إلا في حالة المسودة (الحالة الحالية: ${existing.status})`;
+      return res.status(400).json({ error: msg });
+    }
     await prisma.salesReturn.delete({ where: { id } });
     res.json({ ok: true });
   })
@@ -1277,7 +1283,13 @@ phase3Routes.delete(
     const existing = await prisma.purchaseReturn.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ error: 'مردود المشتريات غير موجود' });
     if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
-    if (existing.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف مردود مرحل' });
+    if (existing.status !== 'draft') {
+      const msg =
+        existing.status === 'posted'
+          ? 'لا يمكن حذف مردود مرحل'
+          : `لا يمكن حذف مردود المشتريات إلا في حالة المسودة (الحالة الحالية: ${existing.status})`;
+      return res.status(400).json({ error: msg });
+    }
     await prisma.purchaseReturn.delete({ where: { id } });
     res.json({ ok: true });
   })

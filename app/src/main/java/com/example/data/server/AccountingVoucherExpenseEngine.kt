@@ -134,7 +134,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             if (dupNo != null) throw IllegalStateException("رقم سند القبض (${dto.no}) مستخدم مسبقاً")
 
             val currById = dao.getCurrencies().associateBy { it.id }
-            val voucherTol = if (dec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
             val seenInvoiceIds = hashSetOf<Int>()
             val allocatedByInvoice = hashMapOf<Int, BigDecimal>()
             val allocPairs = mutableListOf<Pair<VoucherAllocationDto, BigDecimal>>()
@@ -156,7 +155,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     throw IllegalStateException("عملة سند القبض لا تطابق عملة الفاتورة #${inv.no}؛ التخصيص بعملة مختلفة غير مدعوم")
                 }
                 val invDec = (currById[inv.currencyId]?.decimalPlaces ?: dec).coerceIn(0, 6)
-                val invTol = if (invDec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
                 val allocAmtBd = MoneyMath.round(rawAlloc, invDec)
                 if (!MoneyMath.isPositive(allocAmtBd, invDec)) {
                     throw IllegalStateException("قيمة التخصيص للفاتورة #${inv.no} يجب أن تكون أكبر من صفر")
@@ -171,14 +169,14 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     postedReturnCredit = retCreditBd,
                     scale = invDec
                 ).outstanding
-                if (cumulativeAlloc.subtract(remBd) > invTol) {
+                if (cumulativeAlloc > remBd) {
                     throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي (${fmtDec(remBd, invDec)})")
                 }
                 allocatedByInvoice[inv.id] = cumulativeAlloc
                 allocTotalBd = allocTotalBd.add(allocAmtBd)
                 allocPairs += a to allocAmtBd
             }
-            if (allocTotalBd.subtract(amountBd) > voucherTol) {
+            if (MoneyMath.round(allocTotalBd, dec) > amountBd) {
                 throw IllegalStateException("مجموع التخصيص على الفواتير (${fmtDec(allocTotalBd, dec)}) يتجاوز قيمة السند (${fmtDec(amountBd, dec)})")
             }
 
@@ -253,7 +251,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             val isForeign = !curr.isDefault
 
             val currById = dao.getCurrencies().associateBy { it.id }
-            val voucherTol = if (dec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
             val seenInvoiceIds = hashSetOf<Int>()
             val allocatedByInvoice = hashMapOf<Int, BigDecimal>()
             val allocs = dao.getReceiptVoucherAllocations(v.id)
@@ -273,7 +270,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     throw IllegalStateException("عملة سند القبض لا تطابق عملة الفاتورة #${inv.no}؛ التخصيص بعملة مختلفة غير مدعوم")
                 }
                 val invDec = (currById[inv.currencyId]?.decimalPlaces ?: dec).coerceIn(0, 6)
-                val invTol = if (invDec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
                 val allocDec = MoneyMath.round(a.allocatedAmount, invDec)
                 if (!MoneyMath.isPositive(allocDec, invDec)) {
                     throw IllegalStateException("قيمة التخصيص للفاتورة #${inv.no} يجب أن تكون أكبر من صفر")
@@ -288,7 +284,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     postedReturnCredit = retCreditBd,
                     scale = invDec
                 ).outstanding
-                if (cumulativeAlloc.subtract(remBd) > invTol) {
+                if (cumulativeAlloc > remBd) {
                     throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.no} يتجاوز الرصيد المتبقي (${fmtDec(remBd, invDec)})")
                 }
                 allocatedByInvoice[inv.id] = cumulativeAlloc
@@ -300,7 +296,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 arCreditBaseBd = arCreditBaseBd.add(allocDec.multiply(invRate))
             }
 
-            if (allocatedForeignBd.subtract(v.amount) > voucherTol) {
+            if (MoneyMath.round(allocatedForeignBd, dec) > MoneyMath.round(v.amount, dec)) {
                 throw IllegalStateException("مجموع التخصيصات يتجاوز قيمة السند")
             }
             val unallocatedForeignBd = v.amount.subtract(allocatedForeignBd)
@@ -607,7 +603,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             if (vType == "SUPPLIER") {
                 val supId = dto.supplierId ?: throw IllegalStateException("يجب اختيار المورد")
                 val currById = dao.getCurrencies().associateBy { it.id }
-                val voucherTol = if (dec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
                 val seenInvoiceIds = hashSetOf<Int>()
                 val allocatedByInvoice = hashMapOf<Int, BigDecimal>()
                 var allocTotalBd = BigDecimal.ZERO
@@ -627,7 +622,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                         throw IllegalStateException("عملة سند الصرف لا تطابق عملة الفاتورة #${inv.invoiceNo}؛ التخصيص بعملة مختلفة غير مدعوم")
                     }
                     val invDec = (currById[inv.currencyId]?.decimalPlaces ?: dec).coerceIn(0, 6)
-                    val invTol = if (invDec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
                     val allocAmtBd = MoneyMath.round(rawAlloc, invDec)
                     if (!MoneyMath.isPositive(allocAmtBd, invDec)) {
                         throw IllegalStateException("مبلغ التخصيص للفاتورة #${inv.invoiceNo} يجب أن يكون أكبر من صفر")
@@ -642,14 +636,14 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                         postedReturnCredit = retCreditBd,
                         scale = invDec
                     ).outstanding
-                    if (cumulativeAlloc.subtract(remBd) > invTol) {
+                    if (cumulativeAlloc > remBd) {
                         throw IllegalStateException("المبلغ المخصص للفاتورة #${inv.invoiceNo} يتجاوز المتبقي (${fmtDec(remBd, invDec)})")
                     }
                     allocatedByInvoice[inv.id] = cumulativeAlloc
                     allocTotalBd = allocTotalBd.add(allocAmtBd)
                     allocPairs += a to allocAmtBd
                 }
-                if (allocTotalBd.subtract(amountBd) > voucherTol) {
+                if (MoneyMath.round(allocTotalBd, dec) > amountBd) {
                     throw IllegalStateException("مجموع التخصيص يتجاوز قيمة سند الصرف")
                 }
             }
@@ -752,7 +746,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     ?: throw IllegalStateException("المورد غير موجود")
                 val apAcc = dao.getAccountBySystemKey("AP")!!
                 val currById = dao.getCurrencies().associateBy { it.id }
-                val voucherTol = if (dec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
                 val seenInvoiceIds = hashSetOf<Int>()
                 val allocatedByInvoice = hashMapOf<Int, BigDecimal>()
                 val allocs = dao.getPaymentVoucherAllocations(v.id)
@@ -771,7 +764,6 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                         throw IllegalStateException("عملة سند الصرف لا تطابق عملة الفاتورة #${inv.invoiceNo}؛ التخصيص بعملة مختلفة غير مدعوم")
                     }
                     val invDec = (currById[inv.currencyId]?.decimalPlaces ?: dec).coerceIn(0, 6)
-                    val invTol = if (invDec >= 3) BigDecimal("0.001") else BigDecimal("0.01")
                     val allocDec = MoneyMath.round(a.allocatedAmount, invDec)
                     if (!MoneyMath.isPositive(allocDec, invDec)) {
                         throw IllegalStateException("قيمة التخصيص للفاتورة #${inv.invoiceNo} يجب أن تكون أكبر من صفر")
@@ -786,7 +778,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                         postedReturnCredit = retCreditBd,
                         scale = invDec
                     ).outstanding
-                    if (cumulativeAlloc.subtract(remBd) > invTol) {
+                    if (cumulativeAlloc > remBd) {
                         throw IllegalStateException("المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo} (${fmtDec(remBd, invDec)})")
                     }
                     allocatedByInvoice[inv.id] = cumulativeAlloc
@@ -798,7 +790,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     val invRate = if (inv.exchangeRate > BigDecimal.ZERO) inv.exchangeRate else BigDecimal.ONE
                     apDebitBaseBd = apDebitBaseBd.add(allocDec.multiply(invRate))
                 }
-                if (allocForeignBd.subtract(v.amount) > voucherTol) {
+                if (MoneyMath.round(allocForeignBd, dec) > MoneyMath.round(v.amount, dec)) {
                     throw IllegalStateException("مجموع التخصيصات يتجاوز قيمة السند")
                 }
                 val unallocatedBd = v.amount.subtract(allocForeignBd)

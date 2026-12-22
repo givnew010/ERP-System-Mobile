@@ -1429,8 +1429,10 @@ class LocalAccountingApiServer(
             val id = parsePositiveId(path.substringAfterLast("/"))
             val sr = dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
             auth.requireBranchMatch(resolveWarehouseBranchId(sr.warehouseId))
-            if (sr.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مردود مرحل"))
-            else {
+            if (sr.status != "draft") {
+                val msg = if (sr.status == "posted") "لا يمكن حذف مردود مرحل" else "لا يمكن حذف مردود مبيعات إلا في حالة المسودة (الحالة الحالية: ${sr.status})"
+                400 to toJson(ApiStatusResponse(false, msg))
+            } else {
                 dao.deleteSalesReturnItems(id)
                 dao.deleteSalesReturn(id)
                 200 to toJson(ApiStatusResponse(true, "تم الحذف"))
@@ -1521,8 +1523,10 @@ class LocalAccountingApiServer(
             val id = parsePositiveId(path.substringAfterLast("/"))
             val pr = dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
             auth.requireBranchMatch(resolveWarehouseBranchId(pr.warehouseId))
-            if (pr.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف مردود مرحل"))
-            else {
+            if (pr.status != "draft") {
+                val msg = if (pr.status == "posted") "لا يمكن حذف مردود مرحل" else "لا يمكن حذف مردود مشتريات إلا في حالة المسودة (الحالة الحالية: ${pr.status})"
+                400 to toJson(ApiStatusResponse(false, msg))
+            } else {
                 dao.deletePurchaseReturnItems(id)
                 dao.deletePurchaseReturn(id)
                 200 to toJson(ApiStatusResponse(true, "تم الحذف"))

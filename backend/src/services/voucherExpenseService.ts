@@ -165,9 +165,11 @@ export async function saveReceiptVoucher(
     const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : resolvedFxDec;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const amountDec = resolveDecInput(input.amount, input.amountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    if (amountDec.lte(0)) {
+      throw new DomainError(400, 'مبلغ سند القبض يجب أن يكون أكبر من صفر');
+    }
     const baseAmountDec = toBaseDec(amountDec, fxRateDec, 2);
 
-    const voucherTol = scale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
     const seenInvoiceIds = new Set<number>();
     const allocatedByInvoice = new Map<number, Prisma.Decimal>();
     let allocTotalDec = new Prisma.Decimal(0);
@@ -194,8 +196,10 @@ export async function saveReceiptVoucher(
         );
       }
       const invScale = Math.max(0, Math.min(6, Number(inv.currency?.decimal ?? scale)));
-      const invTol = invScale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
       const scaledAlloc = allocA.toDecimalPlaces(invScale, Prisma.Decimal.ROUND_HALF_UP);
+      if (scaledAlloc.lte(0)) {
+        throw new DomainError(400, `يجب أن يكون مبلغ التخصيص للفاتورة #${inv.no} أكبر من صفر`);
+      }
       const cumulativeAlloc = (allocatedByInvoice.get(inv.id) ?? new Prisma.Decimal(0)).add(scaledAlloc);
       const retCreditDec = await getPostedSalesReturnCreditForInvoice(inv, tx);
       const remDec = computeInvoiceBalanceDec({
@@ -211,13 +215,13 @@ export async function saveReceiptVoucher(
         scale: invScale,
         postedReturnCredit: retCreditDec,
       }).outstandingDec;
-      if (cumulativeAlloc.sub(remDec).gt(invTol)) {
+      if (cumulativeAlloc.gt(remDec)) {
         throw new DomainError(400, `المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي (${remDec.toFixed(invScale)})`);
       }
       allocatedByInvoice.set(inv.id, cumulativeAlloc);
       allocTotalDec = allocTotalDec.add(scaledAlloc);
     }
-    if (allocTotalDec.sub(amountDec).gt(voucherTol)) {
+    if (allocTotalDec.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).gt(amountDec)) {
       throw new DomainError(400, `مجموع التخصيص على الفواتير (${allocTotalDec.toFixed(scale)}) يتجاوز قيمة السند (${amountDec.toFixed(scale)})`);
     }
 
@@ -375,7 +379,6 @@ export async function postReceiptVoucher(
         );
       }
       const invScale = Math.max(0, Math.min(6, Number(inv.currency?.decimal ?? scale)));
-      const invTol = invScale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
       const allocDec = dec(a.allocatedAmount).toDecimalPlaces(invScale, Prisma.Decimal.ROUND_HALF_UP);
       if (allocDec.lte(0)) {
         throw new DomainError(400, `يجب أن يكون مبلغ التخصيص للفاتورة #${inv.no} أكبر من صفر`);
@@ -395,7 +398,7 @@ export async function postReceiptVoucher(
         scale: invScale,
         postedReturnCredit: retCreditDec,
       }).outstandingDec;
-      if (cumulativeAlloc.sub(remDec).gt(invTol)) {
+      if (cumulativeAlloc.gt(remDec)) {
         throw new DomainError(400, `المبلغ المخصص للفاتورة #${inv.no} يتجاوز المتبقي (${remDec.toFixed(invScale)})`);
       }
       allocatedByInvoice.set(inv.id, cumulativeAlloc);
@@ -412,8 +415,7 @@ export async function postReceiptVoucher(
     }
 
     const allocatedScaledDec = allocatedForeignDec.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-    const tol = scale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
-    if (allocatedScaledDec.sub(voucherAmtDec).gt(tol)) {
+    if (allocatedScaledDec.gt(voucherAmtDec)) {
       throw new DomainError(400, 'مجموع التخصيصات يتجاوز قيمة السند');
     }
     const unallocatedForeignDec = voucherAmtDec.sub(allocatedForeignDec);
@@ -776,6 +778,9 @@ export async function savePaymentVoucher(
     const fxRateDec = fxInDec.gt(0) && !currency.isDefault ? fxInDec : resolvedFxDec;
     const scale = Math.max(0, Math.min(6, Number(currency.decimal ?? 2)));
     const amountDec = resolveDecInput(input.amount, input.amountDecimal, 0).toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
+    if (amountDec.lte(0)) {
+      throw new DomainError(400, 'مبلغ سند الصرف يجب أن يكون أكبر من صفر');
+    }
     const baseAmountDec = toBaseDec(amountDec, fxRateDec, 2);
     const amount = amountDec;
     const baseAmount = baseAmountDec;
@@ -788,7 +793,6 @@ export async function savePaymentVoucher(
       if (!sup) throw new DomainError(404, 'المورد غير موجود');
       resolvedTargetAccountId = await getSystemAccountId(SystemAccountKey.AP, tx);
 
-      const voucherTol = scale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
       const seenInvoiceIds = new Set<number>();
       const allocatedByInvoice = new Map<number, Prisma.Decimal>();
       let allocTotalDec = new Prisma.Decimal(0);
@@ -815,8 +819,10 @@ export async function savePaymentVoucher(
           );
         }
         const invScale = Math.max(0, Math.min(6, Number(inv.currency?.decimal ?? scale)));
-        const invTol = invScale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
         const scaledAlloc = allocA.toDecimalPlaces(invScale, Prisma.Decimal.ROUND_HALF_UP);
+        if (scaledAlloc.lte(0)) {
+          throw new DomainError(400, `يجب أن يكون مبلغ التخصيص للفاتورة #${inv.invoiceNo} أكبر من صفر`);
+        }
         const cumulativeAlloc = (allocatedByInvoice.get(inv.id) ?? new Prisma.Decimal(0)).add(scaledAlloc);
         const retCreditDec = await getPostedPurchaseReturnCreditForInvoice(inv, tx);
         const remDec = computeInvoiceBalanceDec({
@@ -832,13 +838,13 @@ export async function savePaymentVoucher(
           scale: invScale,
           postedReturnCredit: retCreditDec,
         }).outstandingDec;
-        if (cumulativeAlloc.sub(remDec).gt(invTol)) {
+        if (cumulativeAlloc.gt(remDec)) {
           throw new DomainError(400, `المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo} (${remDec.toFixed(invScale)})`);
         }
         allocatedByInvoice.set(inv.id, cumulativeAlloc);
         allocTotalDec = allocTotalDec.add(scaledAlloc);
       }
-      if (allocTotalDec.sub(amountDec).gt(voucherTol)) {
+      if (allocTotalDec.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP).gt(amountDec)) {
         throw new DomainError(400, 'مجموع التخصيص يتجاوز قيمة سند الصرف');
       }
     } else if (input.expenseId) {
@@ -1036,7 +1042,6 @@ export async function postPaymentVoucher(
           );
         }
         const invScale = Math.max(0, Math.min(6, Number(inv.currency?.decimal ?? scale)));
-        const invTol = invScale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
         const allocDec = dec(a.allocatedAmount).toDecimalPlaces(invScale, Prisma.Decimal.ROUND_HALF_UP);
         if (allocDec.lte(0)) {
           throw new DomainError(400, `يجب أن يكون مبلغ التخصيص للفاتورة #${inv.invoiceNo} أكبر من صفر`);
@@ -1056,7 +1061,7 @@ export async function postPaymentVoucher(
           scale: invScale,
           postedReturnCredit: retCreditDec,
         }).outstandingDec;
-        if (cumulativeAlloc.sub(remDec).gt(invTol)) {
+        if (cumulativeAlloc.gt(remDec)) {
           throw new DomainError(400, `المبلغ المخصص يتجاوز المتبقي على الفاتورة #${inv.invoiceNo} (${remDec.toFixed(invScale)})`);
         }
         allocatedByInvoice.set(inv.id, cumulativeAlloc);
@@ -1073,8 +1078,7 @@ export async function postPaymentVoucher(
       }
 
       const allocScaledDec = allocForeignDec.toDecimalPlaces(scale, Prisma.Decimal.ROUND_HALF_UP);
-      const tol = scale >= 3 ? new Prisma.Decimal('0.001') : new Prisma.Decimal('0.01');
-      if (allocScaledDec.sub(voucherAmtDec).gt(tol)) {
+      if (allocScaledDec.gt(voucherAmtDec)) {
         throw new DomainError(400, 'مجموع التخصيصات يتجاوز قيمة السند');
       }
       const unallocatedDec = voucherAmtDec.sub(allocForeignDec);
