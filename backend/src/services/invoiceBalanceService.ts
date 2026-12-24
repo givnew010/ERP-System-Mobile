@@ -6,7 +6,10 @@ import {
   prisma,
   toUtcDateOnly,
 } from './accountingService';
-import { toBaseDecExact } from './branchResolution';
+import {
+  resolveConsistentOptionalBranchId,
+  toBaseDecExact,
+} from './branchResolution';
 
 const ZERO = new Prisma.Decimal(0);
 const ONE = new Prisma.Decimal(1);
@@ -95,6 +98,42 @@ function normalizeDateIso(raw: Date | string | null | undefined): string | null 
   const s = String(raw).trim();
   if (!s) return null;
   return s.length >= 10 ? s.slice(0, 10) : s;
+}
+
+function hasBranchConflict(candidates: Array<number | null | undefined>): boolean {
+  const unique = new Set<number>();
+  for (const id of candidates) {
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+      unique.add(id);
+    }
+  }
+  return unique.size > 1;
+}
+
+async function loadMissingWarehouseBranches(
+  invoices: ReadonlyArray<{
+    warehouseId?: number | null;
+    warehouse?: { branchId?: number | null } | null;
+  }>,
+  db: DbClient
+): Promise<Map<number, number | null>> {
+  const missingIds = Array.from(
+    new Set(
+      invoices
+        .filter((i) => i.warehouse?.branchId === undefined && typeof i.warehouseId === 'number' && i.warehouseId > 0)
+        .map((i) => i.warehouseId as number)
+    )
+  );
+  const map = new Map<number, number | null>();
+  if (missingIds.length === 0) return map;
+  const rows = await db.warehouse.findMany({
+    where: { id: { in: missingIds } },
+    select: { id: true, branchId: true },
+  });
+  for (const row of rows) {
+    map.set(row.id, row.branchId ?? null);
+  }
+  return map;
 }
 
 /**
@@ -394,6 +433,7 @@ export async function loadPostedSalesReturnCreditMap(
     id: number;
     customerId?: number | null;
     branchId?: number | null;
+    warehouseId?: number | null;
     warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
@@ -438,13 +478,24 @@ export async function loadPostedSalesReturnCreditMap(
     bySaleId.set(r.saleId, arr);
   }
 
+  const missingWhBranches = await loadMissingWarehouseBranches(invoices, db);
   for (const inv of invoices) {
     const invRets = bySaleId.get(inv.id);
     if (!invRets || invRets.length === 0) {
       map.set(inv.id, ZERO);
       continue;
     }
-    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
+    const invWhBranch =
+      inv.warehouse?.branchId !== undefined
+        ? inv.warehouse.branchId
+        : inv.warehouseId != null
+          ? missingWhBranches.get(inv.warehouseId) ?? null
+          : null;
+    if (hasBranchConflict([inv.branchId, invWhBranch])) {
+      map.set(inv.id, ZERO);
+      continue;
+    }
+    const expectedBranchId = resolveConsistentOptionalBranchId([inv.branchId, invWhBranch]);
     map.set(
       inv.id,
       sumEligibleReturnCreditInInvoiceCurrencyDec(invRets, {
@@ -466,6 +517,7 @@ export async function loadPostedPurchaseReturnCreditMap(
     id: number;
     supplierId?: number | null;
     branchId?: number | null;
+    warehouseId?: number | null;
     warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
@@ -510,13 +562,24 @@ export async function loadPostedPurchaseReturnCreditMap(
     byPurchaseId.set(r.purchaseId, arr);
   }
 
+  const missingWhBranches = await loadMissingWarehouseBranches(invoices, db);
   for (const inv of invoices) {
     const invRets = byPurchaseId.get(inv.id);
     if (!invRets || invRets.length === 0) {
       map.set(inv.id, ZERO);
       continue;
     }
-    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
+    const invWhBranch =
+      inv.warehouse?.branchId !== undefined
+        ? inv.warehouse.branchId
+        : inv.warehouseId != null
+          ? missingWhBranches.get(inv.warehouseId) ?? null
+          : null;
+    if (hasBranchConflict([inv.branchId, invWhBranch])) {
+      map.set(inv.id, ZERO);
+      continue;
+    }
+    const expectedBranchId = resolveConsistentOptionalBranchId([inv.branchId, invWhBranch]);
     map.set(
       inv.id,
       sumEligibleReturnCreditInInvoiceCurrencyDec(invRets, {
@@ -538,6 +601,7 @@ export async function loadPostedSalesReturnCreditBaseMap(
     id: number;
     customerId?: number | null;
     branchId?: number | null;
+    warehouseId?: number | null;
     warehouse?: { branchId?: number | null } | null;
   }>,
   db: DbClient = prisma,
@@ -580,13 +644,24 @@ export async function loadPostedSalesReturnCreditBaseMap(
     bySaleId.set(r.saleId, arr);
   }
 
+  const missingWhBranches = await loadMissingWarehouseBranches(invoices, db);
   for (const inv of invoices) {
     const invRets = bySaleId.get(inv.id);
     if (!invRets || invRets.length === 0) {
       map.set(inv.id, ZERO);
       continue;
     }
-    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
+    const invWhBranch =
+      inv.warehouse?.branchId !== undefined
+        ? inv.warehouse.branchId
+        : inv.warehouseId != null
+          ? missingWhBranches.get(inv.warehouseId) ?? null
+          : null;
+    if (hasBranchConflict([inv.branchId, invWhBranch])) {
+      map.set(inv.id, ZERO);
+      continue;
+    }
+    const expectedBranchId = resolveConsistentOptionalBranchId([inv.branchId, invWhBranch]);
     map.set(
       inv.id,
       sumEligibleReturnCreditInBaseDec(invRets, {
@@ -606,6 +681,7 @@ export async function loadPostedPurchaseReturnCreditBaseMap(
     id: number;
     supplierId?: number | null;
     branchId?: number | null;
+    warehouseId?: number | null;
     warehouse?: { branchId?: number | null } | null;
   }>,
   db: DbClient = prisma,
@@ -648,13 +724,24 @@ export async function loadPostedPurchaseReturnCreditBaseMap(
     byPurchaseId.set(r.purchaseId, arr);
   }
 
+  const missingWhBranches = await loadMissingWarehouseBranches(invoices, db);
   for (const inv of invoices) {
     const invRets = byPurchaseId.get(inv.id);
     if (!invRets || invRets.length === 0) {
       map.set(inv.id, ZERO);
       continue;
     }
-    const expectedBranchId = inv.branchId ?? inv.warehouse?.branchId ?? null;
+    const invWhBranch =
+      inv.warehouse?.branchId !== undefined
+        ? inv.warehouse.branchId
+        : inv.warehouseId != null
+          ? missingWhBranches.get(inv.warehouseId) ?? null
+          : null;
+    if (hasBranchConflict([inv.branchId, invWhBranch])) {
+      map.set(inv.id, ZERO);
+      continue;
+    }
+    const expectedBranchId = resolveConsistentOptionalBranchId([inv.branchId, invWhBranch]);
     map.set(
       inv.id,
       sumEligibleReturnCreditInBaseDec(invRets, {
@@ -674,6 +761,7 @@ export async function getPostedSalesReturnCreditForInvoice(
     id: number;
     customerId?: number | null;
     branchId?: number | null;
+    warehouseId?: number | null;
     warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;
@@ -691,6 +779,7 @@ export async function getPostedPurchaseReturnCreditForInvoice(
     id: number;
     supplierId?: number | null;
     branchId?: number | null;
+    warehouseId?: number | null;
     warehouse?: { branchId?: number | null } | null;
     currencyId?: number | null;
     exchangeRate?: DecimalLike;

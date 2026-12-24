@@ -364,10 +364,12 @@ class LocalAccountingApiServer(
         val jti: String,
         val expEpochSec: Long
     ) {
-        val canAccessAllBranches: Boolean
-            get() = entity.branchId == null ||
-                dto.hasPermission(AppSection.SETTINGS_BRANCHES, PermissionAction.EDIT) ||
+        val canManageAllBranches: Boolean
+            get() = dto.hasPermission(AppSection.SETTINGS_BRANCHES, PermissionAction.EDIT) ||
                 dto.hasPermission(AppSection.SETTINGS_BRANCHES, PermissionAction.ADD)
+
+        val canAccessAllBranches: Boolean
+            get() = entity.branchId == null || canManageAllBranches
 
         fun requireView(section: AppSection) {
             if (!dto.canView(section)) {
@@ -389,16 +391,17 @@ class LocalAccountingApiServer(
 
         fun requireBranchMatch(targetBranchId: Int?) {
             if (canAccessAllBranches) return
-            val assigned = entity.branchId ?: return
-            if (targetBranchId != null && targetBranchId != assigned) {
+            val assigned = entity.branchId
+                ?: throw HttpForbiddenException("غير مصرح لك بالوصول إلى سجلات فرع آخر")
+            if (targetBranchId == null || targetBranchId != assigned) {
                 throw HttpForbiddenException("غير مصرح لك بالوصول إلى سجلات فرع آخر")
             }
         }
 
         fun filterBranchMatch(targetBranchId: Int?): Boolean {
             if (canAccessAllBranches) return true
-            val assigned = entity.branchId ?: return true
-            return targetBranchId == null || targetBranchId == assigned
+            val assigned = entity.branchId ?: return false
+            return targetBranchId != null && targetBranchId == assigned
         }
     }
 
@@ -880,6 +883,38 @@ class LocalAccountingApiServer(
         method == "POST" && path == "/users" -> {
             auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.ADD)
             val req = fromJson<UserCreateRequest>(body)
+            val rawJsonMap = runCatching {
+                val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+                moshi.adapter<Map<String, Any?>>(mapType).fromJson(body)
+            }.getOrNull() ?: throw HttpValidationException("صيغة بيانات المستخدم غير صالحة")
+            val hasBranchIdField = rawJsonMap.containsKey("branchId")
+            val effectiveBranchId: Int? = if (!hasBranchIdField) {
+                auth.entity.branchId
+                    ?: throw HttpValidationException("يجب تحديد الفرع صراحةً عند إنشاء مستخدم جديد")
+            } else {
+                val rawBranch = rawJsonMap["branchId"]
+                if (rawBranch == null) {
+                    if (!auth.canManageAllBranches) {
+                        throw HttpForbiddenException("يتطلب إنشاء مستخدم شامل الفروع صلاحية إدارة الفروع")
+                    }
+                    null
+                } else {
+                    val parsedBranch = when (rawBranch) {
+                        is Number -> {
+                            val d = rawBranch.toDouble()
+                            if (!d.isFinite() || d % 1.0 != 0.0 || d <= 0.0 || d > Int.MAX_VALUE) {
+                                throw HttpValidationException("معرف الفرع غير صالح")
+                            }
+                            d.toInt()
+                        }
+                        else -> throw HttpValidationException("معرف الفرع غير صالح")
+                    }
+                    if (!auth.canAccessAllBranches) {
+                        auth.requireBranchMatch(parsedBranch)
+                    }
+                    parsedBranch
+                }
+            }
             val username = req.username.trim()
             if (username.length < 3 || req.name.isBlank() || req.email.isBlank()) {
                 throw HttpValidationException("اسم المستخدم والاسم الكامل والبريد مطلوبة")
@@ -903,14 +938,14 @@ class LocalAccountingApiServer(
                     password = hashedPassword,
                     roleName = req.role.trim(),
                     isActive = req.isActive,
-                    branchId = req.branchId,
+                    branchId = effectiveBranchId,
                     permissionsJson = permJson,
                     tokenVersion = 1
                 )
             ).toInt()
             engine.audit("User", "CREATE", "إضافة المستخدم ${req.name.trim()}", auth.entity.username)
             engine.audit("User", "PERMISSION_CHANGE", "تعيين صلاحيات المستخدم $username", auth.entity.username)
-            201 to toJson(UserDto(id, no, username, req.name.trim(), req.email.trim(), req.role.trim(), req.isActive, req.branchId, decoded))
+            201 to toJson(UserDto(id, no, username, req.name.trim(), req.email.trim(), req.role.trim(), req.isActive, effectiveBranchId, decoded))
         }
         method == "PUT" && path.startsWith("/users/") -> {
             auth.requireAction(AppSection.SETTINGS_USERS, PermissionAction.EDIT)
@@ -1347,8 +1382,9 @@ class LocalAccountingApiServer(
         // Sales Invoices
         method == "GET" && path == "/sales-invoices" -> {
             auth.requireAnyView(AppSection.SALES_INVOICE, AppSection.SALES_RETURN, AppSection.REPORTS_SALES)
+            val branchResolver = BranchResolver.load(dao)
             val list = dao.getSalesInvoices()
-                .filter { auth.filterBranchMatch(it.branchId) }
+                .filter { auth.filterBranchMatch(branchResolver.getSalesBranch(it.id)) }
                 .map { engine.getSalesInvoiceDto(it.id) }
             200 to listToJson(list)
         }
@@ -1365,7 +1401,8 @@ class LocalAccountingApiServer(
             auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.EDIT)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val existing = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
-            auth.requireBranchMatch(existing.branchId)
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getSalesBranch(id))
             val dto = fromJson<SalesInvoiceDto>(body)
             validateInvoicePayload(dto.paymentType, dto.items)
             val whBranch = resolveWarehouseBranchId(dto.warehouseId)
@@ -1375,15 +1412,17 @@ class LocalAccountingApiServer(
         method == "POST" && path.startsWith("/sales-invoices/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.POST)
             val id = parsePositiveId(path.removePrefix("/sales-invoices/").removeSuffix("/post"))
-            val existing = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
-            auth.requireBranchMatch(existing.branchId)
+            dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getSalesBranch(id))
             200 to toJson(engine.postSalesInvoice(id))
         }
         method == "DELETE" && path.startsWith("/sales-invoices/") -> {
             auth.requireAction(AppSection.SALES_INVOICE, PermissionAction.DELETE)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val inv = dao.getSalesInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المبيعات غير موجودة")
-            auth.requireBranchMatch(inv.branchId)
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getSalesBranch(id))
             if (inv.status == "posted") {
                 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف فاتورة مرحلة"))
             } else {
@@ -1396,8 +1435,9 @@ class LocalAccountingApiServer(
         // Sales Returns
         method == "GET" && path == "/sales-returns" -> {
             auth.requireAnyView(AppSection.SALES_RETURN, AppSection.REPORTS_SALES)
+            val branchResolver = BranchResolver.load(dao)
             val list = dao.getSalesReturns()
-                .filter { auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId)) }
+                .filter { auth.filterBranchMatch(branchResolver.getSalesReturnBranch(it.id)) }
                 .map { engine.getSalesReturnDto(it.id) }
             200 to listToJson(list)
         }
@@ -1410,7 +1450,7 @@ class LocalAccountingApiServer(
             val refSale = dao.getSalesInvoiceById(dto.saleId)
                 ?: throw HttpNotFoundException("فاتورة المبيعات المرجعية غير موجودة")
             val saleWhBranch = resolveWarehouseBranchId(refSale.warehouseId)
-            auth.requireBranchMatch(refSale.branchId ?: saleWhBranch)
+            auth.requireBranchMatch(BranchResolver.resolveConsistentOptionalBranchId(refSale.branchId, saleWhBranch))
             val resolvedBranchId = try {
                 BranchResolver.resolveRequiredBranchId(dto.branchId, retWhBranch, refSale.branchId, saleWhBranch)
             } catch (e: IllegalStateException) {
@@ -1421,15 +1461,17 @@ class LocalAccountingApiServer(
         method == "POST" && path.startsWith("/sales-returns/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.SALES_RETURN, PermissionAction.POST)
             val id = parsePositiveId(path.removePrefix("/sales-returns/").removeSuffix("/post"))
-            val sr = dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
-            auth.requireBranchMatch(resolveWarehouseBranchId(sr.warehouseId))
+            dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getSalesReturnBranch(id))
             200 to toJson(engine.postSalesReturn(id))
         }
         method == "DELETE" && path.startsWith("/sales-returns/") -> {
             auth.requireAction(AppSection.SALES_RETURN, PermissionAction.DELETE)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val sr = dao.getSalesReturnById(id) ?: throw HttpNotFoundException("مردود المبيعات غير موجود")
-            auth.requireBranchMatch(resolveWarehouseBranchId(sr.warehouseId))
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getSalesReturnBranch(id))
             if (sr.status != "draft") {
                 val msg = if (sr.status == "posted") "لا يمكن حذف مردود مرحل" else "لا يمكن حذف مردود مبيعات إلا في حالة المسودة (الحالة الحالية: ${sr.status})"
                 400 to toJson(ApiStatusResponse(false, msg))
@@ -1443,8 +1485,9 @@ class LocalAccountingApiServer(
         // Purchase Invoices
         method == "GET" && path == "/purchase-invoices" -> {
             auth.requireAnyView(AppSection.PURCHASE_INVOICE, AppSection.PURCHASE_RETURN)
+            val branchResolver = BranchResolver.load(dao)
             val list = dao.getPurchaseInvoices()
-                .filter { auth.filterBranchMatch(it.branchId) }
+                .filter { auth.filterBranchMatch(branchResolver.getPurchaseBranch(it.id)) }
                 .map { engine.getPurchaseInvoiceDto(it.id) }
             200 to listToJson(list)
         }
@@ -1461,7 +1504,8 @@ class LocalAccountingApiServer(
             auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.EDIT)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val existing = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
-            auth.requireBranchMatch(existing.branchId)
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getPurchaseBranch(id))
             val dto = fromJson<PurchaseInvoiceDto>(body)
             validateInvoicePayload(dto.paymentType, dto.items)
             val whBranch = resolveWarehouseBranchId(dto.warehouseId)
@@ -1471,15 +1515,17 @@ class LocalAccountingApiServer(
         method == "POST" && path.startsWith("/purchase-invoices/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.POST)
             val id = parsePositiveId(path.removePrefix("/purchase-invoices/").removeSuffix("/post"))
-            val existing = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
-            auth.requireBranchMatch(existing.branchId)
+            dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getPurchaseBranch(id))
             200 to toJson(engine.postPurchaseInvoice(id))
         }
         method == "DELETE" && path.startsWith("/purchase-invoices/") -> {
             auth.requireAction(AppSection.PURCHASE_INVOICE, PermissionAction.DELETE)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val inv = dao.getPurchaseInvoiceById(id) ?: throw HttpNotFoundException("فاتورة المشتريات غير موجودة")
-            auth.requireBranchMatch(inv.branchId)
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getPurchaseBranch(id))
             if (inv.status == "posted") 400 to toJson(ApiStatusResponse(false, "لا يمكن حذف فاتورة مرحلة"))
             else {
                 dao.deletePurchaseInvoiceItems(id)
@@ -1491,8 +1537,9 @@ class LocalAccountingApiServer(
         // Purchase Returns
         method == "GET" && path == "/purchase-returns" -> {
             auth.requireView(AppSection.PURCHASE_RETURN)
+            val branchResolver = BranchResolver.load(dao)
             val list = dao.getPurchaseReturns()
-                .filter { auth.filterBranchMatch(resolveWarehouseBranchId(it.warehouseId)) }
+                .filter { auth.filterBranchMatch(branchResolver.getPurchaseReturnBranch(it.id)) }
                 .map { engine.getPurchaseReturnDto(it.id) }
             200 to listToJson(list)
         }
@@ -1505,7 +1552,7 @@ class LocalAccountingApiServer(
             val refPurchase = dao.getPurchaseInvoiceById(dto.purchaseId)
                 ?: throw HttpNotFoundException("فاتورة المشتريات المرجعية غير موجودة")
             val purchaseWhBranch = resolveWarehouseBranchId(refPurchase.warehouseId)
-            auth.requireBranchMatch(refPurchase.branchId ?: purchaseWhBranch)
+            auth.requireBranchMatch(BranchResolver.resolveConsistentOptionalBranchId(refPurchase.branchId, purchaseWhBranch))
             val resolvedBranchId = try {
                 BranchResolver.resolveRequiredBranchId(dto.branchId, retWhBranch, refPurchase.branchId, purchaseWhBranch)
             } catch (e: IllegalStateException) {
@@ -1516,15 +1563,17 @@ class LocalAccountingApiServer(
         method == "POST" && path.startsWith("/purchase-returns/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.POST)
             val id = parsePositiveId(path.removePrefix("/purchase-returns/").removeSuffix("/post"))
-            val pr = dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
-            auth.requireBranchMatch(resolveWarehouseBranchId(pr.warehouseId))
+            dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getPurchaseReturnBranch(id))
             200 to toJson(engine.postPurchaseReturn(id))
         }
         method == "DELETE" && path.startsWith("/purchase-returns/") -> {
             auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.DELETE)
             val id = parsePositiveId(path.substringAfterLast("/"))
             val pr = dao.getPurchaseReturnById(id) ?: throw HttpNotFoundException("مردود المشتريات غير موجود")
-            auth.requireBranchMatch(resolveWarehouseBranchId(pr.warehouseId))
+            val branchResolver = BranchResolver.load(dao)
+            auth.requireBranchMatch(branchResolver.getPurchaseReturnBranch(id))
             if (pr.status != "draft") {
                 val msg = if (pr.status == "posted") "لا يمكن حذف مردود مرحل" else "لا يمكن حذف مردود مشتريات إلا في حالة المسودة (الحالة الحالية: ${pr.status})"
                 400 to toJson(ApiStatusResponse(false, msg))

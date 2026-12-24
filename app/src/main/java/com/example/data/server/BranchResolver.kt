@@ -79,6 +79,12 @@ class BranchResolver(
     fun getPurchaseBranch(invoiceId: Int?): Int? =
         invoiceId?.let { purchaseBranches[it] }
 
+    fun getSalesReturnBranch(returnId: Int?): Int? =
+        returnId?.let { salesReturnBranches[it] }
+
+    fun getPurchaseReturnBranch(returnId: Int?): Int? =
+        returnId?.let { purchaseReturnBranches[it] }
+
     fun matchesBranchFilter(
         filterBranchId: Int?,
         filterWarehouseId: Int?,

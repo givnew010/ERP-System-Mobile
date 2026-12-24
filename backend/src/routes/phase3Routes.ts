@@ -14,7 +14,11 @@ import {
   toBaseDec,
   toUtcDateOnly,
 } from '../services/accountingService';
-import { formatExactDec, resolveRequiredBranchId } from '../services/branchResolution';
+import {
+  formatExactDec,
+  resolveConsistentOptionalBranchId,
+  resolveRequiredBranchId,
+} from '../services/branchResolution';
 import {
   computeInvoiceLinesTax,
   computeProportionalReturnLine,
@@ -641,14 +645,30 @@ phase3Routes.get(
     const list = await prisma.salesReturn.findMany({
       where,
       include: {
-        invoiceSales: true,
+        invoiceSales: { include: { warehouse: { select: { branchId: true } } } },
+        warehouse: { select: { branchId: true } },
         customer: true,
         currency: true,
         items: { include: { product: true, productUnit: { include: { unit: true } } } },
       },
       orderBy: { id: q.sortDir },
     });
-    const mapped = list.map(mapSalesReturnDto);
+    const visibleList = canAccessAllBranches(auth)
+      ? list
+      : list.filter(
+          (r) =>
+            resolveConsistentOptionalBranchId([
+              r.branchId,
+              r.warehouse?.branchId,
+              r.invoiceSales
+                ? resolveConsistentOptionalBranchId([
+                    r.invoiceSales.branchId,
+                    r.invoiceSales.warehouse?.branchId,
+                  ])
+                : null,
+            ]) === auth.branchId
+        );
+    const mapped = visibleList.map(mapSalesReturnDto);
     res.json(
       applyListFilterAndPage(
         mapped,
@@ -921,9 +941,25 @@ phase3Routes.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف مردود المبيعات غير صالح' });
-    const existing = await prisma.salesReturn.findUnique({ where: { id } });
+    const existing = await prisma.salesReturn.findUnique({
+      where: { id },
+      include: {
+        warehouse: { select: { branchId: true } },
+        invoiceSales: { include: { warehouse: { select: { branchId: true } } } },
+      },
+    });
     if (!existing) return res.status(404).json({ error: 'مردود المبيعات غير موجود' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+      existing.invoiceSales
+        ? resolveConsistentOptionalBranchId([
+            existing.invoiceSales.branchId,
+            existing.invoiceSales.warehouse?.branchId,
+          ])
+        : null,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     await postSalesReturn(id, req.auth!.id, req.auth!.username);
     const full = await prisma.salesReturn.findUniqueOrThrow({
       where: { id },
@@ -944,9 +980,25 @@ phase3Routes.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف مردود المبيعات غير صالح' });
-    const existing = await prisma.salesReturn.findUnique({ where: { id } });
+    const existing = await prisma.salesReturn.findUnique({
+      where: { id },
+      include: {
+        warehouse: { select: { branchId: true } },
+        invoiceSales: { include: { warehouse: { select: { branchId: true } } } },
+      },
+    });
     if (!existing) return res.status(404).json({ error: 'مردود المبيعات غير موجود' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+      existing.invoiceSales
+        ? resolveConsistentOptionalBranchId([
+            existing.invoiceSales.branchId,
+            existing.invoiceSales.warehouse?.branchId,
+          ])
+        : null,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     if (existing.status !== 'draft') {
       const msg =
         existing.status === 'posted'
@@ -980,14 +1032,30 @@ phase3Routes.get(
     const list = await prisma.purchaseReturn.findMany({
       where,
       include: {
-        invoicePurchase: true,
+        invoicePurchase: { include: { warehouse: { select: { branchId: true } } } },
+        warehouse: { select: { branchId: true } },
         supplier: true,
         currency: true,
         items: { include: { product: true, productUnit: { include: { unit: true } } } },
       },
       orderBy: { id: q.sortDir },
     });
-    const mapped = list.map(mapPurchaseReturnDto);
+    const visibleList = canAccessAllBranches(auth)
+      ? list
+      : list.filter(
+          (r) =>
+            resolveConsistentOptionalBranchId([
+              r.branchId,
+              r.warehouse?.branchId,
+              r.invoicePurchase
+                ? resolveConsistentOptionalBranchId([
+                    r.invoicePurchase.branchId,
+                    r.invoicePurchase.warehouse?.branchId,
+                  ])
+                : null,
+            ]) === auth.branchId
+        );
+    const mapped = visibleList.map(mapPurchaseReturnDto);
     res.json(
       applyListFilterAndPage(
         mapped,
@@ -1260,9 +1328,25 @@ phase3Routes.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف مردود المشتريات غير صالح' });
-    const existing = await prisma.purchaseReturn.findUnique({ where: { id } });
+    const existing = await prisma.purchaseReturn.findUnique({
+      where: { id },
+      include: {
+        warehouse: { select: { branchId: true } },
+        invoicePurchase: { include: { warehouse: { select: { branchId: true } } } },
+      },
+    });
     if (!existing) return res.status(404).json({ error: 'مردود المشتريات غير موجود' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+      existing.invoicePurchase
+        ? resolveConsistentOptionalBranchId([
+            existing.invoicePurchase.branchId,
+            existing.invoicePurchase.warehouse?.branchId,
+          ])
+        : null,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     await postPurchaseReturn(id, req.auth!.id, req.auth!.username);
     const full = await prisma.purchaseReturn.findUniqueOrThrow({
       where: { id },
@@ -1283,9 +1367,25 @@ phase3Routes.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف مردود المشتريات غير صالح' });
-    const existing = await prisma.purchaseReturn.findUnique({ where: { id } });
+    const existing = await prisma.purchaseReturn.findUnique({
+      where: { id },
+      include: {
+        warehouse: { select: { branchId: true } },
+        invoicePurchase: { include: { warehouse: { select: { branchId: true } } } },
+      },
+    });
     if (!existing) return res.status(404).json({ error: 'مردود المشتريات غير موجود' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+      existing.invoicePurchase
+        ? resolveConsistentOptionalBranchId([
+            existing.invoicePurchase.branchId,
+            existing.invoicePurchase.warehouse?.branchId,
+          ])
+        : null,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     if (existing.status !== 'draft') {
       const msg =
         existing.status === 'posted'

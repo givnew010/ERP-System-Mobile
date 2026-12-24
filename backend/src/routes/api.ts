@@ -27,7 +27,10 @@ import {
   assertUniqueBarcode,
   ensureStockWithUnits,
 } from '../services/inventoryPhase3Service';
-import { formatExactDec } from '../services/branchResolution';
+import {
+  formatExactDec,
+  resolveConsistentOptionalBranchId,
+} from '../services/branchResolution';
 import phase2Routes from './phase2Routes';
 import phase3Routes from './phase3Routes';
 import phase4Routes from './phase4Routes';
@@ -46,6 +49,7 @@ import {
 } from '../middleware/rateLimit';
 import {
   canAccessAllBranches,
+  canManageAllBranches,
   enforceBranchAccess,
   requireAnyView,
   requirePermission,
@@ -861,6 +865,32 @@ router.post(
     const strengthErr = validateNewPassword(body.password);
     if (strengthErr) return res.status(400).json({ error: strengthErr });
 
+    const rawReqBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasBranchIdField = Object.prototype.hasOwnProperty.call(rawReqBody, 'branchId');
+    let effectiveBranchId: number | null;
+    if (!hasBranchIdField) {
+      if (req.auth!.branchId == null) {
+        return res
+          .status(400)
+          .json({ error: 'يجب تحديد الفرع صراحةً عند إنشاء مستخدم جديد' });
+      }
+      effectiveBranchId = req.auth!.branchId;
+    } else if (body.branchId == null) {
+      if (!canManageAllBranches(req.auth!)) {
+        return res
+          .status(403)
+          .json({ error: 'يتطلب إنشاء مستخدم شامل الفروع صلاحية إدارة الفروع' });
+      }
+      effectiveBranchId = null;
+    } else {
+      if (!canAccessAllBranches(req.auth!) && req.auth!.branchId !== body.branchId) {
+        return res
+          .status(403)
+          .json({ error: 'غير مصرح لك بتعيين المستخدم لفرع آخر' });
+      }
+      effectiveBranchId = body.branchId;
+    }
+
     const passwordHash = await hashPassword(body.password);
     const no = await nextSequence('user');
     const created = await prisma.user.create({
@@ -871,7 +901,7 @@ router.post(
         email: body.email,
         password: passwordHash,
         isActive: body.isActive,
-        branchId: body.branchId ?? req.auth!.branchId ?? null,
+        branchId: effectiveBranchId,
         tokenVersion: 1,
       },
     });
@@ -1752,12 +1782,19 @@ router.get(
       include: {
         customer: true,
         currency: true,
+        warehouse: { select: { branchId: true } },
         items: { include: { productStock: { include: { product: true } } } },
       },
       orderBy: { id: q.sortDir },
     });
-    const returnCreditMap = await loadPostedSalesReturnCreditMap(list);
-    const mapped = list.map((inv) => mapSalesInvoiceDto(inv, returnCreditMap.get(inv.id)));
+    const visibleList = canAccessAllBranches(auth)
+      ? list
+      : list.filter(
+          (inv) =>
+            resolveConsistentOptionalBranchId([inv.branchId, inv.warehouse?.branchId]) === auth.branchId
+        );
+    const returnCreditMap = await loadPostedSalesReturnCreditMap(visibleList);
+    const mapped = visibleList.map((inv) => mapSalesInvoiceDto(inv, returnCreditMap.get(inv.id)));
     res.json(
       applyListFilterAndPage(
         mapped,
@@ -1781,11 +1818,13 @@ router.get(
       include: {
         customer: true,
         currency: true,
+        warehouse: { select: { branchId: true } },
         items: { include: { productStock: { include: { product: true } } } },
       },
     });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([inv.branchId, inv.warehouse?.branchId]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     const returnCredit = await getPostedSalesReturnCreditForInvoice(inv);
     res.json(mapSalesInvoiceDto(inv, returnCredit));
   })
@@ -2000,9 +2039,16 @@ router.put(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
-    const existing = await prisma.invoiceSales.findUnique({ where: { id } });
+    const existing = await prisma.invoiceSales.findUnique({
+      where: { id },
+      include: { warehouse: { select: { branchId: true } } },
+    });
     if (!existing) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     if (existing.status !== 'draft') {
       return res.status(400).json({ error: 'لا يمكن تعديل فاتورة مبيعات مرحلة' });
     }
@@ -2207,9 +2253,16 @@ router.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
-    const inv = await prisma.invoiceSales.findUnique({ where: { id } });
+    const inv = await prisma.invoiceSales.findUnique({
+      where: { id },
+      include: { warehouse: { select: { branchId: true } } },
+    });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      inv.branchId,
+      inv.warehouse?.branchId,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
 
     await postSalesInvoice(id, req.auth!.id, req.auth!.username);
     const full = await prisma.invoiceSales.findUniqueOrThrow({
@@ -2230,9 +2283,16 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
-    const inv = await prisma.invoiceSales.findUnique({ where: { id } });
+    const inv = await prisma.invoiceSales.findUnique({
+      where: { id },
+      include: { warehouse: { select: { branchId: true } } },
+    });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      inv.branchId,
+      inv.warehouse?.branchId,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     if (inv.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف فاتورة مرحلة' });
     await prisma.invoiceSales.delete({ where: { id: inv.id } });
     res.json({ ok: true, message: 'تم حذف مسودة فاتورة المبيعات' });
@@ -2262,12 +2322,19 @@ router.get(
       include: {
         supplier: true,
         currency: true,
+        warehouse: { select: { branchId: true } },
         items: { include: { product: true, productUnit: { include: { unit: true } } } },
       },
       orderBy: { id: q.sortDir },
     });
-    const returnCreditMap = await loadPostedPurchaseReturnCreditMap(list);
-    const mapped = list.map((inv) => mapPurchaseInvoiceDto(inv, returnCreditMap.get(inv.id)));
+    const visibleList = canAccessAllBranches(auth)
+      ? list
+      : list.filter(
+          (inv) =>
+            resolveConsistentOptionalBranchId([inv.branchId, inv.warehouse?.branchId]) === auth.branchId
+        );
+    const returnCreditMap = await loadPostedPurchaseReturnCreditMap(visibleList);
+    const mapped = visibleList.map((inv) => mapPurchaseInvoiceDto(inv, returnCreditMap.get(inv.id)));
     res.json(
       applyListFilterAndPage(
         mapped,
@@ -2291,11 +2358,13 @@ router.get(
       include: {
         supplier: true,
         currency: true,
+        warehouse: { select: { branchId: true } },
         items: { include: { product: true, productUnit: { include: { unit: true } } } },
       },
     });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([inv.branchId, inv.warehouse?.branchId]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     const returnCredit = await getPostedPurchaseReturnCreditForInvoice(inv);
     res.json(mapPurchaseInvoiceDto(inv, returnCredit));
   })
@@ -2498,9 +2567,16 @@ router.put(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
-    const existing = await prisma.invoicePurchase.findUnique({ where: { id } });
+    const existing = await prisma.invoicePurchase.findUnique({
+      where: { id },
+      include: { warehouse: { select: { branchId: true } } },
+    });
     if (!existing) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, existing.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     if (existing.status !== 'draft') {
       return res.status(400).json({ error: 'لا يمكن تعديل فاتورة مشتريات مرحلة' });
     }
@@ -2693,9 +2769,16 @@ router.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
-    const inv = await prisma.invoicePurchase.findUnique({ where: { id } });
+    const inv = await prisma.invoicePurchase.findUnique({
+      where: { id },
+      include: { warehouse: { select: { branchId: true } } },
+    });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      inv.branchId,
+      inv.warehouse?.branchId,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
 
     await postPurchaseInvoice(id, req.auth!.id, req.auth!.username);
     const full = await prisma.invoicePurchase.findUniqueOrThrow({
@@ -2716,9 +2799,16 @@ router.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف الفاتورة غير صالح' });
-    const inv = await prisma.invoicePurchase.findUnique({ where: { id } });
+    const inv = await prisma.invoicePurchase.findUnique({
+      where: { id },
+      include: { warehouse: { select: { branchId: true } } },
+    });
     if (!inv) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
-    if (!(await enforceBranchAccess(req, res, inv.branchId))) return;
+    const resolvedBranchId = resolveConsistentOptionalBranchId([
+      inv.branchId,
+      inv.warehouse?.branchId,
+    ]);
+    if (!(await enforceBranchAccess(req, res, resolvedBranchId))) return;
     if (inv.status === 'posted') return res.status(400).json({ error: 'لا يمكن حذف فاتورة مشتريات مرحلة' });
     await prisma.invoicePurchase.delete({ where: { id: inv.id } });
     res.json({ ok: true, message: 'تم حذف مسودة فاتورة المشتريات' });

@@ -73,13 +73,16 @@ export function requireAnyView(sections: string[]) {
   };
 }
 
-export function canAccessAllBranches(auth: AuthUserContext): boolean {
+export function canManageAllBranches(auth: AuthUserContext): boolean {
   return (
-    auth.branchId == null ||
     auth.isAdmin ||
     hasSectionAction(auth, 'settings_branches', 'edit') ||
     hasSectionAction(auth, 'settings_branches', 'add')
   );
+}
+
+export function canAccessAllBranches(auth: AuthUserContext): boolean {
+  return auth.branchId == null || canManageAllBranches(auth);
 }
 
 export function isBranchAllowed(
@@ -87,8 +90,8 @@ export function isBranchAllowed(
   targetBranchId: number | null | undefined
 ): boolean {
   if (canAccessAllBranches(auth)) return true;
-  if (targetBranchId == null) return true;
-  return targetBranchId === auth.branchId;
+  if (targetBranchId == null) return false;
+  return auth.branchId != null && targetBranchId === auth.branchId;
 }
 
 export async function enforceBranchAccess(

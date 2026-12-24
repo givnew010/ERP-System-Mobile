@@ -1709,7 +1709,7 @@ export async function getAgingReport(
         : inv.branchId ?? inv.warehouse?.branchId ?? null,
     }));
     const retCreditBaseMap = await loadPostedSalesReturnCreditBaseMap(
-      resolvedBranchInvoices,
+      scopedInvoices,
       prisma,
       asOfStr,
       allowReturn
@@ -1752,7 +1752,7 @@ export async function getAgingReport(
         : inv.branchId ?? inv.warehouse?.branchId ?? null,
     }));
     const retCreditBaseMap = await loadPostedPurchaseReturnCreditBaseMap(
-      resolvedBranchInvoices,
+      scopedInvoices,
       prisma,
       asOfStr,
       allowReturn

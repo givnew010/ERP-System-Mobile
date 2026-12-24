@@ -57,6 +57,9 @@ object InvoiceBalanceHelper {
         return if (clean.length >= 10) clean.substring(0, 10) else clean
     }
 
+    private fun hasBranchConflict(vararg branchIds: Int?): Boolean =
+        branchIds.filterNotNull().filter { it > 0 }.distinct().size > 1
+
     private fun isEligibleReturn(
         status: String?,
         paymentType: String?,
@@ -124,10 +127,23 @@ object InvoiceBalanceHelper {
         branchPredicate: ((SalesReturnEntity) -> Boolean)? = null
     ): BigDecimal {
         val asOfIso = normalizeDateIso(asOf)
-        val effInvBranch = expectedBranchId ?: warehouseBranchById[inv.warehouseId]
+        val invoiceWarehouseBranch = warehouseBranchById[inv.warehouseId]
+        if (hasBranchConflict(inv.branchId, invoiceWarehouseBranch, expectedBranchId)) {
+            return BigDecimal.ZERO
+        }
+        val effInvBranch = BranchResolver.resolveConsistentOptionalBranchId(
+            inv.branchId,
+            invoiceWarehouseBranch,
+            expectedBranchId
+        )
         var total = BigDecimal.ZERO
         for (ret in returns) {
-            val effRetBranch = ret.branchId ?: warehouseBranchById[ret.warehouseId]
+            val returnWarehouseBranch = warehouseBranchById[ret.warehouseId]
+            if (hasBranchConflict(ret.branchId, returnWarehouseBranch)) continue
+            val effRetBranch = BranchResolver.resolveConsistentOptionalBranchId(
+                ret.branchId,
+                returnWarehouseBranch
+            )
             if (!isEligibleReturn(
                     status = ret.status,
                     paymentType = ret.paymentType,
@@ -165,10 +181,23 @@ object InvoiceBalanceHelper {
         branchPredicate: ((PurchaseReturnEntity) -> Boolean)? = null
     ): BigDecimal {
         val asOfIso = normalizeDateIso(asOf)
-        val effInvBranch = expectedBranchId ?: warehouseBranchById[inv.warehouseId]
+        val invoiceWarehouseBranch = warehouseBranchById[inv.warehouseId]
+        if (hasBranchConflict(inv.branchId, invoiceWarehouseBranch, expectedBranchId)) {
+            return BigDecimal.ZERO
+        }
+        val effInvBranch = BranchResolver.resolveConsistentOptionalBranchId(
+            inv.branchId,
+            invoiceWarehouseBranch,
+            expectedBranchId
+        )
         var total = BigDecimal.ZERO
         for (ret in returns) {
-            val effRetBranch = ret.branchId ?: warehouseBranchById[ret.warehouseId]
+            val returnWarehouseBranch = warehouseBranchById[ret.warehouseId]
+            if (hasBranchConflict(ret.branchId, returnWarehouseBranch)) continue
+            val effRetBranch = BranchResolver.resolveConsistentOptionalBranchId(
+                ret.branchId,
+                returnWarehouseBranch
+            )
             if (!isEligibleReturn(
                     status = ret.status,
                     paymentType = ret.paymentType,
@@ -206,10 +235,23 @@ object InvoiceBalanceHelper {
         branchPredicate: ((SalesReturnEntity) -> Boolean)? = null
     ): BigDecimal {
         val asOfIso = normalizeDateIso(asOf)
-        val effInvBranch = expectedBranchId ?: warehouseBranchById[inv.warehouseId]
+        val invoiceWarehouseBranch = warehouseBranchById[inv.warehouseId]
+        if (hasBranchConflict(inv.branchId, invoiceWarehouseBranch, expectedBranchId)) {
+            return BigDecimal.ZERO
+        }
+        val effInvBranch = BranchResolver.resolveConsistentOptionalBranchId(
+            inv.branchId,
+            invoiceWarehouseBranch,
+            expectedBranchId
+        )
         var total = BigDecimal.ZERO
         for (ret in returns) {
-            val effRetBranch = ret.branchId ?: warehouseBranchById[ret.warehouseId]
+            val returnWarehouseBranch = warehouseBranchById[ret.warehouseId]
+            if (hasBranchConflict(ret.branchId, returnWarehouseBranch)) continue
+            val effRetBranch = BranchResolver.resolveConsistentOptionalBranchId(
+                ret.branchId,
+                returnWarehouseBranch
+            )
             if (!isEligibleReturn(
                     status = ret.status,
                     paymentType = ret.paymentType,
@@ -238,10 +280,23 @@ object InvoiceBalanceHelper {
         branchPredicate: ((PurchaseReturnEntity) -> Boolean)? = null
     ): BigDecimal {
         val asOfIso = normalizeDateIso(asOf)
-        val effInvBranch = expectedBranchId ?: warehouseBranchById[inv.warehouseId]
+        val invoiceWarehouseBranch = warehouseBranchById[inv.warehouseId]
+        if (hasBranchConflict(inv.branchId, invoiceWarehouseBranch, expectedBranchId)) {
+            return BigDecimal.ZERO
+        }
+        val effInvBranch = BranchResolver.resolveConsistentOptionalBranchId(
+            inv.branchId,
+            invoiceWarehouseBranch,
+            expectedBranchId
+        )
         var total = BigDecimal.ZERO
         for (ret in returns) {
-            val effRetBranch = ret.branchId ?: warehouseBranchById[ret.warehouseId]
+            val returnWarehouseBranch = warehouseBranchById[ret.warehouseId]
+            if (hasBranchConflict(ret.branchId, returnWarehouseBranch)) continue
+            val effRetBranch = BranchResolver.resolveConsistentOptionalBranchId(
+                ret.branchId,
+                returnWarehouseBranch
+            )
             if (!isEligibleReturn(
                     status = ret.status,
                     paymentType = ret.paymentType,
@@ -360,11 +415,15 @@ object InvoiceBalanceHelper {
         val returns = dao.getSalesReturns().filter { it.saleId == inv.id }
         if (returns.isEmpty()) return BigDecimal.ZERO
         val whBranchById = dao.getWarehouses().associate { it.id to it.branchId }
+        val expectedBranchId = BranchResolver.resolveConsistentOptionalBranchId(
+            inv.branchId,
+            whBranchById[inv.warehouseId]
+        )
         return sumEligibleSalesReturnCredit(
             inv = inv,
             returns = returns,
             asOf = asOf,
-            expectedBranchId = inv.branchId ?: whBranchById[inv.warehouseId],
+            expectedBranchId = expectedBranchId,
             warehouseBranchById = whBranchById
         )
     }
@@ -377,11 +436,15 @@ object InvoiceBalanceHelper {
         val returns = dao.getPurchaseReturns().filter { it.purchaseId == inv.id }
         if (returns.isEmpty()) return BigDecimal.ZERO
         val whBranchById = dao.getWarehouses().associate { it.id to it.branchId }
+        val expectedBranchId = BranchResolver.resolveConsistentOptionalBranchId(
+            inv.branchId,
+            whBranchById[inv.warehouseId]
+        )
         return sumEligiblePurchaseReturnCredit(
             inv = inv,
             returns = returns,
             asOf = asOf,
-            expectedBranchId = inv.branchId ?: whBranchById[inv.warehouseId],
+            expectedBranchId = expectedBranchId,
             warehouseBranchById = whBranchById
         )
     }
@@ -401,7 +464,10 @@ object InvoiceBalanceHelper {
                 inv = inv,
                 returns = rets,
                 asOf = asOf,
-                expectedBranchId = inv.branchId ?: warehouseBranchById[inv.warehouseId],
+                expectedBranchId = BranchResolver.resolveConsistentOptionalBranchId(
+                    inv.branchId,
+                    warehouseBranchById[inv.warehouseId]
+                ),
                 warehouseBranchById = warehouseBranchById,
                 branchPredicate = branchPredicate
             )
@@ -424,7 +490,10 @@ object InvoiceBalanceHelper {
                 inv = inv,
                 returns = rets,
                 asOf = asOf,
-                expectedBranchId = inv.branchId ?: warehouseBranchById[inv.warehouseId],
+                expectedBranchId = BranchResolver.resolveConsistentOptionalBranchId(
+                    inv.branchId,
+                    warehouseBranchById[inv.warehouseId]
+                ),
                 warehouseBranchById = warehouseBranchById,
                 branchPredicate = branchPredicate
             )

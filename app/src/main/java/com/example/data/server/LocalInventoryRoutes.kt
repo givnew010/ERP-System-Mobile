@@ -226,6 +226,8 @@ internal suspend fun LocalAccountingApiServer.dispatchPhase3InventoryRoutes(
     method == "PUT" && path.startsWith("/inventory-adjustments/") -> {
         auth.requireAction(AppSection.INVENTORY_COUNT, PermissionAction.EDIT)
         val id = parseIdSegment(path.substringAfterLast("/"))
+        val existing = dao.getInventoryAdjustmentById(id) ?: throw HttpNotFoundException("التسوية المخزنية غير موجودة")
+        auth.requireBranchMatch(resolveWhBranchId(existing.warehouseId))
         val dto = parseJsonBody<InventoryAdjustmentDto>(body)
         auth.requireBranchMatch(resolveWhBranchId(dto.warehouseId))
         200 to toJsonStr(engine.inventoryControl.saveAdjustmentDraft(dto.copy(id = id), auth.entity.username))
