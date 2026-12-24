@@ -1768,7 +1768,6 @@ router.get(
     const q = parseListQuery(req);
     const list = await prisma.invoiceSales.findMany({
       where: {
-        ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
         ...(q.status ? { status: q.status } : {}),
         ...(q.from || q.to
           ? {
@@ -2308,7 +2307,6 @@ router.get(
     const q = parseListQuery(req);
     const list = await prisma.invoicePurchase.findMany({
       where: {
-        ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
         ...(q.status ? { status: q.status } : {}),
         ...(q.from || q.to
           ? {

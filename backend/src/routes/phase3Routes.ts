@@ -467,13 +467,67 @@ phase3Routes.put(
   requirePermission('inventory_count', 'edit'),
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
-    if (!id) return res.status(400).json({ error: 'معرف التسوية غير صالح' });
+
+    if (!id) {
+      return res.status(400).json({
+        error: 'معرف التسوية غير صالح',
+      });
+    }
+
+    // جلب التسوية الحالية مع فرع مستودعها.
+    const existing = await prisma.inventoryAdjustment.findUnique({
+      where: { id },
+      include: {
+        warehouse: {
+          select: { branchId: true },
+        },
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        error: 'التسوية المخزنية غير موجودة',
+      });
+    }
+
+    // التحقق من فرع السجل الحالي قبل السماح بتغييره.
+    const existingBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+    ]);
+
+    if (!(await enforceBranchAccess(req, res, existingBranchId))) {
+      return;
+    }
+
     const body = parseBody(inventoryAdjustmentSchema, req, res);
     if (!body) return;
-    const whBranchId = await resolveWarehouseBranchId(body.warehouseId);
-    if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+
+    // التحقق من فرع المستودع الجديد أيضاً.
+    const newWarehouseBranchId = await resolveWarehouseBranchId(
+      body.warehouseId
+    );
+
+    if (
+      !(await enforceBranchAccess(
+        req,
+        res,
+        newWarehouseBranchId
+      ))
+    ) {
+      return;
+    }
+
     const auth = req.auth!;
-    res.json(await saveAdjustmentDraft(id, body, auth.id, auth.username));
+
+    res.json(
+      await saveAdjustmentDraft(
+        id,
+        body,
+        auth.id,
+        auth.username
+      )
+    );
   })
 );
 
@@ -483,10 +537,29 @@ phase3Routes.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف التسوية غير صالح' });
-    const existing = await prisma.inventoryAdjustment.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ error: 'التسوية غير موجودة' });
-    const whBranchId = await resolveWarehouseBranchId(existing.warehouseId);
-    if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+    const existing = await prisma.inventoryAdjustment.findUnique({
+      where: { id },
+      include: {
+        warehouse: {
+          select: { branchId: true },
+        },
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        error: 'التسوية غير موجودة',
+      });
+    }
+
+    const effectiveBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+    ]);
+
+    if (!(await enforceBranchAccess(req, res, effectiveBranchId))) {
+      return;
+    }
     const auth = req.auth!;
     res.json(await postAdjustment(id, auth.id, auth.username));
   })
@@ -498,10 +571,29 @@ phase3Routes.post(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف التسوية غير صالح' });
-    const existing = await prisma.inventoryAdjustment.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ error: 'التسوية غير موجودة' });
-    const whBranchId = await resolveWarehouseBranchId(existing.warehouseId);
-    if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+    const existing = await prisma.inventoryAdjustment.findUnique({
+      where: { id },
+      include: {
+        warehouse: {
+          select: { branchId: true },
+        },
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        error: 'التسوية غير موجودة',
+      });
+    }
+
+    const effectiveBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+    ]);
+
+    if (!(await enforceBranchAccess(req, res, effectiveBranchId))) {
+      return;
+    }
     const auth = req.auth!;
     res.json(await reverseAdjustment(id, auth.id, auth.username));
   })
@@ -513,10 +605,29 @@ phase3Routes.delete(
   asyncHandler(async (req, res) => {
     const id = parsePositiveId(req.params.id);
     if (!id) return res.status(400).json({ error: 'معرف التسوية غير صالح' });
-    const existing = await prisma.inventoryAdjustment.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ error: 'التسوية غير موجودة' });
-    const whBranchId = await resolveWarehouseBranchId(existing.warehouseId);
-    if (!(await enforceBranchAccess(req, res, whBranchId))) return;
+    const existing = await prisma.inventoryAdjustment.findUnique({
+      where: { id },
+      include: {
+        warehouse: {
+          select: { branchId: true },
+        },
+      },
+    });
+
+    if (!existing) {
+      return res.status(404).json({
+        error: 'التسوية غير موجودة',
+      });
+    }
+
+    const effectiveBranchId = resolveConsistentOptionalBranchId([
+      existing.branchId,
+      existing.warehouse?.branchId,
+    ]);
+
+    if (!(await enforceBranchAccess(req, res, effectiveBranchId))) {
+      return;
+    }
     await deleteDraftAdjustment(id, req.auth!.id);
     res.json({ ok: true, message: 'تم حذف مسودة التسوية' });
   })
@@ -631,7 +742,6 @@ phase3Routes.get(
     const auth = req.auth!;
     const q = parseListQuery(req);
     const where: Prisma.SalesReturnWhereInput = {
-      ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
       ...(q.status ? { status: q.status } : {}),
       ...(q.from || q.to
         ? {
@@ -1018,7 +1128,6 @@ phase3Routes.get(
     const auth = req.auth!;
     const q = parseListQuery(req);
     const where: Prisma.PurchaseReturnWhereInput = {
-      ...(canAccessAllBranches(auth) ? {} : { branchId: auth.branchId }),
       ...(q.status ? { status: q.status } : {}),
       ...(q.from || q.to
         ? {

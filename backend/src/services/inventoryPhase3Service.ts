@@ -16,7 +16,11 @@ import {
   toBaseDec,
   toUtcDateOnly,
 } from './accountingService';
-import { formatExactDec, resolveRequiredBranchId } from './branchResolution';
+import {
+  formatExactDec,
+  resolveConsistentOptionalBranchId,
+  resolveRequiredBranchId,
+} from './branchResolution';
 
 // ==================== Inventory Math Helpers ====================
 
@@ -1528,13 +1532,49 @@ function formatAdjustmentDto(adj: any) {
   };
 }
 
-export async function getAdjustmentsDto(allowedBranchId: number | null) {
+export async function getAdjustmentsDto(
+  allowedBranchId: number | null
+) {
   const list = await prisma.inventoryAdjustment.findMany({
-    where: allowedBranchId ? { warehouse: { branchId: allowedBranchId } } : {},
-    include: { warehouse: true, items: { include: { product: true } } },
-    orderBy: { id: 'desc' },
+    where: allowedBranchId != null
+      ? {
+          OR: [
+            { branchId: allowedBranchId },
+            {
+              branchId: null,
+              warehouse: {
+                branchId: allowedBranchId,
+              },
+            },
+          ],
+        }
+      : {},
+    include: {
+      warehouse: true,
+      items: {
+        include: {
+          product: true,
+        },
+      },
+    },
+    orderBy: {
+      id: 'desc',
+    },
   });
-  return list.map(formatAdjustmentDto);
+
+  const visibleList = allowedBranchId == null
+    ? list
+    : list.filter((adjustment) => {
+        const effectiveBranchId =
+          resolveConsistentOptionalBranchId([
+            adjustment.branchId,
+            adjustment.warehouse?.branchId,
+          ]);
+
+        return effectiveBranchId === allowedBranchId;
+      });
+
+  return visibleList.map(formatAdjustmentDto);
 }
 
 export async function saveAdjustmentDraft(

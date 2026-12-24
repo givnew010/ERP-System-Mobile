@@ -152,6 +152,16 @@ function isEligibleCreditReturn(
   if (normalizeStatus(ret.status) !== 'posted') return false;
   if (normalizePaymentType(ret.paymentType) !== 'credit') return false;
 
+  // يجب فحص تعارض فرع المردود ومستودعه دائماً،
+  // حتى لو كان فرع الفاتورة المتوقع null.
+  if (
+    ret.branchId != null &&
+    ret.warehouse?.branchId != null &&
+    ret.branchId !== ret.warehouse.branchId
+  ) {
+    return false;
+  }
+
   if (expectedInvoiceId != null && expectedInvoiceId > 0) {
     const retInvId = ret.saleId ?? ret.purchaseId ?? null;
     if (retInvId !== expectedInvoiceId) return false;
@@ -159,19 +169,22 @@ function isEligibleCreditReturn(
 
   if (expectedPartnerId != null) {
     const retPartnerId = ret.customerId ?? ret.supplierId ?? null;
-    if (retPartnerId != null && retPartnerId !== expectedPartnerId) return false;
-  }
-
-  if (expectedBranchId != null) {
-    if (
-      ret.branchId != null &&
-      ret.warehouse?.branchId != null &&
-      ret.branchId !== ret.warehouse.branchId
-    ) {
+    if (retPartnerId != null && retPartnerId !== expectedPartnerId) {
       return false;
     }
-    const retBranchId = ret.branchId ?? ret.warehouse?.branchId ?? null;
-    if (retBranchId == null || retBranchId !== expectedBranchId) return false;
+  }
+
+  // إذا كانت الفاتورة مرتبطة بفرع معروف،
+  // يجب أن يكون المردود تابعاً للفرع نفسه.
+  if (expectedBranchId != null) {
+    const retBranchId = resolveConsistentOptionalBranchId([
+      ret.branchId,
+      ret.warehouse?.branchId,
+    ]);
+
+    if (retBranchId == null || retBranchId !== expectedBranchId) {
+      return false;
+    }
   }
 
   if (allowReturn && !allowReturn(ret)) return false;
