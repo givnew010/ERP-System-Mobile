@@ -2630,7 +2630,7 @@ export async function postPurchaseReturn(
         allowNegative: allowNeg,
       });
 
-      await consumeFromBatches(
+      const chunks = await consumeFromBatches(
         {
           productId: item.productId,
           productName: item.product.name,
@@ -2648,8 +2648,6 @@ export async function postPurchaseReturn(
       const unitCostDec = wacCostDec.gt(0)
         ? wacCostDec
         : toBaseDec(item.price, fxRateDecResolved, 4).div(factorDec.gt(0) ? factorDec : new Prisma.Decimal(1)).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
-      const lineCostDec = unitCostDec.mul(baseQtyDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-      totalCreditInventoryCost = totalCreditInventoryCost.add(lineCostDec);
 
       const beforeQtyDec = dec(stock.quantity);
       const afterQtyDec = beforeQtyDec.sub(baseQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
@@ -2658,30 +2656,72 @@ export async function postPurchaseReturn(
         data: { quantity: afterQtyDec },
       });
 
-      await tx.stockMovement.create({
-        data: {
-          productId: item.productId,
-          warehouseId: pr.warehouseId,
-          productUnitId: item.productUnitId,
-          movementType: 'RETURN_OUT',
-          referenceType: 'PURCHASE_RETURN',
-          referenceId: pr.id,
-          userId: userId ?? null,
-          branchId: pr.branchId ?? 1,
-          quantity: baseQtyDec,
-          quantityBaseOut: baseQtyDec,
-          beforeQtyBase: beforeQtyDec,
-          afterQtyBase: afterQtyDec,
-          unitCostBase: unitCostDec,
-          totalCost: lineCostDec,
-          unitName,
-          factor: factorDec,
-          batchId: item.batchId,
-          batchNo: item.batchNo,
-          createdBy: actorName ?? null,
-          note: `مردود مشتريات #${pr.invoiceNo ?? pr.id}`,
-        },
-      });
+      const effectiveBranchId = pr.branchId ?? wh.branchId ?? 1;
+      const validChunks = chunks.filter((ch) => ch.qtyBase.gt(0));
+      if (validChunks.length > 0) {
+        let runningQtyDec = beforeQtyDec;
+        for (const ch of validChunks) {
+          const chQtyDec = ch.qtyBase.toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+          const chBeforeQtyDec = runningQtyDec;
+          const chAfterQtyDec = chBeforeQtyDec.sub(chQtyDec).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP);
+          const chLineCostDec = unitCostDec.mul(chQtyDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+          totalCreditInventoryCost = totalCreditInventoryCost.add(chLineCostDec);
+
+          await tx.stockMovement.create({
+            data: {
+              productId: item.productId,
+              warehouseId: pr.warehouseId,
+              productUnitId: item.productUnitId,
+              movementType: 'RETURN_OUT',
+              referenceType: 'PURCHASE_RETURN',
+              referenceId: pr.id,
+              userId: userId ?? null,
+              branchId: effectiveBranchId,
+              quantity: chQtyDec,
+              quantityBaseOut: chQtyDec,
+              beforeQtyBase: chBeforeQtyDec,
+              afterQtyBase: chAfterQtyDec,
+              unitCostBase: unitCostDec,
+              totalCost: chLineCostDec,
+              unitName,
+              factor: factorDec,
+              batchId: ch.batchId,
+              batchNo: ch.batchNo,
+              createdBy: actorName ?? null,
+              note: `مردود مشتريات #${pr.invoiceNo ?? pr.id}`,
+            },
+          });
+          runningQtyDec = chAfterQtyDec;
+        }
+      } else {
+        const lineCostDec = unitCostDec.mul(baseQtyDec).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        totalCreditInventoryCost = totalCreditInventoryCost.add(lineCostDec);
+
+        await tx.stockMovement.create({
+          data: {
+            productId: item.productId,
+            warehouseId: pr.warehouseId,
+            productUnitId: item.productUnitId,
+            movementType: 'RETURN_OUT',
+            referenceType: 'PURCHASE_RETURN',
+            referenceId: pr.id,
+            userId: userId ?? null,
+            branchId: effectiveBranchId,
+            quantity: baseQtyDec,
+            quantityBaseOut: baseQtyDec,
+            beforeQtyBase: beforeQtyDec,
+            afterQtyBase: afterQtyDec,
+            unitCostBase: unitCostDec,
+            totalCost: lineCostDec,
+            unitName,
+            factor: factorDec,
+            batchId: null,
+            batchNo: null,
+            createdBy: actorName ?? null,
+            note: `مردود مشتريات #${pr.invoiceNo ?? pr.id}`,
+          },
+        });
+      }
     }
 
     const invCostDec = totalCreditInventoryCost.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);

@@ -23,8 +23,13 @@ import {
   BackendBranchResolver,
   formatExactDec,
   round2Dec,
-  toBaseDecExact,
 } from './branchResolution';
+import {
+  computeInvoiceBalanceBaseDec,
+  InvoiceBalanceReturnLike,
+  loadPostedPurchaseReturnCreditBaseMap,
+  loadPostedSalesReturnCreditBaseMap,
+} from './invoiceBalanceService';
 
 function computeDepth(acc: Account, byId: Map<number, Account>): number {
   let depth = 0;
@@ -1675,6 +1680,12 @@ export async function getAgingReport(
     buckets.set(id, entry);
   };
 
+  const allowReturn =
+    branchId && resolver
+      ? (ret: InvoiceBalanceReturnLike) =>
+          resolver.resolveDocumentBranch(ret.branchId ?? null, ret.warehouseId ?? null) === branchId
+      : null;
+
   if (type === 'customer') {
     const invoices = await prisma.invoiceSales.findMany({
       where: {
@@ -1683,15 +1694,42 @@ export async function getAgingReport(
         customerId: { not: null },
         date: { lte: asOfDt },
       },
-      include: { customer: true },
+      include: { customer: true, warehouse: { select: { branchId: true } } },
     });
-    for (const inv of invoices) {
-      if (branchId && resolver) {
-        if (resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) !== branchId) continue;
-      }
-      const remForeign = dec(inv.netAmount).sub(dec(inv.paidAmount));
-      if (remForeign.lte(0)) continue;
-      const remBase = toBaseDecExact(remForeign, inv.exchangeRate ?? 1);
+    const scopedInvoices = invoices.filter(
+      (inv) =>
+        !branchId ||
+        !resolver ||
+        resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) === branchId
+    );
+    const resolvedBranchInvoices = scopedInvoices.map((inv) => ({
+      ...inv,
+      branchId:
+        resolver?.resolveDocumentBranch(inv.branchId, inv.warehouseId) ??
+        inv.branchId ??
+        inv.warehouse?.branchId ??
+        null,
+    }));
+    const retCreditBaseMap = await loadPostedSalesReturnCreditBaseMap(
+      resolvedBranchInvoices,
+      prisma,
+      asOfStr,
+      allowReturn
+    );
+    for (const inv of resolvedBranchInvoices) {
+      const remBase = computeInvoiceBalanceBaseDec({
+        invoiceId: inv.id,
+        partnerId: inv.customerId,
+        expectedBranchId: inv.branchId,
+        status: inv.status,
+        paymentType: inv.paymentType,
+        exchangeRate: inv.exchangeRate ?? 1,
+        netAmount: inv.netAmount,
+        baseNetAmount: inv.baseNetAmount,
+        paidAmount: inv.paidAmount ?? 0,
+        postedReturnCreditBase: retCreditBaseMap.get(inv.id) ?? 0,
+      }).outstandingBaseDec;
+      if (remBase.lte(0)) continue;
       addBucket(inv.customerId!, inv.customer?.name ?? `عميل #${inv.customerId}`, inv.date, remBase);
     }
   } else {
@@ -1701,15 +1739,42 @@ export async function getAgingReport(
         paymentType: 'credit',
         date: { lte: asOfDt },
       },
-      include: { supplier: true },
+      include: { supplier: true, warehouse: { select: { branchId: true } } },
     });
-    for (const inv of invoices) {
-      if (branchId && resolver) {
-        if (resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) !== branchId) continue;
-      }
-      const remForeign = dec(inv.netAmount).sub(dec(inv.paidAmount));
-      if (remForeign.lte(0)) continue;
-      const remBase = toBaseDecExact(remForeign, inv.exchangeRate ?? 1);
+    const scopedInvoices = invoices.filter(
+      (inv) =>
+        !branchId ||
+        !resolver ||
+        resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) === branchId
+    );
+    const resolvedBranchInvoices = scopedInvoices.map((inv) => ({
+      ...inv,
+      branchId:
+        resolver?.resolveDocumentBranch(inv.branchId, inv.warehouseId) ??
+        inv.branchId ??
+        inv.warehouse?.branchId ??
+        null,
+    }));
+    const retCreditBaseMap = await loadPostedPurchaseReturnCreditBaseMap(
+      resolvedBranchInvoices,
+      prisma,
+      asOfStr,
+      allowReturn
+    );
+    for (const inv of resolvedBranchInvoices) {
+      const remBase = computeInvoiceBalanceBaseDec({
+        invoiceId: inv.id,
+        partnerId: inv.supplierId,
+        expectedBranchId: inv.branchId,
+        status: inv.status,
+        paymentType: inv.paymentType,
+        exchangeRate: inv.exchangeRate ?? 1,
+        netAmount: inv.netAmount,
+        baseNetAmount: inv.baseNetAmount,
+        paidAmount: inv.paidAmount ?? 0,
+        postedReturnCreditBase: retCreditBaseMap.get(inv.id) ?? 0,
+      }).outstandingBaseDec;
+      if (remBase.lte(0)) continue;
       addBucket(inv.supplierId, inv.supplier?.name ?? `مورد #${inv.supplierId}`, inv.date, remBase);
     }
   }

@@ -1431,6 +1431,8 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         val asOfTime = runCatching { fmt.parse(asOf)?.time }.getOrNull() ?: System.currentTimeMillis()
         val resolver = if (branchId != null) BranchResolver.load(dao) else null
 
+        val whBranchById = dao.getWarehouses().associate { it.id to it.branchId }
+
         val rowsMap = linkedMapOf<Int, MutableAgingAccumulator>()
         if (kind == "customer") {
             val customers = dao.getCustomers().associateBy { it.id }
@@ -1442,11 +1444,26 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         it.date <= asOf &&
                         (branchId == null || resolver!!.resolveDocumentBranch(it.branchId, it.warehouseId) == branchId)
                 }
+            val retCreditBaseMap = InvoiceBalanceHelper.salesReturnCreditBaseMap(
+                invoices = invoices,
+                allReturns = dao.getSalesReturns(),
+                asOf = asOf,
+                warehouseBranchById = whBranchById,
+                branchPredicate = if (branchId != null) {
+                    { ret -> resolver!!.resolveDocumentBranch(ret.branchId, ret.warehouseId) == branchId }
+                } else null
+            )
             for (inv in invoices) {
-                val remForeign = inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
-                if (MoneyMath.isExactZero(remForeign)) continue
-                val fx = if (inv.exchangeRate.compareTo(BigDecimal.ZERO) <= 0) BigDecimal.ONE else inv.exchangeRate
-                val remBase = remForeign.multiply(fx)
+                val remBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
+                    status = inv.status,
+                    paymentType = inv.paymentType,
+                    exchangeRate = inv.exchangeRate,
+                    netAmount = inv.netAmount,
+                    baseNetAmount = inv.baseNetAmount,
+                    paidAmount = inv.paidAmount,
+                    postedReturnCreditBase = retCreditBaseMap[inv.id] ?: BigDecimal.ZERO
+                ).outstandingBase
+                if (remBase <= BigDecimal.ZERO) continue
                 val cid = inv.customerId!!
                 val acc = rowsMap.getOrPut(cid) {
                     MutableAgingAccumulator(cid, customers[cid]?.name ?: "عميل #$cid")
@@ -1463,11 +1480,26 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                         it.date <= asOf &&
                         (branchId == null || resolver!!.resolveDocumentBranch(it.branchId, it.warehouseId) == branchId)
                 }
+            val retCreditBaseMap = InvoiceBalanceHelper.purchaseReturnCreditBaseMap(
+                invoices = invoices,
+                allReturns = dao.getPurchaseReturns(),
+                asOf = asOf,
+                warehouseBranchById = whBranchById,
+                branchPredicate = if (branchId != null) {
+                    { ret -> resolver!!.resolveDocumentBranch(ret.branchId, ret.warehouseId) == branchId }
+                } else null
+            )
             for (inv in invoices) {
-                val remForeign = inv.netAmount.subtract(inv.paidAmount).max(BigDecimal.ZERO)
-                if (MoneyMath.isExactZero(remForeign)) continue
-                val fx = if (inv.exchangeRate.compareTo(BigDecimal.ZERO) <= 0) BigDecimal.ONE else inv.exchangeRate
-                val remBase = remForeign.multiply(fx)
+                val remBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
+                    status = inv.status,
+                    paymentType = inv.paymentType,
+                    exchangeRate = inv.exchangeRate,
+                    netAmount = inv.netAmount,
+                    baseNetAmount = inv.baseNetAmount,
+                    paidAmount = inv.paidAmount,
+                    postedReturnCreditBase = retCreditBaseMap[inv.id] ?: BigDecimal.ZERO
+                ).outstandingBase
+                if (remBase <= BigDecimal.ZERO) continue
                 val sid = inv.supplierId
                 val acc = rowsMap.getOrPut(sid) {
                     MutableAgingAccumulator(sid, suppliers[sid]?.name ?: "مورد #$sid")
