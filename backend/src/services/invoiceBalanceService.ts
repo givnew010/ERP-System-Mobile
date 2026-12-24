@@ -124,8 +124,15 @@ function isEligibleCreditReturn(
   }
 
   if (expectedBranchId != null) {
+    if (
+      ret.branchId != null &&
+      ret.warehouse?.branchId != null &&
+      ret.branchId !== ret.warehouse.branchId
+    ) {
+      return false;
+    }
     const retBranchId = ret.branchId ?? ret.warehouse?.branchId ?? null;
-    if (retBranchId != null && retBranchId !== expectedBranchId) return false;
+    if (retBranchId == null || retBranchId !== expectedBranchId) return false;
   }
 
   if (allowReturn && !allowReturn(ret)) return false;

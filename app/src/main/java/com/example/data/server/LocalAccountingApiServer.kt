@@ -1409,13 +1409,14 @@ class LocalAccountingApiServer(
             auth.requireBranchMatch(retWhBranch)
             val refSale = dao.getSalesInvoiceById(dto.saleId)
                 ?: throw HttpNotFoundException("فاتورة المبيعات المرجعية غير موجودة")
-            val saleBranch = refSale.branchId ?: resolveWarehouseBranchId(refSale.warehouseId)
-            auth.requireBranchMatch(saleBranch)
-            if (saleBranch != null && retWhBranch != null && saleBranch != retWhBranch) {
-                400 to toJson(ApiStatusResponse(false, "فرع مستودع المردود لا يطابق فرع فاتورة المبيعات الأصلية"))
-            } else {
-                201 to toJson(engine.saveSalesReturn(dto.copy(id = 0, branchId = retWhBranch ?: saleBranch)))
+            val saleWhBranch = resolveWarehouseBranchId(refSale.warehouseId)
+            auth.requireBranchMatch(refSale.branchId ?: saleWhBranch)
+            val resolvedBranchId = try {
+                BranchResolver.resolveRequiredBranchId(dto.branchId, retWhBranch, refSale.branchId, saleWhBranch)
+            } catch (e: IllegalStateException) {
+                return 400 to toJson(ApiStatusResponse(false, e.message ?: "تعذر تحديد الفرع المرتبط بالمستند"))
             }
+            201 to toJson(engine.saveSalesReturn(dto.copy(id = 0, branchId = resolvedBranchId)))
         }
         method == "POST" && path.startsWith("/sales-returns/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.SALES_RETURN, PermissionAction.POST)
@@ -1503,13 +1504,14 @@ class LocalAccountingApiServer(
             auth.requireBranchMatch(retWhBranch)
             val refPurchase = dao.getPurchaseInvoiceById(dto.purchaseId)
                 ?: throw HttpNotFoundException("فاتورة المشتريات المرجعية غير موجودة")
-            val purchaseBranch = refPurchase.branchId ?: resolveWarehouseBranchId(refPurchase.warehouseId)
-            auth.requireBranchMatch(purchaseBranch)
-            if (purchaseBranch != null && retWhBranch != null && purchaseBranch != retWhBranch) {
-                400 to toJson(ApiStatusResponse(false, "فرع مستودع المردود لا يطابق فرع فاتورة المشتريات الأصلية"))
-            } else {
-                201 to toJson(engine.savePurchaseReturn(dto.copy(id = 0, branchId = retWhBranch ?: purchaseBranch)))
+            val purchaseWhBranch = resolveWarehouseBranchId(refPurchase.warehouseId)
+            auth.requireBranchMatch(refPurchase.branchId ?: purchaseWhBranch)
+            val resolvedBranchId = try {
+                BranchResolver.resolveRequiredBranchId(dto.branchId, retWhBranch, refPurchase.branchId, purchaseWhBranch)
+            } catch (e: IllegalStateException) {
+                return 400 to toJson(ApiStatusResponse(false, e.message ?: "تعذر تحديد الفرع المرتبط بالمستند"))
             }
+            201 to toJson(engine.savePurchaseReturn(dto.copy(id = 0, branchId = resolvedBranchId)))
         }
         method == "POST" && path.startsWith("/purchase-returns/") && path.endsWith("/post") -> {
             auth.requireAction(AppSection.PURCHASE_RETURN, PermissionAction.POST)
@@ -1612,7 +1614,7 @@ class LocalAccountingApiServer(
             val lineBranches = req.lines.mapNotNull { it.branchId }.distinct()
             lineBranches.forEach { auth.requireBranchMatch(it) }
             val effBranch = if (auth.canAccessAllBranches) {
-                if (lineBranches.size > 1) null else (req.branchId ?: lineBranches.firstOrNull() ?: 1)
+                if (lineBranches.size > 1) null else BranchResolver.resolveRequiredBranchId(req.branchId, *lineBranches.toTypedArray())
             } else {
                 auth.entity.branchId
             }
@@ -1672,7 +1674,7 @@ class LocalAccountingApiServer(
         method == "POST" && path == "/receipt-vouchers" -> {
             auth.requireAction(AppSection.RECEIPT_VOUCHERS, PermissionAction.ADD)
             val dto = fromJson<ReceiptVoucherDto>(body)
-            val effBranch = if (auth.canAccessAllBranches) (dto.branchId ?: 1) else auth.entity.branchId
+            val effBranch = if (auth.canAccessAllBranches) BranchResolver.resolveRequiredBranchId(dto.branchId) else auth.entity.branchId
             auth.requireBranchMatch(effBranch)
             201 to toJson(voucherEngine.saveReceiptVoucher(dto.copy(id = 0, branchId = effBranch), auth.entity.username))
         }
@@ -1717,7 +1719,7 @@ class LocalAccountingApiServer(
         method == "POST" && path == "/payment-vouchers" -> {
             auth.requireAction(AppSection.PAYMENT_VOUCHERS, PermissionAction.ADD)
             val dto = fromJson<PaymentVoucherDto>(body)
-            val effBranch = if (auth.canAccessAllBranches) (dto.branchId ?: 1) else auth.entity.branchId
+            val effBranch = if (auth.canAccessAllBranches) BranchResolver.resolveRequiredBranchId(dto.branchId) else auth.entity.branchId
             auth.requireBranchMatch(effBranch)
             201 to toJson(voucherEngine.savePaymentVoucher(dto.copy(id = 0, branchId = effBranch), auth.entity.username))
         }
@@ -1762,7 +1764,7 @@ class LocalAccountingApiServer(
         method == "POST" && path == "/expenses" -> {
             auth.requireAction(AppSection.EXPENSES, PermissionAction.ADD)
             val dto = fromJson<ExpenseDto>(body)
-            val effBranch = if (auth.canAccessAllBranches) (dto.branchId ?: 1) else auth.entity.branchId
+            val effBranch = if (auth.canAccessAllBranches) BranchResolver.resolveRequiredBranchId(dto.branchId) else auth.entity.branchId
             auth.requireBranchMatch(effBranch)
             201 to toJson(voucherEngine.saveExpense(dto.copy(id = 0, branchId = effBranch), auth.entity.username))
         }

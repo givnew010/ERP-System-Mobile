@@ -201,7 +201,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 referenceNo = dto.referenceNo?.trim(),
                 note = dto.note?.trim(),
                 status = "draft",
-                branchId = dto.branchId ?: 1,
+                branchId = BranchResolver.resolveRequiredBranchId(dto.branchId),
                 financialPeriodId = periodId,
                 createdBy = actor
             )
@@ -242,6 +242,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         db.withTransaction {
             val v = dao.getReceiptVoucherById(id) ?: throw IllegalStateException("سند القبض غير موجود")
             if (v.status != "draft") throw IllegalStateException("سند القبض مرحل أو معكوس مسبقاً")
+            val effBranchId = BranchResolver.resolveRequiredBranchId(v.branchId)
             val period = engine.requireOpenPeriod(v.date)
             val cust = dao.getCustomerById(v.customerId) ?: throw IllegalStateException("العميل غير موجود")
             val cashAcc = requireCashOrBankAccount(v.cashAccountId)
@@ -320,7 +321,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     currencyId = curr.id,
                     exchangeRate = fxRateBd,
                     createdBy = actor,
-                    branchId = v.branchId,
+                    branchId = effBranchId,
                     postedAt = engine.nowTimestamp()
                 )
             ).toInt()
@@ -331,7 +332,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     debit = baseCash, credit = BigDecimal.ZERO,
                     currencyId = curr.id, exchangeRate = fxRateBd,
                     foreignDebit = if (isForeign) v.amount else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
-                    customerId = cust.id, branchId = v.branchId, note = "تحصيل سند قبض #${v.no}"
+                    customerId = cust.id, branchId = effBranchId, note = "تحصيل سند قبض #${v.no}"
                 )
             )
             dao.insertJournalLine(
@@ -673,7 +674,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 referenceNo = dto.referenceNo?.trim(),
                 note = dto.note?.trim(),
                 status = "draft",
-                branchId = dto.branchId ?: 1,
+                branchId = BranchResolver.resolveRequiredBranchId(dto.branchId),
                 financialPeriodId = periodId,
                 createdBy = actor
             )
@@ -716,6 +717,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
         db.withTransaction {
             val v = dao.getPaymentVoucherById(id) ?: throw IllegalStateException("سند الصرف غير موجود")
             if (v.status != "draft") throw IllegalStateException("سند الصرف مرحل أو معكوس مسبقاً")
+            val effBranchId = BranchResolver.resolveRequiredBranchId(v.branchId)
             val period = engine.requireOpenPeriod(v.date)
             val cashAcc = requireCashOrBankAccount(v.cashAccountId)
             val (curr, fxRateBd) = engine.resolveCurrencyAndRateBd(v.currencyId, v.exchangeRate)
@@ -736,7 +738,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     currencyId = curr.id,
                     exchangeRate = fxRateBd,
                     createdBy = actor,
-                    branchId = v.branchId,
+                    branchId = effBranchId,
                     postedAt = engine.nowTimestamp()
                 )
             ).toInt()
@@ -1146,7 +1148,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                 referenceNo = dto.referenceNo?.trim(),
                 note = dto.note?.trim(),
                 status = "draft",
-                branchId = dto.branchId ?: 1,
+                branchId = BranchResolver.resolveRequiredBranchId(dto.branchId),
                 financialPeriodId = periodId,
                 createdBy = actor
             )
@@ -1177,6 +1179,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
             if (e.status != "draft" || e.journalEntryId != null) {
                 throw IllegalStateException("تم ترحيل هذا المصروف مسبقاً ولا يمكن تكرار الترحيل")
             }
+            val effBranchId = BranchResolver.resolveRequiredBranchId(e.branchId)
             val period = engine.requireOpenPeriod(e.date)
             val expAcc = dao.getAccountById(e.expenseAccountId)
                 ?: throw IllegalStateException("حساب المصروف غير موجود")
@@ -1212,7 +1215,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     currencyId = curr.id,
                     exchangeRate = fxRateBd,
                     createdBy = actor,
-                    branchId = e.branchId,
+                    branchId = effBranchId,
                     postedAt = engine.nowTimestamp()
                 )
             ).toInt()
@@ -1223,7 +1226,7 @@ class AccountingVoucherExpenseEngine(private val engine: AccountingEngine) {
                     debit = baseExp, credit = BigDecimal.ZERO,
                     currencyId = curr.id, exchangeRate = fxRateBd,
                     foreignDebit = if (isForeign) foreignTaxable else BigDecimal.ZERO, foreignCredit = BigDecimal.ZERO,
-                    branchId = e.branchId, note = e.note ?: expAcc.name
+                    branchId = effBranchId, note = e.note ?: expAcc.name
                 )
             )
             if (MoneyMath.isPositive(baseTax)) {

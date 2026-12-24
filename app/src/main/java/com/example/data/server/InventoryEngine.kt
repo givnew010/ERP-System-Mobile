@@ -162,7 +162,7 @@ class InventoryEngine(internal val engine: AccountingEngine) {
                     phone = dto.phone?.trim()?.takeIf { it.isNotEmpty() },
                     description = dto.description?.trim()?.takeIf { it.isNotEmpty() },
                     isActive = dto.isActive,
-                    branchId = dto.branchId ?: 1
+                    branchId = BranchResolver.resolveRequiredBranchId(dto.branchId)
                 )
             ).toInt()
         }

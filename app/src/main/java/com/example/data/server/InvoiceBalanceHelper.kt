@@ -77,7 +77,7 @@ object InvoiceBalanceHelper {
         if (expectedPartnerId != null && returnPartnerId != null && returnPartnerId != expectedPartnerId) {
             return false
         }
-        if (expectedBranchId != null && returnBranchId != null && returnBranchId != expectedBranchId) {
+        if (expectedBranchId != null && (returnBranchId == null || returnBranchId != expectedBranchId)) {
             return false
         }
         if (asOfIso != null) {

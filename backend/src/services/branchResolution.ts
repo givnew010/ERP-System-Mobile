@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { dec, prisma } from './accountingService';
+import { DomainError, dec, prisma } from './accountingService';
 
 /**
  * Exact BigDecimal / Prisma.Decimal formatting and strict branch resolution
@@ -45,6 +45,46 @@ export function toBaseDecExact(
   const rate = dec(fxRate ?? 1);
   const effectiveRate = rate.gt(0) ? rate : new Prisma.Decimal(1);
   return dec(foreignAmount ?? 0).mul(effectiveRate);
+}
+
+/**
+ * Extracts strictly valid positive integer branch IDs from trusted candidates.
+ * - Throws 400 when no valid branch ID exists.
+ * - Throws 400 when two or more distinct valid branch IDs disagree (even if others are null).
+ */
+export function resolveRequiredBranchId(
+  candidates: Array<number | null | undefined>
+): number {
+  const unique = new Set<number>();
+  for (const id of candidates) {
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+      unique.add(id);
+    }
+  }
+  if (unique.size === 0) {
+    throw new DomainError(400, 'تعذر تحديد الفرع المرتبط بالمستند');
+  }
+  if (unique.size > 1) {
+    throw new DomainError(400, 'يوجد تعارض بين الفروع المرتبطة بالمستند');
+  }
+  return Array.from(unique)[0];
+}
+
+/**
+ * Read-side conflict-nulling helper: returns the single valid positive branch ID
+ * shared by all non-null candidates, or null if unknown or conflicting.
+ */
+export function resolveConsistentOptionalBranchId(
+  candidates: Array<number | null | undefined>
+): number | null {
+  const unique = new Set<number>();
+  for (const id of candidates) {
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+      unique.add(id);
+    }
+  }
+  if (unique.size !== 1) return null;
+  return Array.from(unique)[0];
 }
 
 export interface JeBranchResolution {
@@ -162,11 +202,9 @@ export class BackendBranchResolver {
     docBranchId: number | null | undefined,
     docWarehouseId?: number | null
   ): number | null {
-    if (docBranchId != null) return docBranchId;
-    if (docWarehouseId != null) {
-      return this.warehouses.get(docWarehouseId)?.branchId ?? null;
-    }
-    return null;
+    const whBranchId =
+      docWarehouseId != null ? this.warehouses.get(docWarehouseId)?.branchId ?? null : null;
+    return resolveConsistentOptionalBranchId([docBranchId, whBranchId]);
   }
 
   getSalesBranch(invoiceId: number | null | undefined): number | null {
@@ -496,7 +534,10 @@ export class BackendBranchResolver {
     for (const inv of salesRaw) {
       salesBranches.set(
         inv.id,
-        inv.branchId ?? (inv.warehouseId != null ? warehouses.get(inv.warehouseId)?.branchId ?? null : null)
+        resolveConsistentOptionalBranchId([
+          inv.branchId,
+          inv.warehouseId != null ? warehouses.get(inv.warehouseId)?.branchId ?? null : null,
+        ])
       );
     }
 
@@ -504,7 +545,10 @@ export class BackendBranchResolver {
     for (const inv of purchasesRaw) {
       purchaseBranches.set(
         inv.id,
-        inv.branchId ?? (inv.warehouseId != null ? warehouses.get(inv.warehouseId)?.branchId ?? null : null)
+        resolveConsistentOptionalBranchId([
+          inv.branchId,
+          inv.warehouseId != null ? warehouses.get(inv.warehouseId)?.branchId ?? null : null,
+        ])
       );
     }
 
@@ -512,9 +556,11 @@ export class BackendBranchResolver {
     for (const ret of salesReturnsRaw) {
       salesReturnBranches.set(
         ret.id,
-        ret.branchId ??
-          (ret.warehouseId != null ? warehouses.get(ret.warehouseId)?.branchId ?? null : null) ??
-          (ret.saleId != null ? salesBranches.get(ret.saleId) ?? null : null)
+        resolveConsistentOptionalBranchId([
+          ret.branchId,
+          ret.warehouseId != null ? warehouses.get(ret.warehouseId)?.branchId ?? null : null,
+          ret.saleId != null ? salesBranches.get(ret.saleId) ?? null : null,
+        ])
       );
     }
 
@@ -522,9 +568,11 @@ export class BackendBranchResolver {
     for (const ret of purchaseReturnsRaw) {
       purchaseReturnBranches.set(
         ret.id,
-        ret.branchId ??
-          (ret.warehouseId != null ? warehouses.get(ret.warehouseId)?.branchId ?? null : null) ??
-          (ret.purchaseId != null ? purchaseBranches.get(ret.purchaseId) ?? null : null)
+        resolveConsistentOptionalBranchId([
+          ret.branchId,
+          ret.warehouseId != null ? warehouses.get(ret.warehouseId)?.branchId ?? null : null,
+          ret.purchaseId != null ? purchaseBranches.get(ret.purchaseId) ?? null : null,
+        ])
       );
     }
 
@@ -541,7 +589,10 @@ export class BackendBranchResolver {
     for (const a of adjustmentsRaw) {
       adjustmentBranches.set(
         a.id,
-        a.branchId ?? (a.warehouseId != null ? warehouses.get(a.warehouseId)?.branchId ?? null : null)
+        resolveConsistentOptionalBranchId([
+          a.branchId,
+          a.warehouseId != null ? warehouses.get(a.warehouseId)?.branchId ?? null : null,
+        ])
       );
     }
 
@@ -549,9 +600,10 @@ export class BackendBranchResolver {
     for (const t of transfersRaw) {
       transferBranches.set(
         t.id,
-        t.branchId ??
-          (t.fromWarehouseId != null ? warehouses.get(t.fromWarehouseId)?.branchId ?? null : null) ??
-          (t.toWarehouseId != null ? warehouses.get(t.toWarehouseId)?.branchId ?? null : null)
+        resolveConsistentOptionalBranchId([
+          t.branchId,
+          t.fromWarehouseId != null ? warehouses.get(t.fromWarehouseId)?.branchId ?? null : null,
+        ])
       );
     }
 

@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { prisma } from '../services/accountingService';
+import { resolveRequiredBranchId } from '../services/branchResolution';
 import { asyncHandler } from '../middleware/errorHandler';
 import {
   canAccessAllBranches,
@@ -215,7 +216,7 @@ phase2Routes.post(
     const effBranch = canAccessAllBranches(auth)
       ? lineBranches.length > 1
         ? null
-        : body.branchId ?? lineBranches[0] ?? 1
+        : resolveRequiredBranchId([body.branchId, ...lineBranches])
       : auth.branchId;
     if (!(await enforceBranchAccess(req, res, effBranch))) return;
     const saved = await saveManualJournalEntry(
@@ -367,7 +368,9 @@ phase2Routes.post(
     const auth = req.auth!;
     const body = parseBody(receiptVoucherSchema, req, res);
     if (!body) return;
-    const effBranch = canAccessAllBranches(auth) ? (body.branchId ?? 1) : auth.branchId;
+    const effBranch = canAccessAllBranches(auth)
+      ? resolveRequiredBranchId([body.branchId])
+      : auth.branchId;
     if (!(await enforceBranchAccess(req, res, effBranch))) return;
     res.status(201).json(
       await saveReceiptVoucher(null, { ...body, branchId: effBranch }, auth.id, auth.username)
@@ -470,7 +473,9 @@ phase2Routes.post(
     const auth = req.auth!;
     const body = parseBody(paymentVoucherSchema, req, res);
     if (!body) return;
-    const effBranch = canAccessAllBranches(auth) ? (body.branchId ?? 1) : auth.branchId;
+    const effBranch = canAccessAllBranches(auth)
+      ? resolveRequiredBranchId([body.branchId])
+      : auth.branchId;
     if (!(await enforceBranchAccess(req, res, effBranch))) return;
     res.status(201).json(
       await savePaymentVoucher(null, { ...body, branchId: effBranch }, auth.id, auth.username)
@@ -572,7 +577,9 @@ phase2Routes.post(
     const auth = req.auth!;
     const body = parseBody(expenseSchema, req, res);
     if (!body) return;
-    const effBranch = canAccessAllBranches(auth) ? (body.branchId ?? 1) : auth.branchId;
+    const effBranch = canAccessAllBranches(auth)
+      ? resolveRequiredBranchId([body.branchId])
+      : auth.branchId;
     if (!(await enforceBranchAccess(req, res, effBranch))) return;
     res.status(201).json(
       await saveExpense(null, { ...body, branchId: effBranch }, auth.id, auth.username)

@@ -100,7 +100,7 @@ class InventoryControlEngine(
                 date = dateStr,
                 fromWarehouseId = dto.fromWarehouseId,
                 toWarehouseId = dto.toWarehouseId,
-                branchId = fromWh.branchId ?: dto.branchId ?: 1,
+                branchId = BranchResolver.resolveRequiredBranchId(dto.branchId, fromWh.branchId),
                 status = "draft",
                 note = dto.note,
                 createdBy = actor
@@ -157,7 +157,9 @@ class InventoryControlEngine(
             if (tr.fromWarehouseId == tr.toWarehouseId) throw IllegalStateException("لا يمكن التحويل من المستودع إلى نفسه")
 
             val fromWh = inv.requireActiveWarehouse(tr.fromWarehouseId)
-            inv.requireActiveWarehouse(tr.toWarehouseId)
+            val toWh = inv.requireActiveWarehouse(tr.toWarehouseId)
+            BranchResolver.resolveRequiredBranchId(tr.branchId, fromWh.branchId)
+            BranchResolver.resolveRequiredBranchId(toWh.branchId)
             val items = dao.getWarehouseTransferItems(tr.id)
             if (items.isEmpty()) throw IllegalStateException("لا يمكن ترحيل تحويل بدون أصناف")
 
@@ -569,6 +571,7 @@ class InventoryControlEngine(
             if (adj.status == "reversed") throw IllegalStateException("التسوية معكوسة ولا يمكن إعادة ترحيلها")
 
             val wh = inv.requireActiveWarehouse(adj.warehouseId)
+            val effBranchId = BranchResolver.resolveRequiredBranchId(wh.branchId)
             val period = engine.requireOpenPeriod(adj.date)
             val items = dao.getInventoryAdjustmentItems(adj.id)
             if (items.isEmpty()) throw IllegalStateException("لا توجد أصناف في التسوية")
@@ -687,7 +690,7 @@ class InventoryControlEngine(
                         sourceId = adj.id,
                         status = "posted",
                         financialPeriodId = period.id,
-                        branchId = wh.branchId,
+                        branchId = effBranchId,
                         createdBy = actor,
                         postedAt = engine.nowTimestamp()
                     )
@@ -884,7 +887,7 @@ class InventoryControlEngine(
                     no = no,
                     date = dateStr,
                     warehouseId = wh.id,
-                    branchId = wh.branchId ?: 1,
+                    branchId = BranchResolver.resolveRequiredBranchId(wh.branchId),
                     status = "in_progress",
                     snapshotAt = snapAt,
                     lastMovementIdAtSnapshot = maxMoveId,

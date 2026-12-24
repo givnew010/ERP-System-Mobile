@@ -16,7 +16,7 @@ import {
   toBaseDec,
   toUtcDateOnly,
 } from './accountingService';
-import { formatExactDec } from './branchResolution';
+import { formatExactDec, resolveRequiredBranchId } from './branchResolution';
 
 // ==================== Inventory Math Helpers ====================
 
@@ -761,7 +761,7 @@ export async function saveWarehouse(
           phone: body.phone ?? null,
           description: body.description ?? null,
           isActive: body.isActive,
-          branchId: body.branchId ?? 1,
+          branchId: resolveRequiredBranchId([body.branchId]),
         },
         include: { branch: true },
       });
@@ -1180,7 +1180,7 @@ export async function saveTransfer(
           date: dt,
           fromWarehouseId: body.fromWarehouseId,
           toWarehouseId: body.toWarehouseId,
-          branchId: body.branchId ?? fromWh.branchId ?? existing?.branchId ?? 1,
+          branchId: resolveRequiredBranchId([body.branchId, fromWh.branchId, existing?.branchId]),
           note: body.note ?? null,
           items: { create: resolvedItems },
         },
@@ -1196,7 +1196,7 @@ export async function saveTransfer(
         date: dt,
         fromWarehouseId: body.fromWarehouseId,
         toWarehouseId: body.toWarehouseId,
-        branchId: body.branchId ?? fromWh.branchId ?? 1,
+        branchId: resolveRequiredBranchId([body.branchId, fromWh.branchId]),
         status: 'draft',
         note: body.note ?? null,
         createdBy: actorName,
@@ -1227,6 +1227,8 @@ export async function postTransfer(transferId: number, userId: number, actorName
     if (!transfer) throw new DomainError(404, 'التحويل المخزني غير موجود');
     const fromWh = await requireActiveWarehouse(transfer.fromWarehouseId, tx);
     const toWh = await requireActiveWarehouse(transfer.toWarehouseId, tx);
+    const outBranchId = resolveRequiredBranchId([transfer.branchId, fromWh.branchId]);
+    const inBranchId = resolveRequiredBranchId([toWh.branchId]);
     const policy = await ensureInventoryPolicy(tx);
 
     for (const item of transfer.items) {
@@ -1275,7 +1277,7 @@ export async function postTransfer(transferId: number, userId: number, actorName
             referenceType: 'WAREHOUSE_TRANSFER',
             referenceId: transfer.id,
             userId,
-            branchId: transfer.branchId ?? fromWh.branchId ?? 1,
+            branchId: outBranchId,
             quantity: chQtyDec,
             quantityBaseOut: chQtyDec,
             beforeQtyBase: beforeSrcDec,
@@ -1322,7 +1324,7 @@ export async function postTransfer(transferId: number, userId: number, actorName
             referenceType: 'WAREHOUSE_TRANSFER',
             referenceId: transfer.id,
             userId,
-            branchId: toWh.branchId ?? transfer.branchId ?? 1,
+            branchId: inBranchId,
             quantity: chQtyDec,
             quantityBaseIn: chQtyDec,
             beforeQtyBase: beforeDstDec,
@@ -1596,6 +1598,7 @@ export async function saveAdjustmentDraft(
     });
   }
 
+  const adjBranchId = resolveRequiredBranchId([wh.branchId, existing?.branchId]);
   if (id) {
     await prisma.inventoryAdjustmentItem.deleteMany({ where: { adjustmentId: id } });
     const updated = await prisma.inventoryAdjustment.update({
@@ -1603,7 +1606,7 @@ export async function saveAdjustmentDraft(
       data: {
         date: dt,
         warehouseId: body.warehouseId,
-        branchId: wh.branchId ?? 1,
+        branchId: adjBranchId,
         note: body.note ?? null,
         items: { create: resolvedItems },
       },
@@ -1619,7 +1622,7 @@ export async function saveAdjustmentDraft(
       date: dt,
       userId,
       warehouseId: body.warehouseId,
-      branchId: wh.branchId ?? 1,
+      branchId: adjBranchId,
       status: 'draft',
       adjustmentType: body.adjustmentType ?? 'MANUAL',
       countSessionId: body.countSessionId ?? null,
@@ -1651,6 +1654,7 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
     if (!adj) throw new DomainError(404, 'التسوية المخزنية غير موجودة');
 
     const wh = await requireActiveWarehouse(adj.warehouseId, tx);
+    const effectiveAdjBranchId = resolveRequiredBranchId([adj.branchId, wh.branchId]);
     const period = await requireOpenPeriod(adj.date, tx);
     const policy = await ensureInventoryPolicy(tx);
     const inventoryAccId = await getSystemAccountId(SystemAccountKey.INVENTORY, tx);
@@ -1736,7 +1740,7 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
           referenceType: 'INVENTORY_ADJUSTMENT',
           referenceId: adj.id,
           userId,
-          branchId: adj.branchId ?? wh.branchId ?? 1,
+          branchId: effectiveAdjBranchId,
           quantity: diffDec.abs(),
           quantityBaseIn: diffDec.gt(0) ? diffDec : new Prisma.Decimal(0),
           quantityBaseOut: diffDec.lt(0) ? diffDec.abs() : new Prisma.Decimal(0),
@@ -1764,7 +1768,7 @@ export async function postAdjustment(adjustmentId: number, userId: number, actor
           description: `تسوية مخزنية #${adj.no ?? adj.id} - ${wh.name}`,
           sourceType: 'INVENTORY_ADJUSTMENT',
           sourceId: adj.id,
-          branchId: adj.branchId ?? wh.branchId ?? 1,
+          branchId: effectiveAdjBranchId,
           userId,
           createdBy: actorName,
           financialPeriodId: period.id,
@@ -2021,7 +2025,7 @@ export async function createCountSession(
       no,
       date: dt,
       warehouseId,
-      branchId: wh.branchId ?? 1,
+      branchId: resolveRequiredBranchId([wh.branchId]),
       status: 'draft',
       lastMovementIdAtSnapshot: maxMov._max.id ?? 0,
       note: note ?? null,
@@ -2296,18 +2300,16 @@ export async function postSalesReturn(
       select: { id: true, branchId: true, warehouseId: true },
     });
     if (!refSale) throw new DomainError(404, 'فاتورة المبيعات المرجعية غير موجودة');
-    const saleWh =
-      refSale.branchId == null
-        ? await tx.warehouse.findUnique({
-            where: { id: refSale.warehouseId },
-            select: { branchId: true },
-          })
-        : null;
-    const saleBranchId = refSale.branchId ?? saleWh?.branchId ?? null;
-    const retBranchId = sr.branchId ?? wh.branchId ?? null;
-    if (saleBranchId != null && retBranchId != null && saleBranchId !== retBranchId) {
-      throw new DomainError(400, 'فرع المردود لا يطابق فرع فاتورة المبيعات الأصلية');
-    }
+    const saleWh = await tx.warehouse.findUnique({
+      where: { id: refSale.warehouseId },
+      select: { branchId: true },
+    });
+    const effectiveSrBranchId = resolveRequiredBranchId([
+      sr.branchId,
+      wh.branchId,
+      refSale.branchId,
+      saleWh?.branchId,
+    ]);
     const invDate = sr.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const { currency, exchangeRateDec: fxRateDecResolved } = await resolveCurrencyAndRate(
@@ -2392,7 +2394,7 @@ export async function postSalesReturn(
           referenceType: 'SALES_RETURN',
           referenceId: sr.id,
           userId: userId ?? null,
-          branchId: sr.branchId ?? wh.branchId ?? 1,
+          branchId: effectiveSrBranchId,
           quantity: baseQtyDec,
           quantityBaseIn: baseQtyDec,
           beforeQtyBase: beforeQtyDec,
@@ -2519,7 +2521,6 @@ export async function postSalesReturn(
       );
     }
 
-    const effectiveSrBranchId = sr.branchId ?? wh.branchId ?? null;
     await createBalancedJournalEntry(
       {
         date: invDate,
@@ -2574,18 +2575,16 @@ export async function postPurchaseReturn(
       select: { id: true, branchId: true, warehouseId: true },
     });
     if (!refPurchase) throw new DomainError(404, 'فاتورة المشتريات المرجعية غير موجودة');
-    const purchaseWh =
-      refPurchase.branchId == null
-        ? await tx.warehouse.findUnique({
-            where: { id: refPurchase.warehouseId },
-            select: { branchId: true },
-          })
-        : null;
-    const purchaseBranchId = refPurchase.branchId ?? purchaseWh?.branchId ?? null;
-    const retBranchId = pr.branchId ?? wh.branchId ?? null;
-    if (purchaseBranchId != null && retBranchId != null && purchaseBranchId !== retBranchId) {
-      throw new DomainError(400, 'فرع المردود لا يطابق فرع فاتورة المشتريات الأصلية');
-    }
+    const purchaseWh = await tx.warehouse.findUnique({
+      where: { id: refPurchase.warehouseId },
+      select: { branchId: true },
+    });
+    const effectivePrBranchId = resolveRequiredBranchId([
+      pr.branchId,
+      wh.branchId,
+      refPurchase.branchId,
+      purchaseWh?.branchId,
+    ]);
     const invDate = pr.date ?? new Date();
     const period = await requireOpenPeriod(invDate, tx);
     const policy = await ensureInventoryPolicy(tx);
@@ -2656,7 +2655,7 @@ export async function postPurchaseReturn(
         data: { quantity: afterQtyDec },
       });
 
-      const effectiveBranchId = pr.branchId ?? wh.branchId ?? 1;
+      const effectiveBranchId = effectivePrBranchId;
       const validChunks = chunks.filter((ch) => ch.qtyBase.gt(0));
       if (validChunks.length > 0) {
         let runningQtyDec = beforeQtyDec;
@@ -2834,7 +2833,6 @@ export async function postPurchaseReturn(
       }
     }
 
-    const effectivePrBranchId = pr.branchId ?? wh.branchId ?? null;
     await createBalancedJournalEntry(
       {
         date: invDate,

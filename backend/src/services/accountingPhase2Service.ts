@@ -22,6 +22,7 @@ import {
 import {
   BackendBranchResolver,
   formatExactDec,
+  resolveRequiredBranchId,
   round2Dec,
 } from './branchResolution';
 import {
@@ -517,11 +518,10 @@ export async function saveManualJournalEntry(
     }
     const headerBranch: number | null = isMultiBranch
       ? null
-      : existingForUpdate
-      ? (input.branchId !== undefined ? input.branchId : existingForUpdate.branchId) ??
-        distinctLineBranches[0] ??
-        1
-      : input.branchId ?? distinctLineBranches[0] ?? 1;
+      : resolveRequiredBranchId([
+          input.branchId !== undefined ? input.branchId : existingForUpdate?.branchId ?? null,
+          ...distinctLineBranches,
+        ]);
 
     const preparedLines = [];
     for (const [idx, l] of input.lines.entries()) {
@@ -1704,11 +1704,9 @@ export async function getAgingReport(
     );
     const resolvedBranchInvoices = scopedInvoices.map((inv) => ({
       ...inv,
-      branchId:
-        resolver?.resolveDocumentBranch(inv.branchId, inv.warehouseId) ??
-        inv.branchId ??
-        inv.warehouse?.branchId ??
-        null,
+      branchId: resolver
+        ? resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId)
+        : inv.branchId ?? inv.warehouse?.branchId ?? null,
     }));
     const retCreditBaseMap = await loadPostedSalesReturnCreditBaseMap(
       resolvedBranchInvoices,
@@ -1749,11 +1747,9 @@ export async function getAgingReport(
     );
     const resolvedBranchInvoices = scopedInvoices.map((inv) => ({
       ...inv,
-      branchId:
-        resolver?.resolveDocumentBranch(inv.branchId, inv.warehouseId) ??
-        inv.branchId ??
-        inv.warehouse?.branchId ??
-        null,
+      branchId: resolver
+        ? resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId)
+        : inv.branchId ?? inv.warehouse?.branchId ?? null,
     }));
     const retCreditBaseMap = await loadPostedPurchaseReturnCreditBaseMap(
       resolvedBranchInvoices,

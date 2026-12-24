@@ -18,7 +18,7 @@ import {
   toBaseDec,
   toUtcDateOnly,
 } from './accountingService';
-import { formatExactDec } from './branchResolution';
+import { formatExactDec, resolveRequiredBranchId } from './branchResolution';
 import {
   computeInvoiceBalanceDec,
   getPostedPurchaseReturnCreditForInvoice,
@@ -68,7 +68,7 @@ function mapReceiptDto(
     referenceNo: v.referenceNo ?? null,
     note: v.note ?? null,
     status: v.status,
-    branchId: v.branchId ?? 1,
+    branchId: v.branchId ?? null,
     financialPeriodId: v.financialPeriodId ?? null,
     journalEntryId: v.journalEntryId ?? null,
     reversalJournalEntryId: v.reversalJournalEntryId ?? null,
@@ -285,7 +285,7 @@ export async function saveReceiptVoucher(
           referenceNo: input.referenceNo ?? null,
           note: input.note ?? null,
           status: 'draft',
-          branchId: input.branchId ?? 1,
+          branchId: resolveRequiredBranchId([input.branchId]),
           financialPeriodId: period?.id ?? null,
           createdBy: actorName ?? null,
           allocations: { create: allocRows },
@@ -342,6 +342,7 @@ export async function postReceiptVoucher(
     });
     if (!v) throw new DomainError(404, 'سند القبض غير موجود');
 
+    const effBranchId = resolveRequiredBranchId([v.branchId]);
     const period = await requireOpenPeriod(v.date, tx);
     await requireCashOrBankAccount(v.cashAccountId, tx);
     const arAccId = await getSystemAccountId(SystemAccountKey.AR, tx);
@@ -482,7 +483,7 @@ export async function postReceiptVoucher(
         referenceNo: v.referenceNo,
         sourceType: 'RECEIPT_VOUCHER',
         sourceId: v.id,
-        branchId: v.branchId,
+        branchId: effBranchId,
         userId,
         createdBy: actorName,
         currencyId: currency.id,
@@ -685,7 +686,7 @@ function mapPaymentDto(
     referenceNo: v.referenceNo ?? null,
     note: v.note ?? null,
     status: v.status,
-    branchId: v.branchId ?? 1,
+    branchId: v.branchId ?? null,
     financialPeriodId: v.financialPeriodId ?? null,
     journalEntryId: v.journalEntryId ?? null,
     reversalJournalEntryId: v.reversalJournalEntryId ?? null,
@@ -943,7 +944,7 @@ export async function savePaymentVoucher(
           referenceNo: input.referenceNo ?? null,
           note: input.note ?? null,
           status: 'draft',
-          branchId: input.branchId ?? 1,
+          branchId: resolveRequiredBranchId([input.branchId]),
           financialPeriodId: period?.id ?? null,
           createdBy: actorName ?? null,
           allocations: { create: allocRows },
@@ -1001,6 +1002,7 @@ export async function postPaymentVoucher(
     });
     if (!v) throw new DomainError(404, 'سند الصرف غير موجود');
 
+    const effBranchId = resolveRequiredBranchId([v.branchId]);
     const period = await requireOpenPeriod(v.date, tx);
     await requireCashOrBankAccount(v.cashAccountId, tx);
     const { currency, exchangeRate: fxRate, exchangeRateDec: fxRateDec } = await resolveCurrencyAndRate(
@@ -1176,7 +1178,7 @@ export async function postPaymentVoucher(
         referenceNo: v.referenceNo,
         sourceType: 'PAYMENT_VOUCHER',
         sourceId: v.id,
-        branchId: v.branchId,
+        branchId: effBranchId,
         userId,
         createdBy: actorName,
         currencyId: currency.id,
@@ -1383,7 +1385,7 @@ function mapExpenseDto(e: any) {
     referenceNo: e.referenceNo ?? null,
     note: e.note ?? null,
     status: e.status,
-    branchId: e.branchId ?? 1,
+    branchId: e.branchId ?? null,
     financialPeriodId: e.financialPeriodId ?? null,
     journalEntryId: e.journalEntryId ?? null,
     reversalJournalEntryId: e.reversalJournalEntryId ?? null,
@@ -1531,7 +1533,7 @@ export async function saveExpense(
         data: {
           ...commonData,
           status: 'draft',
-          branchId: input.branchId ?? 1,
+          branchId: resolveRequiredBranchId([input.branchId]),
           createdBy: actorName ?? null,
         },
       });
@@ -1581,6 +1583,7 @@ export async function postExpense(
     if (e.journalEntryId) {
       throw new DomainError(409, 'تم ترحيل هذا المصروف مسبقاً ولا يمكن تكرار الترحيل');
     }
+    const effBranchId = resolveRequiredBranchId([e.branchId]);
     const period = await requireOpenPeriod(e.date, tx);
     if (!e.expenseAccount.isLeaf || !e.expenseAccount.isActive || e.expenseAccount.type !== AccountType.EXPENSE) {
       throw new DomainError(400, 'حساب المصروف غير نشط أو غير صالح');
@@ -1653,7 +1656,7 @@ export async function postExpense(
         referenceNo: e.referenceNo,
         sourceType: 'EXPENSE',
         sourceId: e.id,
-        branchId: e.branchId,
+        branchId: effBranchId,
         userId,
         createdBy: actorName,
         currencyId: currency.id,

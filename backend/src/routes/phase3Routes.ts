@@ -14,7 +14,7 @@ import {
   toBaseDec,
   toUtcDateOnly,
 } from '../services/accountingService';
-import { formatExactDec } from '../services/branchResolution';
+import { formatExactDec, resolveRequiredBranchId } from '../services/branchResolution';
 import {
   computeInvoiceLinesTax,
   computeProportionalReturnLine,
@@ -157,7 +157,9 @@ phase3Routes.post(
     const auth = req.auth!;
     const body = parseBody(warehouseSchema, req, res);
     if (!body) return;
-    const effBranch = canAccessAllBranches(auth) ? (body.branchId ?? auth.branchId ?? 1) : auth.branchId;
+    const effBranch = canAccessAllBranches(auth)
+      ? resolveRequiredBranchId([body.branchId, auth.branchId])
+      : auth.branchId;
     if (!(await enforceBranchAccess(req, res, effBranch))) return;
     res.status(201).json(await saveWarehouse(null, { ...body, branchId: effBranch }, auth.id));
   })
@@ -685,13 +687,12 @@ phase3Routes.post(
     if (!refSale) {
       return res.status(404).json({ success: false, message: 'فاتورة المبيعات المرجعية غير موجودة' });
     }
-    const saleBranchId = refSale.branchId ?? (await resolveWarehouseBranchId(refSale.warehouseId));
-    if (saleBranchId != null && whBranchId != null && saleBranchId !== whBranchId) {
-      return res.status(400).json({
-        success: false,
-        message: 'فرع مستودع المردود لا يطابق فرع فاتورة المبيعات الأصلية',
-      });
-    }
+    const saleWhBranchId = await resolveWarehouseBranchId(refSale.warehouseId);
+    const resolvedReturnBranchId = resolveRequiredBranchId([
+      whBranchId,
+      refSale.branchId,
+      saleWhBranchId,
+    ]);
 
     const hasExplicitTax =
       Boolean(body.taxConfigId) ||
@@ -852,7 +853,9 @@ phase3Routes.post(
         customerId: body.customerId,
         userId: auth.id,
         warehouseId: body.warehouseId,
-        branchId: canAccessAllBranches(auth) ? (whBranchId ?? auth.branchId) : auth.branchId,
+        branchId: canAccessAllBranches(auth)
+          ? resolvedReturnBranchId
+          : resolveRequiredBranchId([resolvedReturnBranchId, auth.branchId]),
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
         status: 'draft',
@@ -1023,14 +1026,12 @@ phase3Routes.post(
     if (!refPurchase) {
       return res.status(404).json({ success: false, message: 'فاتورة المشتريات المرجعية غير موجودة' });
     }
-    const purchaseBranchId =
-      refPurchase.branchId ?? (await resolveWarehouseBranchId(refPurchase.warehouseId));
-    if (purchaseBranchId != null && whBranchId != null && purchaseBranchId !== whBranchId) {
-      return res.status(400).json({
-        success: false,
-        message: 'فرع مستودع المردود لا يطابق فرع فاتورة المشتريات الأصلية',
-      });
-    }
+    const purchaseWhBranchId = await resolveWarehouseBranchId(refPurchase.warehouseId);
+    const resolvedReturnBranchId = resolveRequiredBranchId([
+      whBranchId,
+      refPurchase.branchId,
+      purchaseWhBranchId,
+    ]);
 
     const hasExplicitTax =
       Boolean(body.taxConfigId) ||
@@ -1191,7 +1192,9 @@ phase3Routes.post(
         supplierId: body.supplierId,
         userId: auth.id,
         warehouseId: body.warehouseId,
-        branchId: canAccessAllBranches(auth) ? (whBranchId ?? auth.branchId) : auth.branchId,
+        branchId: canAccessAllBranches(auth)
+          ? resolvedReturnBranchId
+          : resolveRequiredBranchId([resolvedReturnBranchId, auth.branchId]),
         financialPeriodId: period?.id ?? null,
         paymentType: body.paymentType,
         status: 'draft',

@@ -71,7 +71,7 @@ class BranchResolver(
     }
 
     fun resolveDocumentBranch(docBranchId: Int?, docWarehouseId: Int? = null): Int? =
-        docBranchId ?: docWarehouseId?.let { warehouses[it]?.branchId }
+        resolveConsistentOptionalBranchId(docBranchId, docWarehouseId?.let { warehouses[it]?.branchId })
 
     fun getSalesBranch(invoiceId: Int?): Int? =
         invoiceId?.let { salesBranches[it] }
@@ -316,6 +316,29 @@ class BranchResolver(
     }
 
     companion object {
+        /**
+         * Extracts a single valid positive branch ID from trusted candidates.
+         * - Throws when no valid positive branch ID exists.
+         * - Throws when multiple distinct valid branch IDs disagree (even if others are null).
+         */
+        fun resolveRequiredBranchId(vararg candidates: Int?): Int {
+            val unique = candidates.filterNotNull().filter { it > 0 }.distinct()
+            return when (unique.size) {
+                0 -> throw IllegalStateException("تعذر تحديد الفرع المرتبط بالمستند")
+                1 -> unique.first()
+                else -> throw IllegalStateException("يوجد تعارض بين الفروع المرتبطة بالمستند")
+            }
+        }
+
+        /**
+         * Read-side conflict-nulling helper: returns the single valid positive branch ID
+         * shared by all non-null candidates, or null if unknown or conflicting.
+         */
+        fun resolveConsistentOptionalBranchId(vararg candidates: Int?): Int? {
+            val unique = candidates.filterNotNull().filter { it > 0 }.distinct()
+            return unique.singleOrNull()
+        }
+
         suspend fun load(dao: AccountingDao): BranchResolver {
             val warehouses = dao.getWarehouses().associateBy { it.id }
             val sales = dao.getSalesInvoices()
@@ -324,24 +347,24 @@ class BranchResolver(
             val purchasesById = purchases.associateBy { it.id }
 
             val salesBranches = sales.associate { inv ->
-                inv.id to (inv.branchId ?: warehouses[inv.warehouseId]?.branchId)
+                inv.id to resolveConsistentOptionalBranchId(inv.branchId, warehouses[inv.warehouseId]?.branchId)
             }
             val purchaseBranches = purchases.associate { inv ->
-                inv.id to (inv.branchId ?: warehouses[inv.warehouseId]?.branchId)
+                inv.id to resolveConsistentOptionalBranchId(inv.branchId, warehouses[inv.warehouseId]?.branchId)
             }
             val salesReturnBranches = dao.getSalesReturns().associate { ret ->
-                ret.id to (
-                    ret.branchId
-                        ?: warehouses[ret.warehouseId]?.branchId
-                        ?: salesById[ret.saleId]?.let { s -> s.branchId ?: warehouses[s.warehouseId]?.branchId }
-                    )
+                ret.id to resolveConsistentOptionalBranchId(
+                    ret.branchId,
+                    warehouses[ret.warehouseId]?.branchId,
+                    salesById[ret.saleId]?.let { s -> resolveConsistentOptionalBranchId(s.branchId, warehouses[s.warehouseId]?.branchId) }
+                )
             }
             val purchaseReturnBranches = dao.getPurchaseReturns().associate { ret ->
-                ret.id to (
-                    ret.branchId
-                        ?: warehouses[ret.warehouseId]?.branchId
-                        ?: purchasesById[ret.purchaseId]?.let { p -> p.branchId ?: warehouses[p.warehouseId]?.branchId }
-                    )
+                ret.id to resolveConsistentOptionalBranchId(
+                    ret.branchId,
+                    warehouses[ret.warehouseId]?.branchId,
+                    purchasesById[ret.purchaseId]?.let { p -> resolveConsistentOptionalBranchId(p.branchId, warehouses[p.warehouseId]?.branchId) }
+                )
             }
             val receiptBranches = dao.getReceiptVouchers().associate { it.id to it.branchId }
             val paymentBranches = dao.getPaymentVouchers().associate { it.id to it.branchId }
@@ -350,11 +373,10 @@ class BranchResolver(
                 it.id to warehouses[it.warehouseId]?.branchId
             }
             val transferBranches = dao.getWarehouseTransfers().associate {
-                it.id to (
-                    it.branchId
-                        ?: warehouses[it.fromWarehouseId]?.branchId
-                        ?: warehouses[it.toWarehouseId]?.branchId
-                    )
+                it.id to resolveConsistentOptionalBranchId(
+                    it.branchId,
+                    warehouses[it.fromWarehouseId]?.branchId
+                )
             }
             val journalEntries = dao.getJournalEntries()
             val journalLines = dao.getAllJournalLines()

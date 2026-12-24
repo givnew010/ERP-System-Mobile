@@ -871,7 +871,7 @@ router.post(
         email: body.email,
         password: passwordHash,
         isActive: body.isActive,
-        branchId: body.branchId ?? req.auth!.branchId ?? 1,
+        branchId: body.branchId ?? req.auth!.branchId ?? null,
         tokenVersion: 1,
       },
     });

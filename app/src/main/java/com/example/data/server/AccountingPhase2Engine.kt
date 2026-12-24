@@ -490,7 +490,10 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 resolvedHeaderBranchId = if (isMultiBranch) {
                     null
                 } else {
-                    req.branchId ?: existing.branchId ?: distinctLineBranches.firstOrNull()
+                    BranchResolver.resolveRequiredBranchId(
+                        req.branchId ?: existing.branchId,
+                        *distinctLineBranches.toTypedArray()
+                    )
                 }
                 val eNo = if (existing.entryNo > 0) existing.entryNo else engine.nextSeq("journal_entry")
                 dao.updateJournalEntry(
@@ -511,7 +514,10 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 resolvedHeaderBranchId = if (isMultiBranch) {
                     null
                 } else {
-                    req.branchId ?: distinctLineBranches.firstOrNull() ?: 1
+                    BranchResolver.resolveRequiredBranchId(
+                        req.branchId,
+                        *distinctLineBranches.toTypedArray()
+                    )
                 }
                 val eNo = engine.nextSeq("journal_entry")
                 dao.insertJournalEntry(

@@ -1,4 +1,5 @@
 import { PrismaClient, SystemAccountKey, Prisma } from '@prisma/client';
+import { resolveRequiredBranchId } from './branchResolution';
 
 export const prisma = new PrismaClient();
 
@@ -712,10 +713,13 @@ export async function postSalesInvoice(
     });
     if (!invoice) throw new DomainError(404, 'فاتورة المبيعات غير موجودة');
 
-    const whId = invoice.warehouseId ?? 1;
-    const wh = await tx.warehouse.findUnique({ where: { id: whId } });
+    if (invoice.warehouseId == null) {
+      throw new DomainError(400, 'تعذر تحديد المستودع المرتبط بالفاتورة');
+    }
+    const wh = await tx.warehouse.findUnique({ where: { id: invoice.warehouseId } });
     if (!wh) throw new DomainError(404, 'المستودع غير موجود');
     if (!wh.isActive) throw new DomainError(400, `المستودع (${wh.name}) معطّل؛ لا يمكن الترحيل عليه`);
+    const effectiveSalesBranchId = resolveRequiredBranchId([invoice.branchId, wh.branchId]);
 
     const policy = await ensureBackendInventoryPolicy(tx);
     const invDate = invoice.date ?? new Date();
@@ -833,7 +837,7 @@ export async function postSalesInvoice(
             referenceType: 'INVOICE_SALES',
             referenceId: invoice.id,
             userId: userId ?? null,
-            branchId: invoice.branchId ?? null,
+            branchId: effectiveSalesBranchId,
             quantity: ch.qtyBase,
             quantityBaseOut: ch.qtyBase,
             beforeQtyBase: beforeQtyDec,
@@ -1066,7 +1070,7 @@ export async function postSalesInvoice(
         description: `ترحيل فاتورة مبيعات رقم ${invoice.no}`,
         sourceType: 'INVOICE_SALES',
         sourceId: invoice.id,
-        branchId: invoice.branchId,
+        branchId: effectiveSalesBranchId,
         userId,
         createdBy: actorName ?? undefined,
         currencyId: currency.id,
@@ -1128,6 +1132,7 @@ export async function postPurchaseInvoice(
     const wh = await tx.warehouse.findUnique({ where: { id: invoice.warehouseId } });
     if (!wh) throw new DomainError(404, 'المستودع غير موجود');
     if (!wh.isActive) throw new DomainError(400, `المستودع (${wh.name}) معطّل؛ لا يمكن الترحيل عليه`);
+    const effectivePurchaseBranchId = resolveRequiredBranchId([invoice.branchId, wh.branchId]);
 
     const policy = await ensureBackendInventoryPolicy(tx);
     const invDate = invoice.date ?? new Date();
@@ -1288,7 +1293,7 @@ export async function postPurchaseInvoice(
           referenceType: 'INVOICE_PURCHASE',
           referenceId: invoice.id,
           userId: userId ?? null,
-          branchId: invoice.branchId ?? null,
+          branchId: effectivePurchaseBranchId,
           quantity: baseQtyDec,
           quantityBaseIn: baseQtyDec,
           beforeQtyBase: beforeQtyDec,
@@ -1444,7 +1449,7 @@ export async function postPurchaseInvoice(
         description: `ترحيل فاتورة مشتريات رقم ${invoice.invoiceNo}`,
         sourceType: 'INVOICE_PURCHASE',
         sourceId: invoice.id,
-        branchId: invoice.branchId,
+        branchId: effectivePurchaseBranchId,
         userId,
         createdBy: actorName ?? undefined,
         currencyId: currency.id,
