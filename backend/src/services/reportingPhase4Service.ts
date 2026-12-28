@@ -1819,7 +1819,7 @@ export async function getPartnerStatementReport(
     const signedStatic = cust.balanceType === 'credit' ? staticOpen.neg() : staticOpen;
     initialStaticOpening = signedStatic.sub(postedBatchNet);
 
-    const [sales, rets, receipts, manualJLines] = await Promise.all([
+    const [sales, rets, receipts, manualJLines, arMap] = await Promise.all([
       prisma.invoiceSales.findMany({ where: { customerId: partnerId, status: 'posted' } }),
       prisma.salesReturn.findMany({ where: { customerId: partnerId, status: 'posted' } }),
       prisma.receiptVoucher.findMany({
@@ -1836,7 +1836,9 @@ export async function getPartnerStatementReport(
         },
         include: { journalEntry: true },
       }),
+      prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.AR } }),
     ]);
+    const arId = arMap?.accountId ?? null;
 
     for (const inv of sales) {
       if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
@@ -1898,7 +1900,9 @@ export async function getPartnerStatementReport(
         totalAllocatedForeign = totalAllocatedForeign.add(dec(alloc.allocatedAmount));
         const inv = salesById.get(alloc.salesInvoiceId);
         if (!inv) continue;
-        if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
+        const invBranch = resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId);
+        if (invBranch != null && v.branchId !== invBranch) continue;
+        if (!matchesBranchDoc(filter.branchId, null, invBranch, inv.warehouseId, whById)) continue;
         const invFx = dec(inv.exchangeRate ?? 1).gt(0) ? dec(inv.exchangeRate ?? 1) : dec(1);
         const allocBase = dec(alloc.allocatedAmount)
           .mul(invFx)
@@ -1938,6 +1942,7 @@ export async function getPartnerStatementReport(
     for (const jl of manualJLines) {
       const je = jl.journalEntry;
       if (filter.branchId && resolver.resolveJournalLine(jl, je).effectiveBranchId !== filter.branchId) continue;
+      if (arId != null && jl.accountId !== arId) continue;
       allLines.push({ date: formatDateIso(je.date), order: 4, sourceType: je.sourceType ?? 'MANUAL', sourceId: je.sourceId ?? je.id, documentNo: je.entryNo ?? je.id, referenceNo: je.referenceNo ?? null, description: je.description ?? '', debit: dec(jl.debit), credit: dec(jl.credit) });
     }
   } else {
@@ -1958,7 +1963,7 @@ export async function getPartnerStatementReport(
     const signedStatic = sup.balanceType === 'debit' ? staticOpen.neg() : staticOpen;
     initialStaticOpening = signedStatic.sub(postedBatchNet);
 
-    const [purchases, rets, payments, manualJLines] = await Promise.all([
+    const [purchases, rets, payments, manualJLines, apMap] = await Promise.all([
       prisma.invoicePurchase.findMany({ where: { supplierId: partnerId, status: 'posted' } }),
       prisma.purchaseReturn.findMany({ where: { supplierId: partnerId, status: 'posted' } }),
       prisma.paymentVoucher.findMany({
@@ -1975,7 +1980,9 @@ export async function getPartnerStatementReport(
         },
         include: { journalEntry: true },
       }),
+      prisma.systemAccountMap.findUnique({ where: { key: SystemAccountKey.AP } }),
     ]);
+    const apId = apMap?.accountId ?? null;
 
     for (const inv of purchases) {
       if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
@@ -2037,7 +2044,9 @@ export async function getPartnerStatementReport(
         totalAllocatedForeign = totalAllocatedForeign.add(dec(alloc.allocatedAmount));
         const inv = purchasesById.get(alloc.purchaseInvoiceId);
         if (!inv) continue;
-        if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
+        const invBranch = resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId);
+        if (invBranch != null && v.branchId !== invBranch) continue;
+        if (!matchesBranchDoc(filter.branchId, null, invBranch, inv.warehouseId, whById)) continue;
         const invFx = dec(inv.exchangeRate ?? 1).gt(0) ? dec(inv.exchangeRate ?? 1) : dec(1);
         const allocBase = dec(alloc.allocatedAmount)
           .mul(invFx)
@@ -2077,6 +2086,7 @@ export async function getPartnerStatementReport(
     for (const jl of manualJLines) {
       const je = jl.journalEntry;
       if (filter.branchId && resolver.resolveJournalLine(jl, je).effectiveBranchId !== filter.branchId) continue;
+      if (apId != null && jl.accountId !== apId) continue;
       allLines.push({ date: formatDateIso(je.date), order: 4, sourceType: je.sourceType ?? 'MANUAL', sourceId: je.sourceId ?? je.id, documentNo: je.entryNo ?? je.id, referenceNo: je.referenceNo ?? null, description: je.description ?? '', debit: dec(jl.debit), credit: dec(jl.credit) });
     }
   }

@@ -45,11 +45,17 @@ fun SalesReportTab(
     }
 
     val report = state.salesReport
+    val defaultCurCode = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault }?.code.orEmpty() }
+    val baseCur = report?.baseCurrencyCode?.takeIf { it.isNotBlank() } ?: defaultCurCode
+    val curSuffix = if (baseCur.isNotBlank()) " $baseCur" else ""
     val exportTable = remember(report) { report?.let { ExportManager.fromSalesReport(it) } }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ReportExportActionRow(
-            title = "تقرير المبيعات التحليلي (${report?.totalInvoices ?: 0} فاتورة)",
+            title = buildString {
+                append("تقرير المبيعات التحليلي (${report?.totalInvoices ?: 0} فاتورة)")
+                if (baseCur.isNotBlank()) append(" • $baseCur")
+            },
             canPrint = canPrint,
             exportTable = exportTable,
             onRefresh = {
@@ -124,11 +130,17 @@ fun SalesReportTab(
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                             items(report.rows, key = { it.id }) { r ->
+                                val creditNote = if (r.creditBalance > 0.0) " • رصيد دائن: ${fmtMoney(r.creditBalance)}$curSuffix" else ""
+                                val badgeText = when {
+                                    r.outstandingAmount > 0.0 -> "متبقي ${fmtMoney(r.outstandingAmount)}"
+                                    r.creditBalance > 0.0 -> "دائن ${fmtMoney(r.creditBalance)}"
+                                    else -> "مسددة"
+                                }
                                 ReportRowCard(
                                     title = "فاتورة #${r.invoiceNo} - ${r.customerName}",
-                                    subtitle = "${r.date} • ${paymentFilterLabel(r.paymentType)} • خاضع: ${fmtMoney(r.taxableAmount)} • ضريبة: ${fmtMoney(r.taxAmount)}",
-                                    amount = "${fmtMoney(r.netAmount)} ر.س",
-                                    badge = if (r.outstandingAmount > 0.0) "متبقي ${fmtMoney(r.outstandingAmount)}" else "مسددة",
+                                    subtitle = "${r.date} • ${paymentFilterLabel(r.paymentType)} • خاضع: ${fmtMoney(r.taxableAmount)} • ضريبة: ${fmtMoney(r.taxAmount)}$creditNote",
+                                    amount = "${fmtMoney(r.netAmount)}$curSuffix",
+                                    badge = badgeText,
                                     positive = r.outstandingAmount <= 0.0
                                 )
                             }
@@ -146,7 +158,7 @@ fun SalesReportTab(
                         "byBranch" -> report.byBranch
                         else -> report.byPaymentMethod
                     }
-                    GroupBreakdownList(grouped, Modifier.weight(1f))
+                    GroupBreakdownList(grouped, Modifier.weight(1f), curSuffix)
                 }
             }
         }
@@ -174,11 +186,17 @@ fun PurchaseReportTab(
     }
 
     val report = state.purchaseReport
+    val defaultCurCode = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault }?.code.orEmpty() }
+    val baseCur = report?.baseCurrencyCode?.takeIf { it.isNotBlank() } ?: defaultCurCode
+    val curSuffix = if (baseCur.isNotBlank()) " $baseCur" else ""
     val exportTable = remember(report) { report?.let { ExportManager.fromPurchaseReport(it) } }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ReportExportActionRow(
-            title = "تقرير المشتريات التحليلي (${report?.totalInvoices ?: 0} فاتورة)",
+            title = buildString {
+                append("تقرير المشتريات التحليلي (${report?.totalInvoices ?: 0} فاتورة)")
+                if (baseCur.isNotBlank()) append(" • $baseCur")
+            },
             canPrint = canPrint,
             exportTable = exportTable,
             onRefresh = {
@@ -251,11 +269,17 @@ fun PurchaseReportTab(
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                             items(report.rows, key = { it.id }) { r ->
+                                val creditNote = if (r.creditBalance > 0.0) " • رصيد دائن: ${fmtMoney(r.creditBalance)}$curSuffix" else ""
+                                val badgeText = when {
+                                    r.outstandingAmount > 0.0 -> "مستحق ${fmtMoney(r.outstandingAmount)}"
+                                    r.creditBalance > 0.0 -> "دائن ${fmtMoney(r.creditBalance)}"
+                                    else -> "مسددة"
+                                }
                                 ReportRowCard(
                                     title = "فاتورة شراء #${r.invoiceNo} - ${r.supplierName}",
-                                    subtitle = "${r.date} • ${paymentFilterLabel(r.paymentType)} • ضريبة: ${fmtMoney(r.taxAmount)}",
-                                    amount = "${fmtMoney(r.netAmount)} ر.س",
-                                    badge = if (r.outstandingAmount > 0.0) "مستحق ${fmtMoney(r.outstandingAmount)}" else "مسددة",
+                                    subtitle = "${r.date} • ${paymentFilterLabel(r.paymentType)} • ضريبة: ${fmtMoney(r.taxAmount)}$creditNote",
+                                    amount = "${fmtMoney(r.netAmount)}$curSuffix",
+                                    badge = badgeText,
                                     positive = r.outstandingAmount <= 0.0
                                 )
                             }
@@ -272,7 +296,7 @@ fun PurchaseReportTab(
                         "byProduct" -> report.byProduct
                         else -> report.byPaymentMethod
                     }
-                    GroupBreakdownList(grouped, Modifier.weight(1f))
+                    GroupBreakdownList(grouped, Modifier.weight(1f), curSuffix)
                 }
             }
         }
@@ -307,6 +331,10 @@ fun PartnerStatementTab(
     }
 
     val statement = state.partnerStatementReport?.takeIf { it.partnerType == partnerType }
+    val defaultCurCode = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault }?.code.orEmpty() }
+    val baseCur = statement?.baseCurrencyCode?.takeIf { it.isNotBlank() } ?: defaultCurCode
+    val curSuffix = if (baseCur.isNotBlank()) " $baseCur" else ""
+    val defaultCurSuffix = if (defaultCurCode.isNotBlank()) " $defaultCurCode" else ""
     val exportTable = remember(statement) { statement?.let { ExportManager.fromPartnerStatement(it) } }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -317,7 +345,12 @@ fun PartnerStatementTab(
 
         if (viewTab == 0) {
             ReportExportActionRow(
-                title = statement?.let { "${if (isCustomer) "كشف العميل" else "كشف المورد"}: ${it.partnerName}" } ?: "كشف الحساب التفصيلي",
+                title = statement?.let {
+                    buildString {
+                        append("${if (isCustomer) "كشف العميل" else "كشف المورد"}: ${it.partnerName}")
+                        if (baseCur.isNotBlank()) append(" ($baseCur)")
+                    }
+                } ?: "كشف الحساب التفصيلي",
                 canPrint = canPrint,
                 exportTable = exportTable,
                 onRefresh = { if (partnerId > 0) vm.loadPartnerStatement(partnerType, partnerId, filter) },
@@ -333,7 +366,7 @@ fun PartnerStatementTab(
                     selectedText = state.customers.firstOrNull { it.id == partnerId }?.name ?: "اختر عميلاً",
                     options = state.customers,
                     optionLabel = { "${it.no} - ${it.name}" },
-                    optionSubLabel = { "الرصيد: ${fmtMoney(it.currentBalance)} ر.س" },
+                    optionSubLabel = { "الرصيد: ${fmtMoney(it.currentBalance)}$defaultCurSuffix" },
                     onSelect = { c -> partnerId = c.id; vm.loadPartnerStatement("customer", c.id, filter) }
                 )
             } else {
@@ -342,7 +375,7 @@ fun PartnerStatementTab(
                     selectedText = state.suppliers.firstOrNull { it.id == partnerId }?.name ?: "اختر مورداً",
                     options = state.suppliers,
                     optionLabel = { "${it.no} - ${it.name}" },
-                    optionSubLabel = { "المستحق: ${fmtMoney(it.currentBalance)} ر.س" },
+                    optionSubLabel = { "المستحق: ${fmtMoney(it.currentBalance)}$defaultCurSuffix" },
                     onSelect = { s -> partnerId = s.id; vm.loadPartnerStatement("supplier", s.id, filter) }
                 )
             }
@@ -368,7 +401,7 @@ fun PartnerStatementTab(
                             ReportRowCard(
                                 title = "${l.sourceType} ${l.documentNo?.let { "#$it" } ?: ""}: ${l.description}",
                                 subtitle = "${l.date} • مدين: ${fmtMoney(l.debit)} • دائن: ${fmtMoney(l.credit)}",
-                                amount = "رصيد ${fmtMoney(l.runningBalance)}",
+                                amount = "رصيد ${fmtMoney(l.runningBalance)}$curSuffix",
                                 badge = if (l.debit > l.credit) "مدين" else "دائن",
                                 positive = l.credit >= l.debit
                             )
@@ -383,7 +416,7 @@ fun PartnerStatementTab(
                         ReportRowCard(
                             title = c.name,
                             subtitle = "رقم ${c.no} • ${c.phone ?: "-"}${if (c.isTaxExempt) " • معفى ضريبياً" else ""}",
-                            amount = "${fmtMoney(c.currentBalance)} ر.س",
+                            amount = "${fmtMoney(c.currentBalance)}$defaultCurSuffix",
                             badge = if (c.isActive) "نشط" else "موقوف",
                             positive = c.isActive
                         )
@@ -395,7 +428,7 @@ fun PartnerStatementTab(
                         ReportRowCard(
                             title = s.name,
                             subtitle = "رقم ${s.no} • ${s.phone ?: "-"}${if (s.isTaxExempt) " • معفى ضريبياً" else ""}",
-                            amount = "${fmtMoney(s.currentBalance)} ر.س",
+                            amount = "${fmtMoney(s.currentBalance)}$defaultCurSuffix",
                             badge = if (s.isActive) "نشط" else "موقوف",
                             positive = s.isActive
                         )
@@ -506,12 +539,13 @@ fun ExpenseReportTab(
                     if (report.rows.isEmpty()) {
                         EmptySelectionHint("لا توجد مصروفات مرحلة مطابقة.")
                     } else {
+                        val expCurSuffix = state.currencies.firstOrNull { it.isDefault }?.code?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
                             items(report.rows, key = { it.id }) { e ->
                                 ReportRowCard(
                                     title = "مصروف #${e.no} - ${e.expenseAccountName}",
                                     subtitle = "${e.date} • ${e.payeeName ?: "-"} • ضريبة: ${fmtMoney(e.taxAmount)}",
-                                    amount = "${fmtMoney(e.netAmount)} ر.س",
+                                    amount = "${fmtMoney(e.netAmount)}$expCurSuffix",
                                     badge = if (e.paymentMode == "UNPAID") "آجل" else "مدفوع",
                                     positive = e.paymentMode != "UNPAID"
                                 )
@@ -521,13 +555,14 @@ fun ExpenseReportTab(
                     }
                 }
                 else -> {
+                    val expCurSuffix = state.currencies.firstOrNull { it.isDefault }?.code?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
                     val grouped = when (groupMode) {
                         "byCategory" -> report.byCategory
                         "byAccount" -> report.byAccount
                         "byDate" -> report.byDate
                         else -> report.byPaymentMode
                     }
-                    GroupBreakdownList(grouped, Modifier.weight(1f))
+                    GroupBreakdownList(grouped, Modifier.weight(1f), expCurSuffix)
                 }
             }
         }
@@ -676,7 +711,7 @@ fun InventoryReportTab(
 }
 
 @Composable
-private fun GroupBreakdownList(rows: List<GroupSummaryRowDto>, modifier: Modifier = Modifier) {
+private fun GroupBreakdownList(rows: List<GroupSummaryRowDto>, modifier: Modifier = Modifier, curSuffix: String = "") {
     if (rows.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth()) {
             EmptySelectionHint("لا توجد بيانات تجميعية في النطاق المحدد.")
@@ -687,7 +722,7 @@ private fun GroupBreakdownList(rows: List<GroupSummaryRowDto>, modifier: Modifie
                 ReportRowCard(
                     title = "${g.label} (${g.count})",
                     subtitle = "إجمالي: ${fmtMoney(g.grossAmount)} • ضريبة: ${fmtMoney(g.taxAmount)} • مرتجع: ${fmtMoney(g.returnsAmount)}",
-                    amount = "${fmtMoney(g.netAmount)} ر.س",
+                    amount = "${fmtMoney(g.netAmount)}$curSuffix",
                     badge = if (g.outstandingAmount > 0.0) "متبقي ${fmtMoney(g.outstandingAmount)}" else "مكتمل",
                     positive = g.outstandingAmount <= 0.0
                 )

@@ -1528,7 +1528,9 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     totalAllocatedForeign = totalAllocatedForeign.add(alloc.allocatedAmount)
                     val inv = custInvById[alloc.salesInvoiceId] ?: continue
                     if (inv.status != "posted") continue
-                    if (filter.branchId != null && resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) != filter.branchId) continue
+                    val invBranch = resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId)
+                    if (invBranch != null && v.branchId != invBranch) continue
+                    if (filter.branchId != null && invBranch != filter.branchId) continue
                     val invFx = if (inv.exchangeRate > BigDecimal.ZERO) inv.exchangeRate else BigDecimal.ONE
                     val allocBase = alloc.allocatedAmount.multiply(invFx).setScale(2, RoundingMode.HALF_UP)
                     allLines += RawStmtLine(
@@ -1631,7 +1633,9 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     totalAllocatedForeign = totalAllocatedForeign.add(alloc.allocatedAmount)
                     val inv = supInvById[alloc.purchaseInvoiceId] ?: continue
                     if (inv.status != "posted") continue
-                    if (filter.branchId != null && resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) != filter.branchId) continue
+                    val invBranch = resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId)
+                    if (invBranch != null && v.branchId != invBranch) continue
+                    if (filter.branchId != null && invBranch != filter.branchId) continue
                     val invFx = if (inv.exchangeRate > BigDecimal.ZERO) inv.exchangeRate else BigDecimal.ONE
                     val allocBase = alloc.allocatedAmount.multiply(invFx).setScale(2, RoundingMode.HALF_UP)
                     allLines += RawStmtLine(

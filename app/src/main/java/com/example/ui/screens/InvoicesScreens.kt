@@ -152,9 +152,13 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var editingId by remember { mutableIntStateOf(0) }
     var invoiceNo by remember { mutableIntStateOf(0) }
     var date by remember { mutableStateOf(todayDate()) }
+    var dueDate by remember { mutableStateOf("") }
     var customerId by remember { mutableStateOf(state.customers.firstOrNull()?.id) }
     var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
     val defaultCurr = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull() }
+    val baseCurSuffix = remember(state.currencies) {
+        state.currencies.firstOrNull { it.isDefault }?.code?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+    }
     var currencyId by remember { mutableIntStateOf(defaultCurr?.id ?: 1) }
     var exchangeRateStr by remember { mutableStateOf(if (defaultCurr?.isDefault != false) "1" else (defaultCurr.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: defaultCurr.exchangeRate.toString())) }
     var paymentType by remember { mutableStateOf("cash") }
@@ -165,7 +169,7 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var items by remember { mutableStateOf<List<InvoiceItemDto>>(emptyList()) }
 
     fun prepareNew() {
-        editingId = 0; invoiceNo = 0; date = todayDate()
+        editingId = 0; invoiceNo = 0; date = todayDate(); dueDate = ""
         customerId = state.customers.firstOrNull()?.id
         warehouseId = state.warehouses.firstOrNull()?.id ?: 1
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
@@ -193,7 +197,9 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     }
 
     fun populateForm(inv: SalesInvoiceDto) {
-        editingId = inv.id; invoiceNo = inv.no; date = inv.date; customerId = inv.customerId
+        editingId = inv.id; invoiceNo = inv.no; date = inv.date
+        dueDate = if (inv.paymentType.equals("credit", ignoreCase = true)) inv.dueDate?.take(10).orEmpty() else ""
+        customerId = inv.customerId
         warehouseId = inv.warehouseId; currencyId = inv.currencyId
         exchangeRateStr = inv.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: inv.exchangeRate.toString()
         paymentType = inv.paymentType
@@ -258,7 +264,9 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 val rateBd = MoneyMath.bdOrNull(exchangeRateStr)?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                 vm.saveSalesInvoice(
                     SalesInvoiceDto(
-                        id = editingId, no = if (editingId > 0) invoiceNo else 0, date = date, paymentType = paymentType,
+                        id = editingId, no = if (editingId > 0) invoiceNo else 0, date = date,
+                        dueDate = if (paymentType.equals("credit", ignoreCase = true)) dueDate.trim().take(10).takeIf { it.isNotEmpty() } else null,
+                        paymentType = paymentType,
                         customerId = customerId, warehouseId = warehouseId, currencyId = currencyId,
                         exchangeRate = rateBd.toDouble(),
                         taxConfigId = taxConfigId,
@@ -309,18 +317,22 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 )
                 SectionHeader("تفاصيل فاتورة المبيعات #${selected.no}")
                 DetailInfoCard(
-                    listOf(
-                        "رقم الفاتورة" to "#${selected.no}",
-                        "التاريخ" to selected.date,
-                        "العميل" to selected.customerName,
-                        "طريقة الدفع" to paymentLabel(selected.paymentType),
-                        "النظام الضريبي" to "$viewTaxLabel${if (selected.isTaxInclusive == true) " • شامل" else ""}",
-                        "العملة وسعر الصرف" to "${selected.currencyCode} (×${fmtMoney(selected.exchangeRate)})",
-                        "المقابل بالأساسية" to "${fmtMoney(selected.baseNetAmount)} ر.س",
-                        "المدفوع / المتبقي" to "${fmtMoney(selected.paidAmount)} / ${fmtMoney(selected.remainingAmount)}",
-                        "الحالة" to if (selected.status == "posted") "مرحّلة" else "مسودة",
-                        "ملاحظات" to (selected.note ?: "-")
-                    )
+                    buildList {
+                        add("رقم الفاتورة" to "#${selected.no}")
+                        add("التاريخ" to selected.date)
+                        if (selected.paymentType.equals("credit", ignoreCase = true)) {
+                            val effectiveDue = selected.dueDate?.take(10)?.takeIf { it.isNotBlank() } ?: selected.date.take(10)
+                            add("تاريخ الاستحقاق" to effectiveDue)
+                        }
+                        add("العميل" to selected.customerName)
+                        add("طريقة الدفع" to paymentLabel(selected.paymentType))
+                        add("النظام الضريبي" to "$viewTaxLabel${if (selected.isTaxInclusive == true) " • شامل" else ""}")
+                        add("العملة وسعر الصرف" to "${selected.currencyCode} (×${fmtMoney(selected.exchangeRate)})")
+                        add("المقابل بالأساسية" to "${fmtMoney(selected.baseNetAmount)}$baseCurSuffix")
+                        add("المدفوع / المتبقي" to "${fmtMoney(selected.paidAmount)} / ${fmtMoney(selected.remainingAmount)}")
+                        add("الحالة" to if (selected.status == "posted") "مرحّلة" else "مسودة")
+                        add("ملاحظات" to (selected.note ?: "-"))
+                    }
                 )
                 ReadOnlyInvoiceItemsTable(selected.items)
                 InvoiceTotalsCard(
@@ -370,8 +382,21 @@ fun SalesInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     selectedText = paymentLabel(paymentType),
                     options = listOf("cash", "credit", "transfer"),
                     optionLabel = { paymentLabel(it) },
-                    onSelect = { paymentType = it },
+                    onSelect = {
+                        paymentType = it
+                        if (!it.equals("credit", ignoreCase = true)) dueDate = ""
+                    },
                     modifier = Modifier.weight(1f)
+                )
+            }
+            if (paymentType.equals("credit", ignoreCase = true)) {
+                CompactDateTimeField(
+                    value = dueDate,
+                    onValueChange = { dueDate = it.take(10) },
+                    label = "تاريخ الاستحقاق (اختياري - الافتراضي تاريخ الفاتورة)",
+                    includeTime = false,
+                    allowClear = true,
+                    modifier = Modifier.fillMaxWidth().testTag("sales_invoice_due_date_field")
                 )
             }
             val selectedCurrency = state.currencies.firstOrNull { it.id == currencyId }
@@ -728,9 +753,13 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var editingId by remember { mutableIntStateOf(0) }
     var invoiceNo by remember { mutableIntStateOf(0) }
     var date by remember { mutableStateOf(todayDate()) }
+    var dueDate by remember { mutableStateOf("") }
     var supplierId by remember { mutableIntStateOf(state.suppliers.firstOrNull()?.id ?: 1) }
     var warehouseId by remember { mutableIntStateOf(state.warehouses.firstOrNull()?.id ?: 1) }
     val defaultPurchaseCurr = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull() }
+    val baseCurSuffix = remember(state.currencies) {
+        state.currencies.firstOrNull { it.isDefault }?.code?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+    }
     var currencyId by remember { mutableIntStateOf(defaultPurchaseCurr?.id ?: 1) }
     var exchangeRateStr by remember { mutableStateOf(if (defaultPurchaseCurr?.isDefault != false) "1" else (defaultPurchaseCurr.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: defaultPurchaseCurr.exchangeRate.toString())) }
     var paymentType by remember { mutableStateOf("cash") }
@@ -741,7 +770,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     var items by remember { mutableStateOf<List<InvoiceItemDto>>(emptyList()) }
 
     fun prepareNew() {
-        editingId = 0; invoiceNo = 0; date = todayDate()
+        editingId = 0; invoiceNo = 0; date = todayDate(); dueDate = ""
         supplierId = state.suppliers.firstOrNull()?.id ?: 1
         warehouseId = state.warehouses.firstOrNull()?.id ?: 1
         val dc = state.currencies.firstOrNull { it.isDefault } ?: state.currencies.firstOrNull()
@@ -769,7 +798,9 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
     }
 
     fun populateForm(inv: PurchaseInvoiceDto) {
-        editingId = inv.id; invoiceNo = inv.invoiceNo; date = inv.date; supplierId = inv.supplierId
+        editingId = inv.id; invoiceNo = inv.invoiceNo; date = inv.date
+        dueDate = if (inv.paymentType.equals("credit", ignoreCase = true)) inv.dueDate?.take(10).orEmpty() else ""
+        supplierId = inv.supplierId
         warehouseId = inv.warehouseId; currencyId = inv.currencyId
         exchangeRateStr = inv.exchangeRateDecimal?.takeIf { it.isNotBlank() } ?: inv.exchangeRate.toString()
         paymentType = inv.paymentType
@@ -833,6 +864,7 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                         id = editingId,
                         invoiceNo = if (editingId > 0) invoiceNo else 0,
                         date = date,
+                        dueDate = if (paymentType.equals("credit", ignoreCase = true)) dueDate.trim().take(10).takeIf { it.isNotEmpty() } else null,
                         supplierId = supplierId,
                         warehouseId = warehouseId,
                         currencyId = currencyId,
@@ -887,18 +919,22 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                 )
                 SectionHeader("تفاصيل فاتورة المشتريات #${selected.invoiceNo}")
                 DetailInfoCard(
-                    listOf(
-                        "رقم الفاتورة" to "#${selected.invoiceNo}",
-                        "التاريخ" to selected.date,
-                        "المورد" to selected.supplierName,
-                        "طريقة الدفع" to paymentLabel(selected.paymentType),
-                        "النظام الضريبي" to "$purViewTaxLabel${if (selected.isTaxInclusive == true) " • شامل" else ""}",
-                        "العملة وسعر الصرف" to "${selected.currencyCode} (×${fmtMoney(selected.exchangeRate)})",
-                        "المقابل بالأساسية" to "${fmtMoney(selected.baseNetAmount)} ر.س",
-                        "المدفوع / المتبقي" to "${fmtMoney(selected.paidAmount)} / ${fmtMoney(selected.remainingAmount)}",
-                        "الحالة" to if (selected.status == "posted") "مرحّلة" else "مسودة",
-                        "ملاحظات" to (selected.note ?: "-")
-                    )
+                    buildList {
+                        add("رقم الفاتورة" to "#${selected.invoiceNo}")
+                        add("التاريخ" to selected.date)
+                        if (selected.paymentType.equals("credit", ignoreCase = true)) {
+                            val effectiveDue = selected.dueDate?.take(10)?.takeIf { it.isNotBlank() } ?: selected.date.take(10)
+                            add("تاريخ الاستحقاق" to effectiveDue)
+                        }
+                        add("المورد" to selected.supplierName)
+                        add("طريقة الدفع" to paymentLabel(selected.paymentType))
+                        add("النظام الضريبي" to "$purViewTaxLabel${if (selected.isTaxInclusive == true) " • شامل" else ""}")
+                        add("العملة وسعر الصرف" to "${selected.currencyCode} (×${fmtMoney(selected.exchangeRate)})")
+                        add("المقابل بالأساسية" to "${fmtMoney(selected.baseNetAmount)}$baseCurSuffix")
+                        add("المدفوع / المتبقي" to "${fmtMoney(selected.paidAmount)} / ${fmtMoney(selected.remainingAmount)}")
+                        add("الحالة" to if (selected.status == "posted") "مرحّلة" else "مسودة")
+                        add("ملاحظات" to (selected.note ?: "-"))
+                    }
                 )
                 ReadOnlyInvoiceItemsTable(selected.items)
                 InvoiceTotalsCard(
@@ -948,8 +984,21 @@ fun PurchaseInvoiceScreen(state: AccountingUiState, vm: AccountingViewModel) {
                     selectedText = paymentLabel(paymentType),
                     options = listOf("cash", "credit", "transfer"),
                     optionLabel = { paymentLabel(it) },
-                    onSelect = { paymentType = it },
+                    onSelect = {
+                        paymentType = it
+                        if (!it.equals("credit", ignoreCase = true)) dueDate = ""
+                    },
                     modifier = Modifier.weight(1f)
+                )
+            }
+            if (paymentType.equals("credit", ignoreCase = true)) {
+                CompactDateTimeField(
+                    value = dueDate,
+                    onValueChange = { dueDate = it.take(10) },
+                    label = "تاريخ الاستحقاق (اختياري - الافتراضي تاريخ الفاتورة)",
+                    includeTime = false,
+                    allowClear = true,
+                    modifier = Modifier.fillMaxWidth().testTag("purchase_invoice_due_date_field")
                 )
             }
             val selectedPurCurrency = state.currencies.firstOrNull { it.id == currencyId }

@@ -425,27 +425,43 @@ private fun AgingAndCashBankPane(state: AccountingUiState, vm: AccountingViewMod
             Tab(selected = agingTab == 2, onClick = { agingTab = 2 }, text = { Text("ملخص النقدية والبنوك") })
         }
 
+        val defaultCurCode = remember(state.currencies) { state.currencies.firstOrNull { it.isDefault }?.code.orEmpty() }
         when (agingTab) {
             0, 1 -> {
                 val isSupplier = agingTab == 1
                 val report = if (isSupplier) state.agingSupplierReport else state.agingCustomerReport
+                val baseCur = report?.baseCurrencyCode?.takeIf { it.isNotBlank() } ?: defaultCurCode
+                val curSuffix = if (baseCur.isNotBlank()) " $baseCur" else ""
                 ReportHeaderBar(
-                    title = if (isSupplier) "تقرير أعمار ذمم الموردين" else "تقرير أعمار ديون العملاء",
+                    title = buildString {
+                        append(if (isSupplier) "تقرير أعمار ذمم الموردين" else "تقرير أعمار ديون العملاء")
+                        if (baseCur.isNotBlank()) append(" ($baseCur)")
+                    },
                     onPrint = if (canPrint && report != null) {
                         {
+                            val hasCredit = report.totalCreditBalance > 0.0
+                            val headers = if (hasCredit) {
+                                listOf("الاسم", "0-30 يوم", "31-60 يوم", "61-90 يوم", "+90 يوم", "الإجمالي", "رصيد دائن")
+                            } else {
+                                listOf("الاسم", "0-30 يوم", "31-60 يوم", "61-90 يوم", "+90 يوم", "الإجمالي")
+                            }
                             val html = PrintHelper.buildReportHtml(
                                 title = if (isSupplier) "أعمار ذمم الموردين (${report.asOfDate})" else "أعمار ديون العملاء (${report.asOfDate})",
-                                headers = listOf("الاسم", "0-30 يوم", "31-60 يوم", "61-90 يوم", "+90 يوم", "الإجمالي"),
+                                headers = headers,
                                 rows = report.rows.map {
-                                    listOf(it.entityName, fmtMoney(it.current0To30), fmtMoney(it.days31To60), fmtMoney(it.days61To90), fmtMoney(it.over90Days), fmtMoney(it.totalOutstanding))
+                                    val baseRow = listOf(it.entityName, fmtMoney(it.current0To30), fmtMoney(it.days31To60), fmtMoney(it.days61To90), fmtMoney(it.over90Days), fmtMoney(it.totalOutstanding))
+                                    if (hasCredit) baseRow + fmtMoney(it.creditBalance) else baseRow
                                 },
-                                summaryPairs = listOf(
-                                    "0-30 يوم" to fmtMoney(report.total0To30),
-                                    "31-60 يوم" to fmtMoney(report.total31To60),
-                                    "61-90 يوم" to fmtMoney(report.total61To90),
-                                    "+90 يوم" to fmtMoney(report.totalOver90),
-                                    "الإجمالي" to "${fmtMoney(report.grandTotal)} ر.س"
-                                )
+                                summaryPairs = buildList {
+                                    add("0-30 يوم" to fmtMoney(report.total0To30))
+                                    add("31-60 يوم" to fmtMoney(report.total31To60))
+                                    add("61-90 يوم" to fmtMoney(report.total61To90))
+                                    add("+90 يوم" to fmtMoney(report.totalOver90))
+                                    add("الإجمالي" to "${fmtMoney(report.grandTotal)}$curSuffix")
+                                    if (hasCredit) {
+                                        add("أرصدة دائنة منفصلة" to "${fmtMoney(report.totalCreditBalance)}$curSuffix")
+                                    }
+                                }
                             )
                             PrintHelper.printHtml(context, if (isSupplier) "أعمار_الموردين" else "أعمار_العملاء", html)
                         }
@@ -467,16 +483,38 @@ private fun AgingAndCashBankPane(state: AccountingUiState, vm: AccountingViewMod
                         SummaryStatPill("61-90", fmtMoney(report.total61To90), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
                         SummaryStatPill("+90", fmtMoney(report.totalOver90), DebitCrimson, Modifier.weight(1f))
                     }
+                    if (report.totalCreditBalance > 0.0) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SummaryStatPill(
+                                "إجمالي المستحق",
+                                "${fmtMoney(report.grandTotal)}$curSuffix",
+                                MaterialTheme.colorScheme.primary,
+                                Modifier.weight(1f)
+                            )
+                            SummaryStatPill(
+                                "أرصدة دائنة منفصلة",
+                                "${fmtMoney(report.totalCreditBalance)}$curSuffix",
+                                CreditGreen,
+                                Modifier.weight(1f).testTag("aging_total_credit_balance")
+                            )
+                        }
+                    }
                     if (report.rows.isEmpty()) {
                         EmptySelectionHint("لا توجد ذمم مفتوحة حتى تاريخ ${report.asOfDate}.")
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                             items(report.rows, key = { it.entityId }) { row ->
+                                val creditSuffix = if (row.creditBalance > 0.0) " • رصيد دائن: ${fmtMoney(row.creditBalance)}$curSuffix" else ""
+                                val badgeText = when {
+                                    row.over90Days > 0 -> "متأخر +90"
+                                    row.totalOutstanding <= 0.0 && row.creditBalance > 0.0 -> "رصيد دائن"
+                                    else -> "قائم"
+                                }
                                 ReportRowCard(
                                     title = row.entityName,
-                                    subtitle = "0-30: ${fmtMoney(row.current0To30)} • 31-60: ${fmtMoney(row.days31To60)} • 61-90: ${fmtMoney(row.days61To90)} • +90: ${fmtMoney(row.over90Days)}",
-                                    amount = "${fmtMoney(row.totalOutstanding)} ر.س",
-                                    badge = if (row.over90Days > 0) "متأخر +90" else "قائم",
+                                    subtitle = "0-30: ${fmtMoney(row.current0To30)} • 31-60: ${fmtMoney(row.days31To60)} • 61-90: ${fmtMoney(row.days61To90)} • +90: ${fmtMoney(row.over90Days)}$creditSuffix",
+                                    amount = "${fmtMoney(row.totalOutstanding)}$curSuffix",
+                                    badge = badgeText,
                                     positive = row.over90Days <= 0.0
                                 )
                             }
@@ -486,6 +524,7 @@ private fun AgingAndCashBankPane(state: AccountingUiState, vm: AccountingViewMod
             }
             else -> {
                 val cb = state.cashBankSummary
+                val curSuffix = if (defaultCurCode.isNotBlank()) " $defaultCurCode" else ""
                 ReportHeaderBar(
                     title = "ملخص حركة الصناديق والبنوك",
                     onPrint = if (canPrint && cb != null) {
@@ -499,7 +538,7 @@ private fun AgingAndCashBankPane(state: AccountingUiState, vm: AccountingViewMod
                                 summaryPairs = listOf(
                                     "إجمالي الوارد" to fmtMoney(cb.totalInflow),
                                     "إجمالي المنصرف" to fmtMoney(cb.totalOutflow),
-                                    "صافي السيولة" to "${fmtMoney(cb.totalNetBalance)} ر.س"
+                                    "صافي السيولة" to "${fmtMoney(cb.totalNetBalance)}$curSuffix"
                                 )
                             )
                             PrintHelper.printHtml(context, "حركة_النقدية_والبنوك", html)
@@ -530,7 +569,7 @@ private fun AgingAndCashBankPane(state: AccountingUiState, vm: AccountingViewMod
                                 ReportRowCard(
                                     title = "${acc.accountCode} - ${acc.accountName}",
                                     subtitle = "وارد: ${fmtMoney(acc.inflowTotal)} • منصرف: ${fmtMoney(acc.outflowTotal)}",
-                                    amount = "${fmtMoney(acc.netBalance)} ر.س",
+                                    amount = "${fmtMoney(acc.netBalance)}$curSuffix",
                                     badge = if (acc.netBalance >= 0) "موجب" else "مكشوف",
                                     positive = acc.netBalance >= 0
                                 )
