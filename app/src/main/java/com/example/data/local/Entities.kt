@@ -186,6 +186,7 @@ data class InvoiceSalesEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val no: Int,
     val date: String,
+    val dueDate: String? = null,
     val paymentType: String = "cash", // cash | credit | transfer
     val status: String = "draft", // draft | posted
     val customerId: Int? = null,
@@ -300,6 +301,7 @@ data class InvoicePurchaseEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val invoiceNo: Int,
     val date: String,
+    val dueDate: String? = null,
     val supplierId: Int,
     val warehouseId: Int = 1,
     val currencyId: Int = 1,

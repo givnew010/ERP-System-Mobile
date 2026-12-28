@@ -968,6 +968,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val bCtx = buildBranchContext(filter.branchId, filter.warehouseId)
         val customers = dao.getCustomers().associateBy { it.id }
         val branches = dao.getBranches().associateBy { it.id }
+        val baseCurrencyCode = dao.getCurrencies().firstOrNull { it.isDefault }?.code
         val targetStatus = filter.status?.lowercase()?.takeIf { it.isNotBlank() } ?: "posted"
 
         val allSalesInvoices = dao.getSalesInvoices()
@@ -1017,6 +1018,18 @@ class ReportingEngine(private val engine: AccountingEngine) {
             warehouseBranchById = whBranchById,
             branchPredicate = matchesSalesReturnBranch
         )
+        val reportAsOf = filter.toDate ?: engine.today()
+        val paidBaseByInvoice = InvoiceBalanceHelper.salesReceiptAllocationBaseMap(
+            invoices = filteredInvoices,
+            vouchers = dao.getReceiptVouchers(),
+            allocations = dao.getAllReceiptVoucherAllocations(),
+            journalEntries = dao.getJournalEntries(),
+            asOf = reportAsOf,
+            warehouseBranchById = whBranchById,
+            branchPredicate = { voucher ->
+                bCtx.matchesBranch(voucher.branchId, null)
+            }
+        )
 
         val rows = mutableListOf<SalesReportRowDto>()
         val byDateMap = linkedMapOf<String, MutableGroupAcc>()
@@ -1040,13 +1053,20 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableForeign = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableBase = toBaseBdExact(taxableForeign, fx)
             val taxBase = toBaseBdExact(inv.taxAmount, fx)
+            val invoiceNetBase = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount
+            else toBaseBdExact(inv.netAmount, fx)
+            val historicalPaidBase = if (inv.paymentType.equals("credit", ignoreCase = true)) {
+                paidBaseByInvoice[inv.id] ?: BigDecimal.ZERO
+            } else {
+                toBaseBdExact(inv.paidAmount, fx)
+            }
             val balBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
                 status = inv.status,
                 paymentType = inv.paymentType,
-                exchangeRate = fx,
-                netAmount = inv.netAmount,
-                baseNetAmount = inv.baseNetAmount,
-                paidAmount = inv.paidAmount,
+                exchangeRate = BigDecimal.ONE,
+                netAmount = invoiceNetBase,
+                baseNetAmount = invoiceNetBase,
+                paidAmount = historicalPaidBase,
                 postedReturnCreditBase = creditRetBaseBySale[inv.id] ?: BigDecimal.ZERO
             )
             val netBase = balBase.netBase
@@ -1154,6 +1174,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         return SalesReportDto(
             fromDate = filter.fromDate,
             toDate = filter.toDate,
+            baseCurrencyCode = baseCurrencyCode,
             totalInvoices = rows.size,
             grossSales = round2(totGross),
             totalDiscounts = round2(totDisc),
@@ -1188,6 +1209,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         val bCtx = buildBranchContext(filter.branchId, filter.warehouseId)
         val suppliers = dao.getSuppliers().associateBy { it.id }
         val branches = dao.getBranches().associateBy { it.id }
+        val baseCurrencyCode = dao.getCurrencies().firstOrNull { it.isDefault }?.code
         val targetStatus = filter.status?.lowercase()?.takeIf { it.isNotBlank() } ?: "posted"
 
         val allPurchaseInvoices = dao.getPurchaseInvoices()
@@ -1237,6 +1259,18 @@ class ReportingEngine(private val engine: AccountingEngine) {
             warehouseBranchById = whBranchById,
             branchPredicate = matchesPurchaseReturnBranch
         )
+        val reportAsOf = filter.toDate ?: engine.today()
+        val paidBaseByInvoice = InvoiceBalanceHelper.purchasePaymentAllocationBaseMap(
+            invoices = filteredInvoices,
+            vouchers = dao.getPaymentVouchers(),
+            allocations = dao.getAllPaymentVoucherAllocations(),
+            journalEntries = dao.getJournalEntries(),
+            asOf = reportAsOf,
+            warehouseBranchById = whBranchById,
+            branchPredicate = { voucher ->
+                bCtx.matchesBranch(voucher.branchId, null)
+            }
+        )
 
         val rows = mutableListOf<PurchaseReportRowDto>()
         val byDateMap = linkedMapOf<String, MutableGroupAcc>()
@@ -1259,13 +1293,20 @@ class ReportingEngine(private val engine: AccountingEngine) {
             val taxableForeign = invoiceEffectiveTaxableForeign(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive)
             val taxableBase = toBaseBdExact(taxableForeign, fx)
             val taxBase = toBaseBdExact(inv.taxAmount, fx)
+            val invoiceNetBase = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount
+            else toBaseBdExact(inv.netAmount, fx)
+            val historicalPaidBase = if (inv.paymentType.equals("credit", ignoreCase = true)) {
+                paidBaseByInvoice[inv.id] ?: BigDecimal.ZERO
+            } else {
+                toBaseBdExact(inv.paidAmount, fx)
+            }
             val balBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
                 status = inv.status,
                 paymentType = inv.paymentType,
-                exchangeRate = fx,
-                netAmount = inv.netAmount,
-                baseNetAmount = inv.baseNetAmount,
-                paidAmount = inv.paidAmount,
+                exchangeRate = BigDecimal.ONE,
+                netAmount = invoiceNetBase,
+                baseNetAmount = invoiceNetBase,
+                paidAmount = historicalPaidBase,
                 postedReturnCreditBase = creditRetBaseByPurchase[inv.id] ?: BigDecimal.ZERO
             )
             val netBase = balBase.netBase
@@ -1370,6 +1411,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
         return PurchaseReportDto(
             fromDate = filter.fromDate,
             toDate = filter.toDate,
+            baseCurrencyCode = baseCurrencyCode,
             totalInvoices = rows.size,
             grossPurchases = round2(totGross),
             totalDiscounts = round2(totDisc),
@@ -1405,6 +1447,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
     ): PartnerStatementReportDto {
         val filter = normalizeFilter(rawFilter)
         val kind = if (partnerTypeRaw.equals("supplier", ignoreCase = true)) "supplier" else "customer"
+        val baseCurrencyCode = dao.getCurrencies().firstOrNull { it.isDefault }?.code
 
         data class RawStmtLine(
             val date: String,
@@ -1470,10 +1513,53 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     allLines += RawStmtLine(ret.date, 2, "SALES_RETURN", ret.id, ret.invoiceNo, null, "مردود مبيعات نقدي/تحويل #${ret.invoiceNo}", baseNet, baseNet)
                 }
             }
+            val receiptAllocsByVoucher = dao.getAllReceiptVoucherAllocations().groupBy { it.voucherId }
             for (v in dao.getReceiptVouchersByCustomer(partnerId)) {
                 if (v.status != "posted" && v.status != "reversed") continue
+                val origJe = v.journalEntryId?.let { entriesById[it] }
+                val revId = v.reversalJournalEntryId ?: origJe?.reversedById
+                val revJe = revId?.let { entriesById[it] }
+                if (v.status == "reversed" && revJe == null) continue
                 if (filter.branchId != null && v.branchId != filter.branchId) continue
-                allLines += RawStmtLine(v.date, 3, "RECEIPT_VOUCHER", v.id, v.no, v.referenceNo, "سند قبض #${v.no}${v.note?.let { " - $it" } ?: ""}", BigDecimal.ZERO, MoneyMath.bdExact(v.baseAmount))
+
+                val postingDate = origJe?.date ?: v.date
+                var totalAllocatedForeign = BigDecimal.ZERO
+                for (alloc in receiptAllocsByVoucher[v.id].orEmpty()) {
+                    totalAllocatedForeign = totalAllocatedForeign.add(alloc.allocatedAmount)
+                    val inv = custInvById[alloc.salesInvoiceId] ?: continue
+                    if (inv.status != "posted") continue
+                    if (filter.branchId != null && resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) != filter.branchId) continue
+                    val invFx = if (inv.exchangeRate > BigDecimal.ZERO) inv.exchangeRate else BigDecimal.ONE
+                    val allocBase = alloc.allocatedAmount.multiply(invFx).setScale(2, RoundingMode.HALF_UP)
+                    allLines += RawStmtLine(
+                        postingDate,
+                        3,
+                        "RECEIPT_VOUCHER",
+                        v.id,
+                        v.no,
+                        v.referenceNo,
+                        "سند قبض #${v.no} - تخصيص فاتورة #${inv.no}${v.note?.let { " - $it" } ?: ""}",
+                        BigDecimal.ZERO,
+                        allocBase
+                    )
+                }
+
+                val unallocatedForeign = v.amount.subtract(totalAllocatedForeign).max(BigDecimal.ZERO)
+                if (unallocatedForeign > BigDecimal.ZERO) {
+                    val vFx = if (v.exchangeRate > BigDecimal.ZERO) v.exchangeRate else BigDecimal.ONE
+                    val advBase = unallocatedForeign.multiply(vFx).setScale(2, RoundingMode.HALF_UP)
+                    allLines += RawStmtLine(
+                        postingDate,
+                        3,
+                        "RECEIPT_VOUCHER",
+                        v.id,
+                        v.no,
+                        v.referenceNo,
+                        "سند قبض #${v.no} - دفعة مقدمة غير مخصصة${v.note?.let { " - $it" } ?: ""}",
+                        BigDecimal.ZERO,
+                        advBase
+                    )
+                }
             }
             val arId = dao.getAccountBySystemKey("AR")?.id
             for (jl in dao.getJournalLinesByCustomer(partnerId)) {
@@ -1530,10 +1616,53 @@ class ReportingEngine(private val engine: AccountingEngine) {
                     allLines += RawStmtLine(ret.date, 2, "PURCHASE_RETURN", ret.id, ret.invoiceNo, null, "مردود مشتريات نقدي/تحويل #${ret.invoiceNo}", baseNet, baseNet)
                 }
             }
+            val paymentAllocsByVoucher = dao.getAllPaymentVoucherAllocations().groupBy { it.voucherId }
             for (v in dao.getPaymentVouchersBySupplier(partnerId)) {
                 if (v.status != "posted" && v.status != "reversed") continue
+                val origJe = v.journalEntryId?.let { entriesById[it] }
+                val revId = v.reversalJournalEntryId ?: origJe?.reversedById
+                val revJe = revId?.let { entriesById[it] }
+                if (v.status == "reversed" && revJe == null) continue
                 if (filter.branchId != null && v.branchId != filter.branchId) continue
-                allLines += RawStmtLine(v.date, 3, "PAYMENT_VOUCHER", v.id, v.no, v.referenceNo, "سند صرف #${v.no}${v.note?.let { " - $it" } ?: ""}", MoneyMath.bdExact(v.baseAmount), BigDecimal.ZERO)
+
+                val postingDate = origJe?.date ?: v.date
+                var totalAllocatedForeign = BigDecimal.ZERO
+                for (alloc in paymentAllocsByVoucher[v.id].orEmpty()) {
+                    totalAllocatedForeign = totalAllocatedForeign.add(alloc.allocatedAmount)
+                    val inv = supInvById[alloc.purchaseInvoiceId] ?: continue
+                    if (inv.status != "posted") continue
+                    if (filter.branchId != null && resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId) != filter.branchId) continue
+                    val invFx = if (inv.exchangeRate > BigDecimal.ZERO) inv.exchangeRate else BigDecimal.ONE
+                    val allocBase = alloc.allocatedAmount.multiply(invFx).setScale(2, RoundingMode.HALF_UP)
+                    allLines += RawStmtLine(
+                        postingDate,
+                        3,
+                        "PAYMENT_VOUCHER",
+                        v.id,
+                        v.no,
+                        v.referenceNo,
+                        "سند صرف #${v.no} - تخصيص فاتورة #${inv.invoiceNo}${v.note?.let { " - $it" } ?: ""}",
+                        allocBase,
+                        BigDecimal.ZERO
+                    )
+                }
+
+                val unallocatedForeign = v.amount.subtract(totalAllocatedForeign).max(BigDecimal.ZERO)
+                if (unallocatedForeign > BigDecimal.ZERO) {
+                    val vFx = if (v.exchangeRate > BigDecimal.ZERO) v.exchangeRate else BigDecimal.ONE
+                    val advBase = unallocatedForeign.multiply(vFx).setScale(2, RoundingMode.HALF_UP)
+                    allLines += RawStmtLine(
+                        postingDate,
+                        3,
+                        "PAYMENT_VOUCHER",
+                        v.id,
+                        v.no,
+                        v.referenceNo,
+                        "سند صرف #${v.no} - سداد مقدم غير مخصص${v.note?.let { " - $it" } ?: ""}",
+                        advBase,
+                        BigDecimal.ZERO
+                    )
+                }
             }
             val apId = dao.getAccountBySystemKey("AP")?.id
             for (jl in dao.getJournalLinesBySupplier(partnerId)) {
@@ -1604,6 +1733,7 @@ class ReportingEngine(private val engine: AccountingEngine) {
             isTaxExempt = isTaxExempt,
             fromDate = filter.fromDate,
             toDate = filter.toDate,
+            baseCurrencyCode = baseCurrencyCode,
             openingBalance = round2(openingBal),
             totalInvoices = round2(totInvoices),
             totalReceiptsOrPayments = round2(totVouchers),

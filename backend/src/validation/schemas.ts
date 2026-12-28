@@ -348,6 +348,7 @@ export const salesInvoiceItemSchema = z.object({
 
 export const salesInvoiceSchema = z.object({
   date: z.string().trim().max(40).optional().nullable(),
+  dueDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   customerId: z.number().int().positive().optional().nullable(),
   paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
   warehouseId: z.number().int().positive().default(1),
@@ -391,6 +392,7 @@ export const purchaseInvoiceItemSchema = z.object({
 
 export const purchaseInvoiceSchema = z.object({
   date: z.string().trim().max(40).optional().nullable(),
+  dueDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   supplierId: z.number().int().positive(),
   paymentType: z.enum(['cash', 'credit', 'transfer']).default('cash'),
   warehouseId: z.number().int().positive().default(1),

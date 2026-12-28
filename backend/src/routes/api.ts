@@ -1924,6 +1924,12 @@ router.post(
       data: {
         no,
         date: invDate,
+        dueDate:
+          body.paymentType === 'credit'
+            ? body.dueDate?.trim()
+              ? toUtcDateOnly(body.dueDate)
+              : invDate
+            : null,
         isCash: body.paymentType === 'cash',
         paymentType: body.paymentType,
         status: 'draft',
@@ -2136,6 +2142,12 @@ router.put(
       where: { id },
       data: {
         date: invDate,
+        dueDate:
+          body.paymentType === 'credit'
+            ? body.dueDate?.trim()
+              ? toUtcDateOnly(body.dueDate)
+              : invDate
+            : null,
         isCash: body.paymentType === 'cash',
         paymentType: body.paymentType,
         customerId: body.customerId ?? null,
@@ -2427,6 +2439,12 @@ router.post(
       data: {
         invoiceNo,
         date: invDate,
+        dueDate:
+          body.paymentType === 'credit'
+            ? body.dueDate?.trim()
+              ? toUtcDateOnly(body.dueDate)
+              : invDate
+            : null,
         supplierId: body.supplierId,
         warehouseId: body.warehouseId,
         branchId: effectiveBranchId,
@@ -2627,6 +2645,12 @@ router.put(
       where: { id },
       data: {
         date: invDate,
+        dueDate:
+          body.paymentType === 'credit'
+            ? body.dueDate?.trim()
+              ? toUtcDateOnly(body.dueDate)
+              : invDate
+            : null,
         supplierId: body.supplierId,
         warehouseId: body.warehouseId,
         currencyId: currency.id,

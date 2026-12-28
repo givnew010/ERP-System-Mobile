@@ -482,6 +482,7 @@ model InvoiceSales {
   id                 Int                        @id @default(autoincrement())
   no                 Int?                       @unique
   date               DateTime?                  @db.Date
+  dueDate            DateTime?                  @db.Date
   isCash             Boolean                    @default(false)
   paymentType        String                     @default("cash")
   status             String                     @default("draft")
@@ -547,6 +548,7 @@ model InvoiceSalesItem {
 model InvoicePurchase {
   id                 Int                         @id @default(autoincrement())
   date               DateTime                    @default(now())
+  dueDate            DateTime?                   @db.Date
   supplier           Supplier                    @relation(fields: [supplierId], references: [id])
   supplierId         Int
   currencyId         Int?

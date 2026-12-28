@@ -136,6 +136,349 @@ async function loadMissingWarehouseBranches(
   return map;
 }
 
+type HistoricalAllocationInvoice = {
+  id: number;
+  customerId?: number | null;
+  supplierId?: number | null;
+  branchId?: number | null;
+  warehouseId?: number | null;
+  warehouse?: { branchId?: number | null } | null;
+  exchangeRate?: DecimalLike;
+  status?: string | null;
+  paymentType?: string | null;
+};
+
+type HistoricalAllocationVoucher = {
+  id: number;
+  date: Date | string;
+  status: string;
+  branchId?: number | null;
+  customerId?: number | null;
+  supplierId?: number | null;
+  journalEntryId?: number | null;
+  reversalJournalEntryId?: number | null;
+  allocations: Array<{
+    salesInvoiceId?: number;
+    purchaseInvoiceId?: number;
+    allocatedAmount: Prisma.Decimal;
+  }>;
+};
+
+function isVoucherEffectiveAt(
+  voucher: {
+    status: string;
+    date: Date | string;
+    journalEntryId?: number | null;
+    reversalJournalEntryId?: number | null;
+  },
+  journalById: Map<number, { id: number; date: Date; status: string; reversedById: number | null }>,
+  asOfIso: string
+): boolean {
+  if (voucher.status !== 'posted' && voucher.status !== 'reversed') return false;
+
+  const original = voucher.journalEntryId
+    ? journalById.get(voucher.journalEntryId)
+    : undefined;
+
+  const postingDate = original ? formatDateIso(original.date) : normalizeDateIso(voucher.date);
+  if (!postingDate || postingDate > asOfIso) return false;
+
+  const reversalId =
+    voucher.reversalJournalEntryId ??
+    original?.reversedById ??
+    null;
+
+  const reversal = reversalId ? journalById.get(reversalId) : undefined;
+
+  // المستند المعكوس دون قيد عكس قابل للتحديد لا يُستخدم في تاريخ قديم
+  // لأن تاريخ إلغاء أثره غير قابل للإثبات.
+  if (voucher.status === 'reversed' && !reversal) return false;
+
+  if (reversal && formatDateIso(reversal.date) <= asOfIso) return false;
+  return true;
+}
+
+async function loadVoucherJournalEntries(
+  ids: number[],
+  db: DbClient
+): Promise<Map<number, { id: number; date: Date; status: string; reversedById: number | null }>> {
+  const uniqueIds = Array.from(new Set(ids.filter((id) => id > 0)));
+  if (uniqueIds.length === 0) return new Map();
+
+  const rows = await db.journalEntry.findMany({
+    where: { id: { in: uniqueIds } },
+    select: {
+      id: true,
+      date: true,
+      status: true,
+      reversedById: true,
+    },
+  });
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
+export async function loadSalesReceiptAllocationBaseMap(
+  invoices: ReadonlyArray<HistoricalAllocationInvoice>,
+  db: DbClient = prisma,
+  asOf?: Date | string | null,
+  allowAllocation?: (
+    voucher: HistoricalAllocationVoucher,
+    invoice: HistoricalAllocationInvoice
+  ) => boolean
+): Promise<Map<number, Prisma.Decimal>> {
+  const result = new Map<number, Prisma.Decimal>();
+  const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]));
+  const ids = Array.from(invoiceById.keys());
+  for (const id of ids) result.set(id, ZERO);
+  if (ids.length === 0) return result;
+
+  const asOfIso = normalizeDateIso(asOf) ?? formatDateIso(new Date());
+  const vouchers = await db.receiptVoucher.findMany({
+    where: {
+      status: { in: ['posted', 'reversed'] },
+      allocations: { some: { salesInvoiceId: { in: ids } } },
+    },
+    include: { allocations: true },
+  });
+
+  const journalIds = vouchers.flatMap((voucher) => [
+    voucher.journalEntryId ?? 0,
+    voucher.reversalJournalEntryId ?? 0,
+  ]);
+  const journalById = await loadVoucherJournalEntries(journalIds, db);
+
+  // Also load any reversal JEs linked via reversedById on original entries
+  const extraReversalIds = Array.from(journalById.values())
+    .map((j) => j.reversedById ?? 0)
+    .filter((id) => id > 0 && !journalById.has(id));
+  if (extraReversalIds.length > 0) {
+    const extraRows = await loadVoucherJournalEntries(extraReversalIds, db);
+    for (const [k, v] of extraRows.entries()) journalById.set(k, v);
+  }
+
+  const missingWhBranches = await loadMissingWarehouseBranches(invoices, db);
+
+  for (const voucher of vouchers) {
+    if (!isVoucherEffectiveAt(voucher, journalById, asOfIso)) continue;
+
+    for (const allocation of voucher.allocations) {
+      const invoice = invoiceById.get(allocation.salesInvoiceId);
+      if (!invoice) continue;
+      if (invoice.status != null && normalizeStatus(invoice.status) !== 'posted') continue;
+      if (invoice.paymentType != null && normalizePaymentType(invoice.paymentType) !== 'credit') continue;
+      if (invoice.customerId != null && invoice.customerId !== voucher.customerId) continue;
+
+      const invWhBranch =
+        invoice.warehouse?.branchId !== undefined
+          ? invoice.warehouse.branchId
+          : invoice.warehouseId != null
+            ? missingWhBranches.get(invoice.warehouseId) ?? null
+            : null;
+      if (hasBranchConflict([invoice.branchId, invWhBranch])) continue;
+      const invoiceBranch = resolveConsistentOptionalBranchId([invoice.branchId, invWhBranch]);
+      if (invoiceBranch != null && voucher.branchId !== invoiceBranch) continue;
+
+      if (allowAllocation && !allowAllocation(voucher, invoice)) continue;
+
+      const invoiceFx = safeFxDec(invoice.exchangeRate);
+      const baseAmount = dec(allocation.allocatedAmount)
+        .mul(invoiceFx)
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+
+      result.set(
+        invoice.id,
+        (result.get(invoice.id) ?? ZERO).add(baseAmount)
+      );
+    }
+  }
+
+  return result;
+}
+
+export async function loadPurchasePaymentAllocationBaseMap(
+  invoices: ReadonlyArray<HistoricalAllocationInvoice>,
+  db: DbClient = prisma,
+  asOf?: Date | string | null,
+  allowAllocation?: (
+    voucher: HistoricalAllocationVoucher,
+    invoice: HistoricalAllocationInvoice
+  ) => boolean
+): Promise<Map<number, Prisma.Decimal>> {
+  const result = new Map<number, Prisma.Decimal>();
+  const invoiceById = new Map(invoices.map((invoice) => [invoice.id, invoice]));
+  const ids = Array.from(invoiceById.keys());
+  for (const id of ids) result.set(id, ZERO);
+  if (ids.length === 0) return result;
+
+  const asOfIso = normalizeDateIso(asOf) ?? formatDateIso(new Date());
+  const vouchers = await db.paymentVoucher.findMany({
+    where: {
+      voucherType: 'SUPPLIER',
+      status: { in: ['posted', 'reversed'] },
+      allocations: { some: { purchaseInvoiceId: { in: ids } } },
+    },
+    include: { allocations: true },
+  });
+
+  const journalIds = vouchers.flatMap((voucher) => [
+    voucher.journalEntryId ?? 0,
+    voucher.reversalJournalEntryId ?? 0,
+  ]);
+  const journalById = await loadVoucherJournalEntries(journalIds, db);
+
+  const extraReversalIds = Array.from(journalById.values())
+    .map((j) => j.reversedById ?? 0)
+    .filter((id) => id > 0 && !journalById.has(id));
+  if (extraReversalIds.length > 0) {
+    const extraRows = await loadVoucherJournalEntries(extraReversalIds, db);
+    for (const [k, v] of extraRows.entries()) journalById.set(k, v);
+  }
+
+  const missingWhBranches = await loadMissingWarehouseBranches(invoices, db);
+
+  for (const voucher of vouchers) {
+    if (!isVoucherEffectiveAt(voucher, journalById, asOfIso)) continue;
+
+    for (const allocation of voucher.allocations) {
+      const invoice = invoiceById.get(allocation.purchaseInvoiceId);
+      if (!invoice) continue;
+      if (invoice.status != null && normalizeStatus(invoice.status) !== 'posted') continue;
+      if (invoice.paymentType != null && normalizePaymentType(invoice.paymentType) !== 'credit') continue;
+      if (invoice.supplierId != null && invoice.supplierId !== voucher.supplierId) continue;
+
+      const invWhBranch =
+        invoice.warehouse?.branchId !== undefined
+          ? invoice.warehouse.branchId
+          : invoice.warehouseId != null
+            ? missingWhBranches.get(invoice.warehouseId) ?? null
+            : null;
+      if (hasBranchConflict([invoice.branchId, invWhBranch])) continue;
+      const invoiceBranch = resolveConsistentOptionalBranchId([invoice.branchId, invWhBranch]);
+      if (invoiceBranch != null && voucher.branchId !== invoiceBranch) continue;
+
+      if (allowAllocation && !allowAllocation(voucher, invoice)) continue;
+
+      const invoiceFx = safeFxDec(invoice.exchangeRate);
+      const baseAmount = dec(allocation.allocatedAmount)
+        .mul(invoiceFx)
+        .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+
+      result.set(
+        invoice.id,
+        (result.get(invoice.id) ?? ZERO).add(baseAmount)
+      );
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Evaluates reversed returns strictly for As-Of reconstruction (Section 14.1).
+ * Keeps a reversed return only when its original JE exists and the reversal JE date is > asOfIso.
+ * Returns with status 'reversed' and no verifiable reversal JE date are excluded and returned in unverifiableIds.
+ */
+async function resolveEffectiveReturnsAtAsOf<
+  T extends InvoiceBalanceReturnLike & { id: number; status: string }
+>(
+  returns: ReadonlyArray<T>,
+  sourceType: 'SALES_RETURN' | 'PURCHASE_RETURN',
+  asOfIso: string | null,
+  db: DbClient
+): Promise<{ effective: T[]; unverifiableIds: number[] }> {
+  const reversed = returns.filter((r) => normalizeStatus(r.status) === 'reversed');
+  if (reversed.length === 0) {
+    return { effective: returns.filter((r) => normalizeStatus(r.status) === 'posted'), unverifiableIds: [] };
+  }
+
+  const revIds = Array.from(new Set(reversed.map((r) => r.id)));
+  const origJes = await db.journalEntry.findMany({
+    where: {
+      sourceType,
+      sourceId: { in: revIds },
+      reversalOfId: null,
+    },
+    select: {
+      id: true,
+      sourceId: true,
+      date: true,
+      reversedById: true,
+    },
+  });
+
+  const origByReturnId = new Map<number, (typeof origJes)[number]>();
+  for (const je of origJes) {
+    if (je.sourceId != null && !origByReturnId.has(je.sourceId)) {
+      origByReturnId.set(je.sourceId, je);
+    }
+  }
+
+  const origJeIds = origJes.map((j) => j.id);
+  const directReversalIds = origJes.map((j) => j.reversedById ?? 0).filter((id) => id > 0);
+  const reversalJes =
+    origJeIds.length > 0 || directReversalIds.length > 0
+      ? await db.journalEntry.findMany({
+          where: {
+            OR: [
+              ...(directReversalIds.length > 0 ? [{ id: { in: directReversalIds } }] : []),
+              ...(origJeIds.length > 0 ? [{ reversalOfId: { in: origJeIds } }] : []),
+            ],
+          },
+          select: {
+            id: true,
+            date: true,
+            reversalOfId: true,
+          },
+        })
+      : [];
+
+  const revById = new Map(reversalJes.map((j) => [j.id, j]));
+  const revByOrigId = new Map<number, (typeof reversalJes)[number]>();
+  for (const rj of reversalJes) {
+    if (rj.reversalOfId != null && !revByOrigId.has(rj.reversalOfId)) {
+      revByOrigId.set(rj.reversalOfId, rj);
+    }
+  }
+
+  const effective: T[] = [];
+  const unverifiableIds: number[] = [];
+  for (const ret of returns) {
+    const st = normalizeStatus(ret.status);
+    if (st === 'posted') {
+      effective.push(ret);
+      continue;
+    }
+    if (st !== 'reversed') continue;
+
+    const orig = origByReturnId.get(ret.id);
+    const revJe = orig
+      ? (orig.reversedById ? revById.get(orig.reversedById) : undefined) ?? revByOrigId.get(orig.id)
+      : undefined;
+
+    if (!orig || !revJe) {
+      unverifiableIds.push(ret.id);
+      continue;
+    }
+
+    if (!asOfIso) continue;
+
+    const origDateIso = formatDateIso(orig.date);
+    const revDateIso = formatDateIso(revJe.date);
+    if (origDateIso <= asOfIso && revDateIso > asOfIso) {
+      effective.push({ ...ret, status: 'posted' });
+    }
+  }
+
+  if (unverifiableIds.length > 0) {
+    console.warn(
+      `[invoiceBalanceService] Unverifiable reversed ${sourceType} entries without reversal JE date: ${unverifiableIds.join(', ')}`
+    );
+  }
+
+  return { effective, unverifiableIds };
+}
+
+
 /**
  * Only posted returns with paymentType === 'credit' reduce AR/AP balances.
  * Cash/transfer returns settle directly via Cash/Bank and must not be deducted from invoice receivables/payables.
@@ -460,10 +803,10 @@ export async function loadPostedSalesReturnCreditMap(
   if (ids.length === 0) return map;
 
   const asOfIso = normalizeDateIso(asOf);
-  const returns = await db.salesReturn.findMany({
+  const returnsRaw = await db.salesReturn.findMany({
     where: {
       saleId: { in: ids },
-      status: 'posted',
+      status: { in: ['posted', 'reversed'] },
       paymentType: 'credit',
       ...(asOfIso ? { date: { lte: toUtcDateOnly(asOfIso) } } : {}),
     },
@@ -483,6 +826,13 @@ export async function loadPostedSalesReturnCreditMap(
       baseNetAmount: true,
     },
   });
+
+  const { effective: returns } = await resolveEffectiveReturnsAtAsOf(
+    returnsRaw,
+    'SALES_RETURN',
+    asOfIso,
+    db
+  );
 
   const bySaleId = new Map<number, typeof returns>();
   for (const r of returns) {
@@ -544,10 +894,10 @@ export async function loadPostedPurchaseReturnCreditMap(
   if (ids.length === 0) return map;
 
   const asOfIso = normalizeDateIso(asOf);
-  const returns = await db.purchaseReturn.findMany({
+  const returnsRaw = await db.purchaseReturn.findMany({
     where: {
       purchaseId: { in: ids },
-      status: 'posted',
+      status: { in: ['posted', 'reversed'] },
       paymentType: 'credit',
       ...(asOfIso ? { date: { lte: toUtcDateOnly(asOfIso) } } : {}),
     },
@@ -567,6 +917,13 @@ export async function loadPostedPurchaseReturnCreditMap(
       baseNetAmount: true,
     },
   });
+
+  const { effective: returns } = await resolveEffectiveReturnsAtAsOf(
+    returnsRaw,
+    'PURCHASE_RETURN',
+    asOfIso,
+    db
+  );
 
   const byPurchaseId = new Map<number, typeof returns>();
   for (const r of returns) {
@@ -626,10 +983,10 @@ export async function loadPostedSalesReturnCreditBaseMap(
   if (ids.length === 0) return map;
 
   const asOfIso = normalizeDateIso(asOf);
-  const returns = await db.salesReturn.findMany({
+  const returnsRaw = await db.salesReturn.findMany({
     where: {
       saleId: { in: ids },
-      status: 'posted',
+      status: { in: ['posted', 'reversed'] },
       paymentType: 'credit',
       ...(asOfIso ? { date: { lte: toUtcDateOnly(asOfIso) } } : {}),
     },
@@ -649,6 +1006,13 @@ export async function loadPostedSalesReturnCreditBaseMap(
       baseNetAmount: true,
     },
   });
+
+  const { effective: returns } = await resolveEffectiveReturnsAtAsOf(
+    returnsRaw,
+    'SALES_RETURN',
+    asOfIso,
+    db
+  );
 
   const bySaleId = new Map<number, typeof returns>();
   for (const r of returns) {
@@ -706,10 +1070,10 @@ export async function loadPostedPurchaseReturnCreditBaseMap(
   if (ids.length === 0) return map;
 
   const asOfIso = normalizeDateIso(asOf);
-  const returns = await db.purchaseReturn.findMany({
+  const returnsRaw = await db.purchaseReturn.findMany({
     where: {
       purchaseId: { in: ids },
-      status: 'posted',
+      status: { in: ['posted', 'reversed'] },
       paymentType: 'credit',
       ...(asOfIso ? { date: { lte: toUtcDateOnly(asOfIso) } } : {}),
     },
@@ -729,6 +1093,13 @@ export async function loadPostedPurchaseReturnCreditBaseMap(
       baseNetAmount: true,
     },
   });
+
+  const { effective: returns } = await resolveEffectiveReturnsAtAsOf(
+    returnsRaw,
+    'PURCHASE_RETURN',
+    asOfIso,
+    db
+  );
 
   const byPurchaseId = new Map<number, typeof returns>();
   for (const r of returns) {

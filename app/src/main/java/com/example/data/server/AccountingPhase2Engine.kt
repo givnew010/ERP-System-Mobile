@@ -1436,8 +1436,10 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val asOfTime = runCatching { fmt.parse(asOf)?.time }.getOrNull() ?: System.currentTimeMillis()
         val resolver = if (branchId != null) BranchResolver.load(dao) else null
+        val baseCurrencyCode = dao.getCurrencies().firstOrNull { it.isDefault }?.code
 
         val whBranchById = dao.getWarehouses().associate { it.id to it.branchId }
+        val allJournalEntries = dao.getJournalEntries()
 
         val rowsMap = linkedMapOf<Int, MutableAgingAccumulator>()
         if (kind == "customer") {
@@ -1459,23 +1461,45 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     { ret -> resolver!!.resolveDocumentBranch(ret.branchId, ret.warehouseId) == branchId }
                 } else null
             )
+            val paidBaseMap = InvoiceBalanceHelper.salesReceiptAllocationBaseMap(
+                invoices = invoices,
+                vouchers = dao.getReceiptVouchers(),
+                allocations = dao.getAllReceiptVoucherAllocations(),
+                journalEntries = allJournalEntries,
+                asOf = asOf,
+                warehouseBranchById = whBranchById,
+                branchPredicate = if (branchId != null) {
+                    { voucher -> voucher.branchId == branchId }
+                } else null
+            )
             for (inv in invoices) {
-                val remBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
+                val baseNet = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount
+                else inv.netAmount.multiply(inv.exchangeRate)
+                val bal = InvoiceBalanceHelper.computeInvoiceBalanceBase(
                     status = inv.status,
                     paymentType = inv.paymentType,
-                    exchangeRate = inv.exchangeRate,
-                    netAmount = inv.netAmount,
-                    baseNetAmount = inv.baseNetAmount,
-                    paidAmount = inv.paidAmount,
+                    exchangeRate = BigDecimal.ONE,
+                    netAmount = baseNet,
+                    baseNetAmount = baseNet,
+                    paidAmount = paidBaseMap[inv.id] ?: BigDecimal.ZERO,
                     postedReturnCreditBase = retCreditBaseMap[inv.id] ?: BigDecimal.ZERO
-                ).outstandingBase
-                if (remBase <= BigDecimal.ZERO) continue
+                )
                 val cid = inv.customerId!!
+                if (bal.creditBalanceBase > BigDecimal.ZERO) {
+                    val acc = rowsMap.getOrPut(cid) {
+                        MutableAgingAccumulator(cid, customers[cid]?.name ?: "عميل #$cid")
+                    }
+                    acc.creditBalance = acc.creditBalance.add(bal.creditBalanceBase)
+                }
+                if (bal.outstandingBase <= BigDecimal.ZERO) continue
                 val acc = rowsMap.getOrPut(cid) {
                     MutableAgingAccumulator(cid, customers[cid]?.name ?: "عميل #$cid")
                 }
-                val days = daysBetween(fmt, inv.date, asOfTime)
-                acc.add(days, remBase)
+                val effectiveDueDate = if (inv.paymentType.equals("credit", ignoreCase = true)) {
+                    inv.dueDate?.takeIf { it.isNotBlank() } ?: inv.date
+                } else inv.date
+                val days = daysBetween(fmt, effectiveDueDate, asOfTime)
+                acc.add(days, bal.outstandingBase)
             }
         } else {
             val suppliers = dao.getSuppliers().associateBy { it.id }
@@ -1495,23 +1519,45 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                     { ret -> resolver!!.resolveDocumentBranch(ret.branchId, ret.warehouseId) == branchId }
                 } else null
             )
+            val paidBaseMap = InvoiceBalanceHelper.purchasePaymentAllocationBaseMap(
+                invoices = invoices,
+                vouchers = dao.getPaymentVouchers(),
+                allocations = dao.getAllPaymentVoucherAllocations(),
+                journalEntries = allJournalEntries,
+                asOf = asOf,
+                warehouseBranchById = whBranchById,
+                branchPredicate = if (branchId != null) {
+                    { voucher -> voucher.branchId == branchId }
+                } else null
+            )
             for (inv in invoices) {
-                val remBase = InvoiceBalanceHelper.computeInvoiceBalanceBase(
+                val baseNet = if (inv.baseNetAmount > BigDecimal.ZERO) inv.baseNetAmount
+                else inv.netAmount.multiply(inv.exchangeRate)
+                val bal = InvoiceBalanceHelper.computeInvoiceBalanceBase(
                     status = inv.status,
                     paymentType = inv.paymentType,
-                    exchangeRate = inv.exchangeRate,
-                    netAmount = inv.netAmount,
-                    baseNetAmount = inv.baseNetAmount,
-                    paidAmount = inv.paidAmount,
+                    exchangeRate = BigDecimal.ONE,
+                    netAmount = baseNet,
+                    baseNetAmount = baseNet,
+                    paidAmount = paidBaseMap[inv.id] ?: BigDecimal.ZERO,
                     postedReturnCreditBase = retCreditBaseMap[inv.id] ?: BigDecimal.ZERO
-                ).outstandingBase
-                if (remBase <= BigDecimal.ZERO) continue
+                )
                 val sid = inv.supplierId
+                if (bal.creditBalanceBase > BigDecimal.ZERO) {
+                    val acc = rowsMap.getOrPut(sid) {
+                        MutableAgingAccumulator(sid, suppliers[sid]?.name ?: "مورد #$sid")
+                    }
+                    acc.creditBalance = acc.creditBalance.add(bal.creditBalanceBase)
+                }
+                if (bal.outstandingBase <= BigDecimal.ZERO) continue
                 val acc = rowsMap.getOrPut(sid) {
                     MutableAgingAccumulator(sid, suppliers[sid]?.name ?: "مورد #$sid")
                 }
-                val days = daysBetween(fmt, inv.date, asOfTime)
-                acc.add(days, remBase)
+                val effectiveDueDate = if (inv.paymentType.equals("credit", ignoreCase = true)) {
+                    inv.dueDate?.takeIf { it.isNotBlank() } ?: inv.date
+                } else inv.date
+                val days = daysBetween(fmt, effectiveDueDate, asOfTime)
+                acc.add(days, bal.outstandingBase)
             }
         }
 
@@ -1520,6 +1566,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         var tot61 = BigDecimal.ZERO
         var tot90 = BigDecimal.ZERO
         var grandTot = BigDecimal.ZERO
+        var totCredit = BigDecimal.ZERO
         val sortedAccs = rowsMap.values.sortedByDescending { it.total() }
         val rows = sortedAccs.map { acc ->
             val rTot = acc.total()
@@ -1528,6 +1575,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             tot61 = tot61.add(acc.b61_90)
             tot90 = tot90.add(acc.b90p)
             grandTot = grandTot.add(rTot)
+            totCredit = totCredit.add(acc.creditBalance)
             AgingEntityRowDto(
                 entityId = acc.id,
                 entityName = acc.name,
@@ -1540,7 +1588,9 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
                 days31To60Decimal = MoneyMath.formatDecimal(acc.b31_60),
                 days61To90Decimal = MoneyMath.formatDecimal(acc.b61_90),
                 over90DaysDecimal = MoneyMath.formatDecimal(acc.b90p),
-                totalOutstandingDecimal = MoneyMath.formatDecimal(rTot)
+                totalOutstandingDecimal = MoneyMath.formatDecimal(rTot),
+                creditBalance = MoneyMath.round2Double(acc.creditBalance),
+                creditBalanceDecimal = MoneyMath.formatDecimal(acc.creditBalance)
             )
         }
 
@@ -1548,17 +1598,20 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
             type = kind,
             asOfDate = asOf,
             branchId = branchId,
+            baseCurrencyCode = baseCurrencyCode,
             rows = rows,
             total0To30 = MoneyMath.round2Double(tot0),
             total31To60 = MoneyMath.round2Double(tot31),
             total61To90 = MoneyMath.round2Double(tot61),
             totalOver90 = MoneyMath.round2Double(tot90),
             grandTotal = MoneyMath.round2Double(grandTot),
+            totalCreditBalance = MoneyMath.round2Double(totCredit),
             total0To30Decimal = MoneyMath.formatDecimal(tot0),
             total31To60Decimal = MoneyMath.formatDecimal(tot31),
             total61To90Decimal = MoneyMath.formatDecimal(tot61),
             totalOver90Decimal = MoneyMath.formatDecimal(tot90),
-            grandTotalDecimal = MoneyMath.formatDecimal(grandTot)
+            grandTotalDecimal = MoneyMath.formatDecimal(grandTot),
+            totalCreditBalanceDecimal = MoneyMath.formatDecimal(totCredit)
         )
     }
 
@@ -1572,6 +1625,7 @@ class AccountingPhase2Engine(private val engine: AccountingEngine) {
         var b31_60: BigDecimal = BigDecimal.ZERO
         var b61_90: BigDecimal = BigDecimal.ZERO
         var b90p: BigDecimal = BigDecimal.ZERO
+        var creditBalance: BigDecimal = BigDecimal.ZERO
         fun add(days: Long, amount: BigDecimal) {
             when {
                 days <= 30 -> b0_30 = b0_30.add(amount)

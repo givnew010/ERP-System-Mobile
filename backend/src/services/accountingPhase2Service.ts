@@ -30,6 +30,8 @@ import {
   InvoiceBalanceReturnLike,
   loadPostedPurchaseReturnCreditBaseMap,
   loadPostedSalesReturnCreditBaseMap,
+  loadPurchasePaymentAllocationBaseMap,
+  loadSalesReceiptAllocationBaseMap,
 } from './invoiceBalanceService';
 
 function computeDepth(acc: Account, byId: Map<number, Account>): number {
@@ -1657,27 +1659,45 @@ export async function getAgingReport(
   const asOfStr = formatDateIso(asOfDt);
   const asOfMs = asOfDt.getTime();
   const resolver = branchId ? await BackendBranchResolver.load(prisma) : null;
+  const defaultCurrency = await prisma.currency.findFirst({
+    where: { isDefault: true },
+    select: { code: true },
+  });
+  const baseCurrencyCode = defaultCurrency?.code ?? null;
+  const ZERO = new Prisma.Decimal(0);
 
   const buckets = new Map<
     number,
-    { id: number; name: string; b0: Prisma.Decimal; b31: Prisma.Decimal; b61: Prisma.Decimal; b90: Prisma.Decimal }
+    { id: number; name: string; b0: Prisma.Decimal; b31: Prisma.Decimal; b61: Prisma.Decimal; b90: Prisma.Decimal; credit: Prisma.Decimal }
   >();
-  const addBucket = (id: number, name: string, invDate: Date | null, amt: Prisma.Decimal) => {
-    const entry = buckets.get(id) ?? {
+  const ensureBucket = (id: number, name: string) => {
+    const existing = buckets.get(id);
+    if (existing) return existing;
+    const created = {
       id,
       name,
       b0: new Prisma.Decimal(0),
       b31: new Prisma.Decimal(0),
       b61: new Prisma.Decimal(0),
       b90: new Prisma.Decimal(0),
+      credit: new Prisma.Decimal(0),
     };
-    const t = invDate ? invDate.getTime() : asOfMs;
+    buckets.set(id, created);
+    return created;
+  };
+  const addBucket = (id: number, name: string, dueDate: Date | null, amt: Prisma.Decimal) => {
+    const entry = ensureBucket(id, name);
+    const t = dueDate ? dueDate.getTime() : asOfMs;
     const days = Math.max(0, Math.floor((asOfMs - t) / 86_400_000));
     if (days <= 30) entry.b0 = entry.b0.add(amt);
     else if (days <= 60) entry.b31 = entry.b31.add(amt);
     else if (days <= 90) entry.b61 = entry.b61.add(amt);
     else entry.b90 = entry.b90.add(amt);
-    buckets.set(id, entry);
+  };
+  const addCredit = (id: number, name: string, creditAmt: Prisma.Decimal) => {
+    if (creditAmt.lte(0)) return;
+    const entry = ensureBucket(id, name);
+    entry.credit = entry.credit.add(creditAmt);
   };
 
   const allowReturn =
@@ -1714,21 +1734,42 @@ export async function getAgingReport(
       asOfStr,
       allowReturn
     );
+    const paidBaseMap = await loadSalesReceiptAllocationBaseMap(
+      resolvedBranchInvoices,
+      prisma,
+      asOfStr,
+      (voucher, invoice) =>
+        !branchId ||
+        (voucher.branchId === branchId && invoice.branchId === branchId)
+    );
     for (const inv of resolvedBranchInvoices) {
-      const remBase = computeInvoiceBalanceBaseDec({
+      const invoiceBaseNet = dec(inv.baseNetAmount).gt(0)
+        ? dec(inv.baseNetAmount)
+        : dec(inv.netAmount)
+            .mul(dec(inv.exchangeRate ?? 1))
+            .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const bal = computeInvoiceBalanceBaseDec({
         invoiceId: inv.id,
         partnerId: inv.customerId,
         expectedBranchId: inv.branchId,
         status: inv.status,
         paymentType: inv.paymentType,
-        exchangeRate: inv.exchangeRate ?? 1,
-        netAmount: inv.netAmount,
-        baseNetAmount: inv.baseNetAmount,
-        paidAmount: inv.paidAmount ?? 0,
-        postedReturnCreditBase: retCreditBaseMap.get(inv.id) ?? 0,
-      }).outstandingBaseDec;
-      if (remBase.lte(0)) continue;
-      addBucket(inv.customerId!, inv.customer?.name ?? `عميل #${inv.customerId}`, inv.date, remBase);
+        exchangeRate: 1,
+        netAmount: invoiceBaseNet,
+        baseNetAmount: invoiceBaseNet,
+        paidAmount: paidBaseMap.get(inv.id) ?? ZERO,
+        postedReturnCreditBase: retCreditBaseMap.get(inv.id) ?? ZERO,
+      });
+      const partnerName = inv.customer?.name ?? `عميل #${inv.customerId}`;
+      if (bal.creditBalanceBaseDec.gt(0)) {
+        addCredit(inv.customerId!, partnerName, bal.creditBalanceBaseDec);
+      }
+      if (bal.outstandingBaseDec.lte(0)) continue;
+      const effectiveDueDate =
+        String(inv.paymentType ?? '').trim().toLowerCase() === 'credit'
+          ? inv.dueDate ?? inv.date
+          : inv.date;
+      addBucket(inv.customerId!, partnerName, effectiveDueDate, bal.outstandingBaseDec);
     }
   } else {
     const invoices = await prisma.invoicePurchase.findMany({
@@ -1757,21 +1798,42 @@ export async function getAgingReport(
       asOfStr,
       allowReturn
     );
+    const paidBaseMap = await loadPurchasePaymentAllocationBaseMap(
+      resolvedBranchInvoices,
+      prisma,
+      asOfStr,
+      (voucher, invoice) =>
+        !branchId ||
+        (voucher.branchId === branchId && invoice.branchId === branchId)
+    );
     for (const inv of resolvedBranchInvoices) {
-      const remBase = computeInvoiceBalanceBaseDec({
+      const invoiceBaseNet = dec(inv.baseNetAmount).gt(0)
+        ? dec(inv.baseNetAmount)
+        : dec(inv.netAmount)
+            .mul(dec(inv.exchangeRate ?? 1))
+            .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const bal = computeInvoiceBalanceBaseDec({
         invoiceId: inv.id,
         partnerId: inv.supplierId,
         expectedBranchId: inv.branchId,
         status: inv.status,
         paymentType: inv.paymentType,
-        exchangeRate: inv.exchangeRate ?? 1,
-        netAmount: inv.netAmount,
-        baseNetAmount: inv.baseNetAmount,
-        paidAmount: inv.paidAmount ?? 0,
-        postedReturnCreditBase: retCreditBaseMap.get(inv.id) ?? 0,
-      }).outstandingBaseDec;
-      if (remBase.lte(0)) continue;
-      addBucket(inv.supplierId, inv.supplier?.name ?? `مورد #${inv.supplierId}`, inv.date, remBase);
+        exchangeRate: 1,
+        netAmount: invoiceBaseNet,
+        baseNetAmount: invoiceBaseNet,
+        paidAmount: paidBaseMap.get(inv.id) ?? ZERO,
+        postedReturnCreditBase: retCreditBaseMap.get(inv.id) ?? ZERO,
+      });
+      const partnerName = inv.supplier?.name ?? `مورد #${inv.supplierId}`;
+      if (bal.creditBalanceBaseDec.gt(0)) {
+        addCredit(inv.supplierId, partnerName, bal.creditBalanceBaseDec);
+      }
+      if (bal.outstandingBaseDec.lte(0)) continue;
+      const effectiveDueDate =
+        String(inv.paymentType ?? '').trim().toLowerCase() === 'credit'
+          ? inv.dueDate ?? inv.date
+          : inv.date;
+      addBucket(inv.supplierId, partnerName, effectiveDueDate, bal.outstandingBaseDec);
     }
   }
 
@@ -1780,6 +1842,7 @@ export async function getAgingReport(
   let tot61Dec = new Prisma.Decimal(0);
   let tot90Dec = new Prisma.Decimal(0);
   let grandTotDec = new Prisma.Decimal(0);
+  let totCreditDec = new Prisma.Decimal(0);
 
   const rowEntries = Array.from(buckets.values()).map((b) => {
     const totalDec = b.b0.add(b.b31).add(b.b61).add(b.b90);
@@ -1788,6 +1851,7 @@ export async function getAgingReport(
     tot61Dec = tot61Dec.add(b.b61);
     tot90Dec = tot90Dec.add(b.b90);
     grandTotDec = grandTotDec.add(totalDec);
+    totCreditDec = totCreditDec.add(b.credit);
     return {
       totalDec,
       dto: {
@@ -1798,11 +1862,13 @@ export async function getAgingReport(
         days61To90: round2Dec(b.b61),
         over90Days: round2Dec(b.b90),
         totalOutstanding: round2Dec(totalDec),
+        creditBalance: round2Dec(b.credit),
         current0To30Decimal: formatExactDec(b.b0),
         days31To60Decimal: formatExactDec(b.b31),
         days61To90Decimal: formatExactDec(b.b61),
         over90DaysDecimal: formatExactDec(b.b90),
         totalOutstandingDecimal: formatExactDec(totalDec),
+        creditBalanceDecimal: formatExactDec(b.credit),
       },
     };
   });
@@ -1814,17 +1880,20 @@ export async function getAgingReport(
     type,
     asOfDate: asOfStr,
     branchId: branchId ?? null,
+    baseCurrencyCode,
     rows,
     total0To30: round2Dec(tot0Dec),
     total31To60: round2Dec(tot31Dec),
     total61To90: round2Dec(tot61Dec),
     totalOver90: round2Dec(tot90Dec),
     grandTotal: round2Dec(grandTotDec),
+    totalCreditBalance: round2Dec(totCreditDec),
     total0To30Decimal: formatExactDec(tot0Dec),
     total31To60Decimal: formatExactDec(tot31Dec),
     total61To90Decimal: formatExactDec(tot61Dec),
     totalOver90Decimal: formatExactDec(tot90Dec),
     grandTotalDecimal: formatExactDec(grandTotDec),
+    totalCreditBalanceDecimal: formatExactDec(totCreditDec),
   };
 }
 

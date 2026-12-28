@@ -3,7 +3,12 @@ package com.example.data.server
 import com.example.data.local.AccountingDao
 import com.example.data.local.InvoicePurchaseEntity
 import com.example.data.local.InvoiceSalesEntity
+import com.example.data.local.JournalEntryEntity
+import com.example.data.local.PaymentVoucherAllocationEntity
+import com.example.data.local.PaymentVoucherEntity
 import com.example.data.local.PurchaseReturnEntity
+import com.example.data.local.ReceiptVoucherAllocationEntity
+import com.example.data.local.ReceiptVoucherEntity
 import com.example.data.local.SalesReturnEntity
 import com.example.util.MoneyMath
 import java.math.BigDecimal
@@ -497,6 +502,120 @@ object InvoiceBalanceHelper {
                 warehouseBranchById = warehouseBranchById,
                 branchPredicate = branchPredicate
             )
+        }
+        return result
+    }
+
+    private fun isVoucherEffectiveAt(
+        status: String,
+        postingDate: String,
+        reversalDate: String?,
+        asOf: String
+    ): Boolean {
+        if (status != "posted" && status != "reversed") return false
+        if (postingDate > asOf) return false
+        if (status == "reversed" && reversalDate == null) return false
+        if (reversalDate != null && reversalDate <= asOf) return false
+        return true
+    }
+
+    fun salesReceiptAllocationBaseMap(
+        invoices: List<InvoiceSalesEntity>,
+        vouchers: List<ReceiptVoucherEntity>,
+        allocations: List<ReceiptVoucherAllocationEntity>,
+        journalEntries: List<JournalEntryEntity>,
+        asOf: String,
+        warehouseBranchById: Map<Int, Int?>,
+        branchPredicate: ((ReceiptVoucherEntity) -> Boolean)? = null
+    ): Map<Int, BigDecimal> {
+        val invoiceById = invoices.associateBy { it.id }
+        val journalById = journalEntries.associateBy { it.id }
+        val allocationsByVoucher = allocations.groupBy { it.voucherId }
+        val result = HashMap<Int, BigDecimal>(invoices.size)
+        invoices.forEach { result[it.id] = BigDecimal.ZERO }
+
+        for (voucher in vouchers) {
+            if (voucher.status != "posted" && voucher.status != "reversed") continue
+            if (branchPredicate != null && !branchPredicate(voucher)) continue
+
+            val original = voucher.journalEntryId?.let { journalById[it] }
+            val reversalId = voucher.reversalJournalEntryId ?: original?.reversedById
+            val reversal = reversalId?.let { journalById[it] }
+            val postingDate = original?.date ?: voucher.date
+
+            if (!isVoucherEffectiveAt(voucher.status, postingDate, reversal?.date, asOf)) continue
+
+            for (allocation in allocationsByVoucher[voucher.id].orEmpty()) {
+                val invoice = invoiceById[allocation.salesInvoiceId] ?: continue
+                if (invoice.status != "posted" ||
+                    !invoice.paymentType.equals("credit", ignoreCase = true) ||
+                    invoice.customerId != voucher.customerId
+                ) continue
+
+                val invWhBranch = warehouseBranchById[invoice.warehouseId]
+                if (hasBranchConflict(invoice.branchId, invWhBranch)) continue
+                val invoiceBranch = BranchResolver.resolveConsistentOptionalBranchId(
+                    invoice.branchId,
+                    invWhBranch
+                )
+                if (invoiceBranch != null && voucher.branchId != invoiceBranch) continue
+
+                val fx = if (invoice.exchangeRate > BigDecimal.ZERO) invoice.exchangeRate else BigDecimal.ONE
+                val base = allocation.allocatedAmount.multiply(fx)
+                    .setScale(2, RoundingMode.HALF_UP)
+                result[invoice.id] = (result[invoice.id] ?: BigDecimal.ZERO).add(base)
+            }
+        }
+        return result
+    }
+
+    fun purchasePaymentAllocationBaseMap(
+        invoices: List<InvoicePurchaseEntity>,
+        vouchers: List<PaymentVoucherEntity>,
+        allocations: List<PaymentVoucherAllocationEntity>,
+        journalEntries: List<JournalEntryEntity>,
+        asOf: String,
+        warehouseBranchById: Map<Int, Int?>,
+        branchPredicate: ((PaymentVoucherEntity) -> Boolean)? = null
+    ): Map<Int, BigDecimal> {
+        val invoiceById = invoices.associateBy { it.id }
+        val journalById = journalEntries.associateBy { it.id }
+        val allocationsByVoucher = allocations.groupBy { it.voucherId }
+        val result = HashMap<Int, BigDecimal>(invoices.size)
+        invoices.forEach { result[it.id] = BigDecimal.ZERO }
+
+        for (voucher in vouchers) {
+            if (voucher.voucherType != "SUPPLIER") continue
+            if (voucher.status != "posted" && voucher.status != "reversed") continue
+            if (branchPredicate != null && !branchPredicate(voucher)) continue
+
+            val original = voucher.journalEntryId?.let { journalById[it] }
+            val reversalId = voucher.reversalJournalEntryId ?: original?.reversedById
+            val reversal = reversalId?.let { journalById[it] }
+            val postingDate = original?.date ?: voucher.date
+
+            if (!isVoucherEffectiveAt(voucher.status, postingDate, reversal?.date, asOf)) continue
+
+            for (allocation in allocationsByVoucher[voucher.id].orEmpty()) {
+                val invoice = invoiceById[allocation.purchaseInvoiceId] ?: continue
+                if (invoice.status != "posted" ||
+                    !invoice.paymentType.equals("credit", ignoreCase = true) ||
+                    invoice.supplierId != voucher.supplierId
+                ) continue
+
+                val invWhBranch = warehouseBranchById[invoice.warehouseId]
+                if (hasBranchConflict(invoice.branchId, invWhBranch)) continue
+                val invoiceBranch = BranchResolver.resolveConsistentOptionalBranchId(
+                    invoice.branchId,
+                    invWhBranch
+                )
+                if (invoiceBranch != null && voucher.branchId != invoiceBranch) continue
+
+                val fx = if (invoice.exchangeRate > BigDecimal.ZERO) invoice.exchangeRate else BigDecimal.ONE
+                val base = allocation.allocatedAmount.multiply(fx)
+                    .setScale(2, RoundingMode.HALF_UP)
+                result[invoice.id] = (result[invoice.id] ?: BigDecimal.ZERO).add(base)
+            }
         }
         return result
     }

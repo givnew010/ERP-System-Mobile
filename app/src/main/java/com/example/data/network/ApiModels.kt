@@ -336,6 +336,7 @@ data class SalesInvoiceDto(
     val id: Int = 0,
     val no: Int = 0,
     val date: String,
+    val dueDate: String? = null,
     val paymentType: String = "cash",
     val status: String = "draft",
     val customerId: Int? = null,
@@ -424,6 +425,7 @@ data class PurchaseInvoiceDto(
     val id: Int = 0,
     val invoiceNo: Int = 0,
     val date: String,
+    val dueDate: String? = null,
     val supplierId: Int,
     val supplierName: String = "",
     val warehouseId: Int = 1,
@@ -1206,7 +1208,9 @@ data class AgingEntityRowDto(
     val days31To60Decimal: String? = null,
     val days61To90Decimal: String? = null,
     val over90DaysDecimal: String? = null,
-    val totalOutstandingDecimal: String? = null
+    val totalOutstandingDecimal: String? = null,
+    val creditBalance: Double = 0.0,
+    val creditBalanceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1214,17 +1218,20 @@ data class AgingReportDto(
     val type: String, // customer | supplier
     val asOfDate: String,
     val branchId: Int? = null,
+    val baseCurrencyCode: String? = null,
     val rows: List<AgingEntityRowDto> = emptyList(),
     val total0To30: Double = 0.0,
     val total31To60: Double = 0.0,
     val total61To90: Double = 0.0,
     val totalOver90: Double = 0.0,
     val grandTotal: Double = 0.0,
+    val totalCreditBalance: Double = 0.0,
     val total0To30Decimal: String? = null,
     val total31To60Decimal: String? = null,
     val total61To90Decimal: String? = null,
     val totalOver90Decimal: String? = null,
-    val grandTotalDecimal: String? = null
+    val grandTotalDecimal: String? = null,
+    val totalCreditBalanceDecimal: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -1715,6 +1722,7 @@ data class SalesReportRowDto(
 data class SalesReportDto(
     val fromDate: String? = null,
     val toDate: String? = null,
+    val baseCurrencyCode: String? = null,
     val totalInvoices: Int = 0,
     val grossSales: Double = 0.0,
     val totalDiscounts: Double = 0.0,
@@ -1776,6 +1784,7 @@ data class PurchaseReportRowDto(
 data class PurchaseReportDto(
     val fromDate: String? = null,
     val toDate: String? = null,
+    val baseCurrencyCode: String? = null,
     val totalInvoices: Int = 0,
     val grossPurchases: Double = 0.0,
     val totalDiscounts: Double = 0.0,
@@ -1826,6 +1835,7 @@ data class PartnerStatementReportDto(
     val isTaxExempt: Boolean = false,
     val fromDate: String? = null,
     val toDate: String? = null,
+    val baseCurrencyCode: String? = null,
     val openingBalance: Double = 0.0,
     val totalInvoices: Double = 0.0,
     val totalReceiptsOrPayments: Double = 0.0,

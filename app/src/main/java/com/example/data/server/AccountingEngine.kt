@@ -844,6 +844,11 @@ class AccountingEngine(internal val db: AppDatabase) {
                 id = dto.id,
                 no = no,
                 date = dateStr,
+                dueDate = if (dto.paymentType.equals("credit", ignoreCase = true)) {
+                    dto.dueDate?.trim()?.takeIf { it.isNotEmpty() } ?: dateStr
+                } else {
+                    null
+                },
                 paymentType = dto.paymentType,
                 status = "draft",
                 customerId = dto.customerId,
@@ -972,6 +977,11 @@ class AccountingEngine(internal val db: AppDatabase) {
             id = inv.id,
             no = inv.no,
             date = inv.date,
+            dueDate = if (inv.paymentType.equals("credit", ignoreCase = true)) {
+                inv.dueDate ?: inv.date
+            } else {
+                inv.date
+            },
             paymentType = inv.paymentType,
             status = inv.status,
             customerId = inv.customerId,
@@ -1824,6 +1834,11 @@ class AccountingEngine(internal val db: AppDatabase) {
                 id = dto.id,
                 invoiceNo = no,
                 date = dateStr,
+                dueDate = if (dto.paymentType.equals("credit", ignoreCase = true)) {
+                    dto.dueDate?.trim()?.takeIf { it.isNotEmpty() } ?: dateStr
+                } else {
+                    null
+                },
                 supplierId = dto.supplierId,
                 warehouseId = dto.warehouseId,
                 currencyId = curr.id,
@@ -1950,6 +1965,11 @@ class AccountingEngine(internal val db: AppDatabase) {
             id = inv.id,
             invoiceNo = inv.invoiceNo,
             date = inv.date,
+            dueDate = if (inv.paymentType.equals("credit", ignoreCase = true)) {
+                inv.dueDate ?: inv.date
+            } else {
+                inv.date
+            },
             supplierId = inv.supplierId,
             supplierName = sup?.name ?: "",
             warehouseId = inv.warehouseId,

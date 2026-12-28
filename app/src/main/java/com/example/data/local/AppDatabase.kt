@@ -55,7 +55,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         StockCountItemEntity::class,
         TaxConfigEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 @TypeConverters(DecimalConverters::class)
@@ -65,7 +65,7 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DATABASE_NAME = "almizan_erp.db"
         const val DATABASE_LOGICAL_NAME = "almizan_erp"
-        const val DATABASE_VERSION = 8
+        const val DATABASE_VERSION = 9
 
         val CORE_V1_TABLE_NAMES = listOf(
             "branches",
@@ -1677,6 +1677,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            private fun addColumnIfMissing(
+                db: SupportSQLiteDatabase,
+                table: String,
+                column: String,
+                definition: String
+            ) {
+                val columns = hashSetOf<String>()
+                db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                    val nameIndex = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIndex >= 0) columns.add(cursor.getString(nameIndex))
+                    }
+                }
+                if (column !in columns) {
+                    db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+                }
+            }
+
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "invoice_sales", "dueDate", "TEXT DEFAULT NULL")
+                addColumnIfMissing(db, "invoice_purchases", "dueDate", "TEXT DEFAULT NULL")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -1702,7 +1727,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                         .build()
                         .also { INSTANCE = it }

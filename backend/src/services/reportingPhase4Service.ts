@@ -29,6 +29,8 @@ import {
   computeInvoiceBalanceBaseDec,
   loadPostedPurchaseReturnCreditBaseMap,
   loadPostedSalesReturnCreditBaseMap,
+  loadPurchasePaymentAllocationBaseMap,
+  loadSalesReceiptAllocationBaseMap,
 } from './invoiceBalanceService';
 
 export interface ReportFilterInput {
@@ -1177,6 +1179,8 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
   const filter = await normalizeFilter(rawFilter);
   const { whById, resolver } = await resolveAllowedWarehouses(filter.branchId, filter.warehouseId);
   const branches = new Map((await prisma.branch.findMany()).map((b) => [b.id, b.name]));
+  const defaultCurrency = await prisma.currency.findFirst({ where: { isDefault: true }, select: { code: true } });
+  const baseCurrencyCode = defaultCurrency?.code ?? null;
   const targetStatus = filter.status && filter.status !== 'all' ? filter.status.toLowerCase() : null;
   const effectiveStatus = filter.status ? targetStatus : 'posted';
 
@@ -1236,6 +1240,27 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     filter.toDate,
     matchesSalesReturnBranch
   );
+  const reportAsOf = filter.toDate ?? formatDateIso(new Date());
+  const paidBaseByInvoice = await loadSalesReceiptAllocationBaseMap(
+    invoices,
+    prisma,
+    reportAsOf,
+    (voucher, invoice) =>
+      matchesBranchDoc(
+        filter.branchId,
+        filter.warehouseId,
+        voucher.branchId ?? null,
+        null,
+        whById
+      ) &&
+      matchesBranchDoc(
+        filter.branchId,
+        filter.warehouseId,
+        resolver.resolveDocumentBranch(invoice.branchId ?? null, invoice.warehouseId ?? null),
+        invoice.warehouseId ?? null,
+        whById
+      )
+  );
 
   const byDate = new Map<string, MutableGroupAcc>();
   const byCustomer = new Map<string, MutableGroupAcc>();
@@ -1269,16 +1294,23 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
     const discB = toBaseDecExact(inv.discountTotal, fx);
     const taxableB = toBaseDecExact(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
     const taxB = toBaseDecExact(inv.taxAmount, fx);
+    const invoiceNetBase = dec(inv.baseNetAmount).gt(0)
+      ? dec(inv.baseNetAmount)
+      : toBaseDecExact(inv.netAmount, fx);
+    const historicalPaidBase =
+      String(inv.paymentType ?? '').trim().toLowerCase() === 'credit'
+        ? paidBaseByInvoice.get(inv.id) ?? ZERO
+        : toBaseDecExact(inv.paidAmount ?? 0, fx);
     const balBase = computeInvoiceBalanceBaseDec({
       invoiceId: inv.id,
       partnerId: inv.customerId,
       expectedBranchId: resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId),
       status: inv.status,
       paymentType: inv.paymentType,
-      exchangeRate: fx,
-      netAmount: inv.netAmount,
-      baseNetAmount: inv.baseNetAmount,
-      paidAmount: inv.paidAmount ?? 0,
+      exchangeRate: 1,
+      netAmount: invoiceNetBase,
+      baseNetAmount: invoiceNetBase,
+      paidAmount: historicalPaidBase,
       postedReturnCreditBase: creditRetBaseBySale.get(inv.id) ?? ZERO,
     });
     const netB = balBase.netBaseDec;
@@ -1413,6 +1445,7 @@ export async function getSalesReport(rawFilter: ReportFilterInput) {
   return {
     fromDate: filter.fromDate,
     toDate: filter.toDate,
+    baseCurrencyCode,
     totalInvoices: rows.length,
     grossSales: round2Dec(totGross),
     totalDiscounts: round2Dec(totDisc),
@@ -1446,6 +1479,8 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
   const filter = await normalizeFilter(rawFilter);
   const { whById, resolver } = await resolveAllowedWarehouses(filter.branchId, filter.warehouseId);
   const branches = new Map((await prisma.branch.findMany()).map((b) => [b.id, b.name]));
+  const defaultCurrency = await prisma.currency.findFirst({ where: { isDefault: true }, select: { code: true } });
+  const baseCurrencyCode = defaultCurrency?.code ?? null;
   const targetStatus = filter.status && filter.status !== 'all' ? filter.status.toLowerCase() : null;
   const effectiveStatus = filter.status ? targetStatus : 'posted';
 
@@ -1505,6 +1540,27 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     filter.toDate,
     matchesPurchaseReturnBranch
   );
+  const reportAsOf = filter.toDate ?? formatDateIso(new Date());
+  const paidBaseByInvoice = await loadPurchasePaymentAllocationBaseMap(
+    invoices,
+    prisma,
+    reportAsOf,
+    (voucher, invoice) =>
+      matchesBranchDoc(
+        filter.branchId,
+        filter.warehouseId,
+        voucher.branchId ?? null,
+        null,
+        whById
+      ) &&
+      matchesBranchDoc(
+        filter.branchId,
+        filter.warehouseId,
+        resolver.resolveDocumentBranch(invoice.branchId ?? null, invoice.warehouseId ?? null),
+        invoice.warehouseId ?? null,
+        whById
+      )
+  );
 
   const byDate = new Map<string, MutableGroupAcc>();
   const bySupplier = new Map<string, MutableGroupAcc>();
@@ -1537,16 +1593,23 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
     const discB = toBaseDecExact(inv.discountTotal, fx);
     const taxableB = toBaseDecExact(effectiveTaxableForeignDec(inv.totalAmount, inv.discountTotal, inv.taxableAmount, inv.isTaxInclusive), fx);
     const taxB = toBaseDecExact(inv.taxAmount, fx);
+    const invoiceNetBase = dec(inv.baseNetAmount).gt(0)
+      ? dec(inv.baseNetAmount)
+      : toBaseDecExact(inv.netAmount, fx);
+    const historicalPaidBase =
+      String(inv.paymentType ?? '').trim().toLowerCase() === 'credit'
+        ? paidBaseByInvoice.get(inv.id) ?? ZERO
+        : toBaseDecExact(inv.paidAmount ?? 0, fx);
     const balBase = computeInvoiceBalanceBaseDec({
       invoiceId: inv.id,
       partnerId: inv.supplierId,
       expectedBranchId: resolver.resolveDocumentBranch(inv.branchId, inv.warehouseId),
       status: inv.status,
       paymentType: inv.paymentType ?? 'cash',
-      exchangeRate: fx,
-      netAmount: inv.netAmount,
-      baseNetAmount: inv.baseNetAmount,
-      paidAmount: inv.paidAmount ?? 0,
+      exchangeRate: 1,
+      netAmount: invoiceNetBase,
+      baseNetAmount: invoiceNetBase,
+      paidAmount: historicalPaidBase,
       postedReturnCreditBase: creditRetBaseByPurch.get(inv.id) ?? ZERO,
     });
     const netB = balBase.netBaseDec;
@@ -1680,6 +1743,7 @@ export async function getPurchaseReport(rawFilter: ReportFilterInput) {
   return {
     fromDate: filter.fromDate,
     toDate: filter.toDate,
+    baseCurrencyCode,
     totalInvoices: rows.length,
     grossPurchases: round2Dec(totGross),
     totalDiscounts: round2Dec(totDisc),
@@ -1716,6 +1780,8 @@ export async function getPartnerStatementReport(
   const filter = await normalizeFilter(rawFilter);
   const kind = partnerTypeRaw.toLowerCase() === 'supplier' ? 'supplier' : 'customer';
   const { whById, resolver } = await resolveAllowedWarehouses(filter.branchId, null);
+  const defaultCurrency = await prisma.currency.findFirst({ where: { isDefault: true }, select: { code: true } });
+  const baseCurrencyCode = defaultCurrency?.code ?? null;
 
   interface RawLine {
     date: string;
@@ -1756,7 +1822,10 @@ export async function getPartnerStatementReport(
     const [sales, rets, receipts, manualJLines] = await Promise.all([
       prisma.invoiceSales.findMany({ where: { customerId: partnerId, status: 'posted' } }),
       prisma.salesReturn.findMany({ where: { customerId: partnerId, status: 'posted' } }),
-      prisma.receiptVoucher.findMany({ where: { customerId: partnerId, status: { in: ['posted', 'reversed'] } } }),
+      prisma.receiptVoucher.findMany({
+        where: { customerId: partnerId, status: { in: ['posted', 'reversed'] } },
+        include: { allocations: true },
+      }),
       prisma.journalLine.findMany({
         where: {
           customerId: partnerId,
@@ -1790,9 +1859,81 @@ export async function getPartnerStatementReport(
         allLines.push({ date: dt, order: 2, sourceType: 'SALES_RETURN', sourceId: ret.id, documentNo: ret.invoiceNo ?? ret.id, referenceNo: null, description: `مردود مبيعات نقدي/تحويل #${ret.invoiceNo ?? ret.id}`, debit: baseNet, credit: baseNet });
       }
     }
+    const salesById = new Map(sales.map((s) => [s.id, s]));
+    const receiptJeIds = Array.from(
+      new Set(
+        receipts
+          .flatMap((v) => [v.journalEntryId ?? 0, v.reversalJournalEntryId ?? 0])
+          .filter((id) => id > 0)
+      )
+    );
+    const receiptJes = receiptJeIds.length
+      ? await prisma.journalEntry.findMany({
+          where: { id: { in: receiptJeIds } },
+          select: { id: true, date: true, status: true, reversedById: true },
+        })
+      : [];
+    const receiptJeById = new Map(receiptJes.map((j) => [j.id, j]));
+    const extraReceiptRevIds = Array.from(
+      new Set(receiptJes.map((j) => j.reversedById ?? 0).filter((id) => id > 0 && !receiptJeById.has(id)))
+    );
+    if (extraReceiptRevIds.length > 0) {
+      const extra = await prisma.journalEntry.findMany({
+        where: { id: { in: extraReceiptRevIds } },
+        select: { id: true, date: true, status: true, reversedById: true },
+      });
+      for (const j of extra) receiptJeById.set(j.id, j);
+    }
+
     for (const v of receipts) {
+      const origJe = v.journalEntryId ? receiptJeById.get(v.journalEntryId) : undefined;
+      const revId = v.reversalJournalEntryId ?? origJe?.reversedById ?? null;
+      const revJe = revId ? receiptJeById.get(revId) : undefined;
+      if (v.status === 'reversed' && !revJe) continue;
       if (filter.branchId && v.branchId !== filter.branchId) continue;
-      allLines.push({ date: formatDateIso(v.date), order: 3, sourceType: 'RECEIPT_VOUCHER', sourceId: v.id, documentNo: v.no, referenceNo: v.referenceNo ?? null, description: `سند قبض #${v.no}${v.note ? ` - ${v.note}` : ''}`, debit: ZERO, credit: dec(v.baseAmount) });
+
+      const postingDate = origJe ? formatDateIso(origJe.date) : formatDateIso(v.date);
+      let totalAllocatedForeign = ZERO;
+      for (const alloc of v.allocations) {
+        totalAllocatedForeign = totalAllocatedForeign.add(dec(alloc.allocatedAmount));
+        const inv = salesById.get(alloc.salesInvoiceId);
+        if (!inv) continue;
+        if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
+        const invFx = dec(inv.exchangeRate ?? 1).gt(0) ? dec(inv.exchangeRate ?? 1) : dec(1);
+        const allocBase = dec(alloc.allocatedAmount)
+          .mul(invFx)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        allLines.push({
+          date: postingDate,
+          order: 3,
+          sourceType: 'RECEIPT_VOUCHER',
+          sourceId: v.id,
+          documentNo: v.no,
+          referenceNo: v.referenceNo ?? null,
+          description: `سند قبض #${v.no} - تخصيص فاتورة #${inv.no ?? inv.id}${v.note ? ` - ${v.note}` : ''}`,
+          debit: ZERO,
+          credit: allocBase,
+        });
+      }
+
+      const unallocatedForeign = Prisma.Decimal.max(ZERO, dec(v.amount).sub(totalAllocatedForeign));
+      if (unallocatedForeign.gt(ZERO)) {
+        const vFx = dec(v.exchangeRate ?? 1).gt(0) ? dec(v.exchangeRate ?? 1) : dec(1);
+        const advBase = unallocatedForeign
+          .mul(vFx)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        allLines.push({
+          date: postingDate,
+          order: 3,
+          sourceType: 'RECEIPT_VOUCHER',
+          sourceId: v.id,
+          documentNo: v.no,
+          referenceNo: v.referenceNo ?? null,
+          description: `سند قبض #${v.no} - دفعة مقدمة غير مخصصة${v.note ? ` - ${v.note}` : ''}`,
+          debit: ZERO,
+          credit: advBase,
+        });
+      }
     }
     for (const jl of manualJLines) {
       const je = jl.journalEntry;
@@ -1820,7 +1961,10 @@ export async function getPartnerStatementReport(
     const [purchases, rets, payments, manualJLines] = await Promise.all([
       prisma.invoicePurchase.findMany({ where: { supplierId: partnerId, status: 'posted' } }),
       prisma.purchaseReturn.findMany({ where: { supplierId: partnerId, status: 'posted' } }),
-      prisma.paymentVoucher.findMany({ where: { supplierId: partnerId, status: { in: ['posted', 'reversed'] } } }),
+      prisma.paymentVoucher.findMany({
+        where: { supplierId: partnerId, status: { in: ['posted', 'reversed'] } },
+        include: { allocations: true },
+      }),
       prisma.journalLine.findMany({
         where: {
           supplierId: partnerId,
@@ -1854,9 +1998,81 @@ export async function getPartnerStatementReport(
         allLines.push({ date: dt, order: 2, sourceType: 'PURCHASE_RETURN', sourceId: ret.id, documentNo: ret.invoiceNo ?? ret.id, referenceNo: null, description: `مردود مشتريات نقدي/تحويل #${ret.invoiceNo ?? ret.id}`, debit: baseNet, credit: baseNet });
       }
     }
+    const purchasesById = new Map(purchases.map((p) => [p.id, p]));
+    const paymentJeIds = Array.from(
+      new Set(
+        payments
+          .flatMap((v) => [v.journalEntryId ?? 0, v.reversalJournalEntryId ?? 0])
+          .filter((id) => id > 0)
+      )
+    );
+    const paymentJes = paymentJeIds.length
+      ? await prisma.journalEntry.findMany({
+          where: { id: { in: paymentJeIds } },
+          select: { id: true, date: true, status: true, reversedById: true },
+        })
+      : [];
+    const paymentJeById = new Map(paymentJes.map((j) => [j.id, j]));
+    const extraPaymentRevIds = Array.from(
+      new Set(paymentJes.map((j) => j.reversedById ?? 0).filter((id) => id > 0 && !paymentJeById.has(id)))
+    );
+    if (extraPaymentRevIds.length > 0) {
+      const extra = await prisma.journalEntry.findMany({
+        where: { id: { in: extraPaymentRevIds } },
+        select: { id: true, date: true, status: true, reversedById: true },
+      });
+      for (const j of extra) paymentJeById.set(j.id, j);
+    }
+
     for (const v of payments) {
+      const origJe = v.journalEntryId ? paymentJeById.get(v.journalEntryId) : undefined;
+      const revId = v.reversalJournalEntryId ?? origJe?.reversedById ?? null;
+      const revJe = revId ? paymentJeById.get(revId) : undefined;
+      if (v.status === 'reversed' && !revJe) continue;
       if (filter.branchId && v.branchId !== filter.branchId) continue;
-      allLines.push({ date: formatDateIso(v.date), order: 3, sourceType: 'PAYMENT_VOUCHER', sourceId: v.id, documentNo: v.no, referenceNo: v.referenceNo ?? null, description: `سند صرف #${v.no}${v.note ? ` - ${v.note}` : ''}`, debit: dec(v.baseAmount), credit: ZERO });
+
+      const postingDate = origJe ? formatDateIso(origJe.date) : formatDateIso(v.date);
+      let totalAllocatedForeign = ZERO;
+      for (const alloc of v.allocations) {
+        totalAllocatedForeign = totalAllocatedForeign.add(dec(alloc.allocatedAmount));
+        const inv = purchasesById.get(alloc.purchaseInvoiceId);
+        if (!inv) continue;
+        if (!matchesBranchDoc(filter.branchId, null, inv.branchId, inv.warehouseId, whById)) continue;
+        const invFx = dec(inv.exchangeRate ?? 1).gt(0) ? dec(inv.exchangeRate ?? 1) : dec(1);
+        const allocBase = dec(alloc.allocatedAmount)
+          .mul(invFx)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        allLines.push({
+          date: postingDate,
+          order: 3,
+          sourceType: 'PAYMENT_VOUCHER',
+          sourceId: v.id,
+          documentNo: v.no,
+          referenceNo: v.referenceNo ?? null,
+          description: `سند صرف #${v.no} - تخصيص فاتورة #${inv.invoiceNo ?? inv.id}${v.note ? ` - ${v.note}` : ''}`,
+          debit: allocBase,
+          credit: ZERO,
+        });
+      }
+
+      const unallocatedForeign = Prisma.Decimal.max(ZERO, dec(v.amount).sub(totalAllocatedForeign));
+      if (unallocatedForeign.gt(ZERO)) {
+        const vFx = dec(v.exchangeRate ?? 1).gt(0) ? dec(v.exchangeRate ?? 1) : dec(1);
+        const advBase = unallocatedForeign
+          .mul(vFx)
+          .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+        allLines.push({
+          date: postingDate,
+          order: 3,
+          sourceType: 'PAYMENT_VOUCHER',
+          sourceId: v.id,
+          documentNo: v.no,
+          referenceNo: v.referenceNo ?? null,
+          description: `سند صرف #${v.no} - سداد مقدم غير مخصص${v.note ? ` - ${v.note}` : ''}`,
+          debit: advBase,
+          credit: ZERO,
+        });
+      }
     }
     for (const jl of manualJLines) {
       const je = jl.journalEntry;
@@ -1923,6 +2139,7 @@ export async function getPartnerStatementReport(
     isTaxExempt,
     fromDate: filter.fromDate,
     toDate: filter.toDate,
+    baseCurrencyCode,
     openingBalance: round2Dec(openingBalance),
     totalInvoices: round2Dec(totalInvoices),
     totalReceiptsOrPayments: round2Dec(totalReceiptsOrPayments),

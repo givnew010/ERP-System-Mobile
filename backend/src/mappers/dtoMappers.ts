@@ -335,6 +335,10 @@ export function mapSalesInvoiceDto(
     id: inv.id,
     no: inv.no ?? inv.id,
     date: formatDateIso(inv.date ?? new Date()),
+    dueDate:
+      String(inv.paymentType ?? '').trim().toLowerCase() === 'credit'
+        ? formatDateIso(inv.dueDate ?? inv.date)
+        : formatDateIso(inv.date),
     paymentType: inv.paymentType ?? 'cash',
     status: inv.status ?? 'draft',
     customerId: inv.customerId ?? null,
@@ -478,6 +482,10 @@ export function mapPurchaseInvoiceDto(
     id: inv.id,
     invoiceNo: inv.invoiceNo ?? inv.id,
     date: formatDateIso(inv.date ?? new Date()),
+    dueDate:
+      String(paymentType).trim().toLowerCase() === 'credit'
+        ? formatDateIso(inv.dueDate ?? inv.date)
+        : formatDateIso(inv.date),
     supplierId: inv.supplierId,
     supplierName: inv.supplier?.name ?? '',
     warehouseId: inv.warehouseId,
